@@ -1,0 +1,11 @@
+# A fake product wired to alpha: its app takes alpha's endpoint, held back until its analyzer key
+# (a secret given later, kept in an operator file) is given with it.
+format: 1
+product: beta
+location_var: zone
+roots:
+  local: local
+installers:
+  app: beta-app-installer
+create_options:
+  analyzer-key: { var: analyzer_key, secret: true, file_ok: true, operator_file: "secrets/{slug}.analyzer-key" }

@@ -1,0 +1,11 @@
+format: 1
+stack: pair
+units:
+  hub: { product: alpha }
+  app: { product: beta, optional: true }
+wiring:
+  app:
+    endpoint: { from: hub, output: endpoint }
+later:
+  app:
+    analyzer_key: { option: analyzer-key, with: [endpoint] }

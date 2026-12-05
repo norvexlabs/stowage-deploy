@@ -1,0 +1,185 @@
+# The root contract (v1)
+
+What a product's OpenTofu root module must do to be run by stowage-deploy. A root that meets it
+is run as a **unit**. Each `stowage_vm_install` in it is a **box**.
+
+The shared modules in `terraform-stowage-vm` meet rules 4 to 7 for their box, so a root built on
+them only composes boxes and outputs `boxes`.
+
+## 1. Backend
+
+The root declares one empty backend block of its cloud's kind:
+
+```hcl
+terraform {
+  backend "s3" {}   # or "gcs", "azurerm": the kind of the cloud the root is for
+}
+```
+
+stowage-deploy gives the rest by partial configuration: `tofu init -reconfigure
+-backend-config=<file>`, with the bucket, the key `<prefix>/<slug>/<unit>[.<name>].tfstate`, the
+region and the lock. The root holds no override file and names no bucket or key. With the states
+kept on the operator's machine (`STATE_STORE=local`, [operations](operations.md#store)),
+stowage-deploy writes its own `backend_override.tf` (`backend "local" {}`) into the unit's working
+copy of the package, and `-backend-config` gives the state's file.
+
+stowage-deploy runs each unit in a working copy of its product's package, made once per package,
+with its own `TF_DATA_DIR`: one copy is shared by every deployment and every instance of a
+repeated unit, the rules are checked on the package itself, and its `.terraform.lock.hcl` is taken
+as it is (`init -lockfile=readonly`).
+
+## 2. State encryption
+
+stowage-deploy gives the encryption through `TF_ENCRYPTION`:
+
+```hcl
+key_provider "pbkdf2" "state" { passphrase = "<STATE_PASSPHRASE>" }
+method "aes_gcm" "state"      { keys = key_provider.pbkdf2.state }
+state { method = method.aes_gcm.state, enforced = true }
+plan  { method = method.aes_gcm.state, enforced = true }
+```
+
+The names `pbkdf2.state` and `aes_gcm.state` are fixed: they are part of the metadata of every
+state written. A root declares no `encryption` block, or exactly this one. It never declares a
+passphrase variable.
+
+Reason: the state holds the seed's one-time SSH host key (its private half), every input and every
+address.
+
+## 3. Variables
+
+stowage-deploy gives these variables, **by these names**, to a root that declares them (and only
+then):
+
+| Variable | Type | Meaning |
+|---|---|---|
+| `slug` | string | the deployment's name, shared by its units |
+| `unit_name` | string | the instance's name, for a repeated unit only |
+| `power` | `"on"` \| `"off"` | every box of the unit |
+| `ssh_sources` | list(string) | CIDRs SSH answers from; never null, never empty |
+| `ssh_key_file`, `user` | string | the operator's SSH key and the VM's SSH user |
+| `deletion_protection` | bool | true, except while a restore or a remove lifts it |
+| `installers` | map(string) | box name → installer image by digest |
+| `release_version` | string | the release the boxes run |
+| `secret_inputs_version` | number | raised to give the secret inputs again (`credentials`) |
+| `backup` | object | where and how the boxes back up (the product's backup settings) |
+| `secrets_export` | map(string) | box name → its secrets export, at a restore only; null otherwise |
+| `restore_pending` | bool | true from a restore's apply until its backup is restored |
+| `registry_pull_user`, `registry_pull_password` | string | the release registry's pull account (the root's `stowage` provider block) |
+| `release_public_key_files` | list(string) | the keys a release is checked against (the root's `stowage` provider block) |
+| `disk_dir` | string | where a release's disk is written before its image is registered |
+| the cloud's account variables | | as the cloud's provider in stowage-deploy names them (Scaleway: `project`, `bucket`; TrueNAS: `parent_dataset`, `attach`, `gateway`, `dns`, `insecure`: [operations.md](operations.md#clouds)) |
+| the location variable | string | its name from the product descriptor (`location_var`: one for every cloud, or the cloud's) |
+
+Every other variable belongs to the product and is given through its descriptor.
+
+- **Plain values** go in a 0600 `.tfvars.json`; **secret, sensitive and ephemeral values** only as
+  `TF_VAR_*`. Nothing is given as `-var`, which shows in the process list. Logs and errors redact
+  every secret value of 4 characters or more.
+- No `*_override.tf` file is accepted in a root; an `encryption` block declares only
+  `pbkdf2.state` and `aes_gcm.state`; `STATE_PASSPHRASE` has 16 characters or more.
+- **Ephemeral variables** are given again to the apply of a saved plan, which keeps only their
+  names.
+
+## 4. The `boxes` output
+
+```hcl
+output "boxes" {
+  value = {
+    <box> = {
+      made          = bool          # false: reserved (address, no VM yet)
+      address       = string        # public address, reserved before the VM
+      user          = string
+      host_key_line = string        # the VM's SSH host key, one known_hosts line
+      short_name    = string        # <short>-stow on the VM
+      version       = string        # the release it runs
+      names         = list(string)  # its DNS names, as its release serves them (the install's domains)
+      ctl_path      = string        # <short>-stow for the machine that ran the plan
+      server        = string        # the resource address a power change changes
+      remake        = list(string)  # every resource address a restore replaces
+    }
+  }
+}
+```
+
+`server` and `remake` are resource addresses written by the root or the module as literal strings,
+treated as opaque by stowage-deploy. `remake` holds everything a restore makes again: the server,
+the install, the seed, the image or disk, and every create-time gate (one that starts a server at
+its first boot whatever `power` says, a root's own gate). With `terraform-stowage-vm`, the module
+writes those addresses: [its box](https://github.com/norvexlabs/terraform-stowage-vm#the-box).
+`remake` never holds a gate that would re-check stock or size at a restore. It never holds the
+reserved address or its DNS record.
+
+A **reserved** box (`made = false`) has its `address` and `names`. Its `server`, `host_key_line`,
+`short_name`, `version` and `ctl_path` are null, and its `remake` is empty.
+
+`ctl_path` is known from the box's first apply on: the provider records it, and a refresh fetches
+the installer again on a machine whose cache lacks it. stowage-deploy refreshes before a `take`.
+
+## 5. Power
+
+One `power` variable powers every box of the unit. A power change is planned with
+`-refresh=false`, and refused when the plan changes anything other than the unit's `server`
+addresses (and the descriptor's `sealed` resources), with one exception: a box's
+`stowage_vm_install` updated in place whose `power` alone changes, to the plan's `power`, nothing
+in it unknown until the apply. The root gives the install (`norvexlabs/stowage` 0.14.0 or later)
+the power its server is given: what the install does with it is
+[`stowage_vm_install`'s `power`](https://github.com/norvexlabs/terraform-provider-stowage/blob/main/docs/resources/vm_install.md).
+
+## 6. Deletion protection
+
+A box's install refuses destroy and replace while `deletion_protection` is true. stowage-deploy
+lifts it with an ordinary apply of the whole unit with `deletion_protection = false`, never with
+`-target`.
+
+## 7. Restore keeps addresses
+
+A restore is, per unit, one `apply -replace=<address>` for each address in each box's `remake`,
+with `secrets_export` and `restore_pending = true`. The reserved addresses and their DNS records
+are never replaced or destroyed: their destroy is never planned. Only `remove` destroys a unit
+whole.
+
+The root uses neither `prevent_destroy` (it would block `remove`) nor `lifecycle { destroy =
+false }` (it would make `tofu destroy` forget the resource).
+
+A restore ends with an ordinary apply of the unit with `restore_pending = false`, once every box's
+backup is restored: it settles what the restore's apply set aside (the kit's version), so the next
+power plan is clean.
+
+## 8. Restore replays no step
+
+Every first-install value that came from a handoff or from the operator (a kit and its code, an
+enroll token, a VPN join key, an analysis key) may instead come from the box's secrets export.
+With `secrets_export` given, the root requires none of them. With both, it refuses: the export is
+the box itself.
+
+## 9. Handoffs can be issued again
+
+Issuing a kit again, before the first one is taken, is accepted by the issuing product. The target
+takes the latest kit. An interrupted create then resumes by issuing again.
+
+## 10. Names
+
+- Every unit of a deployment gets the same `slug`.
+- The `names` of different units' boxes never overlap.
+- One unit of a deployment names its cloud resources by the bare slug: the first unit in the
+  stack's order that `create` makes (neither optional nor repeated). Every other unit adds a
+  suffix: its unit name, or `unit_name` for a repeated unit.
+- Disk and image keys follow the resource names, so a cloud's cleanup of one unit never matches
+  another unit's.
+
+## What stowage-deploy checks
+
+On the JSON of every plan (`tofu show -json <planfile>`), before applying:
+
+- rule 3: every variable it gives is declared with a compatible type. The variables are read by
+  parsing `*.tf`, `*.tofu` and `*.tf.json` with an HCL parser;
+- rule 4: `boxes` is present and complete, and every `stowage_vm_install` in the plan is in some
+  box's `remake`;
+- rule 4: `boxes`' names are known at plan; a made box's `server` is in its `remake`; a
+  `stowage_vm_install` the plan deletes is exempt from the remake check;
+- rule 5: a power plan only updates `server` addresses in place (no replace), and each box's
+  `stowage_vm_install` in place in its `power` alone, to the plan's `power`, nothing in it
+  unknown; the descriptor's `sealed` resources may change;
+- rule 7: a restore plan destroys or forgets nothing outside `remake`;
+- rule 10: no two units' `names` overlap, and no two units' resources share a name.

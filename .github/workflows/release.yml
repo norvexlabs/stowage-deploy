@@ -1,0 +1,140 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions: {}
+# One run per tag at a time: a run waits for the one before it (GitHub keeps one waiting run, the
+# latest).
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  # Tests and builds with a read-only token: no test runs where a release can be written or the key
+  # is.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      # A tag is a SemVer version, before anything uses it.
+      - name: tag is a version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "the tag is not a version vX.Y.Z[-pre]"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The tag is a commit of main and names the top CHANGELOG.md entry, dated: the version the
+      # Makefile builds.
+      - name: tag matches main and CHANGELOG.md
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag $GITHUB_REF_NAME is not on main"; exit 1; }
+          # shellcheck disable=SC2016 # $(VERSION) is make's, in the makefile given on standard input
+          v="$(make -s -f Makefile -f - print-version <<<'print-version: ; @echo $(VERSION)')"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, CHANGELOG.md's top entry $v"; exit 1; }
+          awk -v h="## [$v] - " 'index($0, h) == 1 && substr($0, length(h) + 1) ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ {found = 1} END {exit !found}' CHANGELOG.md || { echo "CHANGELOG.md's $v entry has no date"; exit 1; }
+      - run: make check
+      # GoReleaser's configuration and a snapshot release (unsigned), proven before the publish job.
+      - run: make release-check
+
+  # Builds the archives with GoReleaser, signs the checksums with the release key and publishes the
+  # release as github-actions (GITHUB_TOKEN). It runs no test and no script of the repository. The
+  # environment `release` holds the signing secrets and admits only v* tags.
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write     # the release and its assets
+    env:
+      # The release key (README.md, Release); keys/norvexlabs-gpg-public.asc is its public half.
+      GPG_FINGERPRINT: 686D3351040F9F4463D9D3AC0C705E9BAA4F4981
+      TAG: ${{ github.ref_name }}
+      GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # The tag still names the commit this run was started for: a tag moved since (a fix of a
+      # failed run) leaves this run nothing to publish. Run again before the publication.
+      - name: the tag is still this commit
+        run: |
+          cat > "$RUNNER_TEMP/tag-is-this-commit.sh" <<'SH'
+          set -euo pipefail
+          ref="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')"
+          type="${ref%% *}" sha="${ref#* }"
+          while [ "$type" = tag ]; do
+            ref="$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object.type + " " + .object.sha')"
+            type="${ref%% *}" sha="${ref#* }"
+          done
+          [ "$type" = commit ] && [ "$sha" = "$GITHUB_SHA" ] || { echo "tag $TAG is now $type $sha, not $GITHUB_SHA: a newer run publishes it"; exit 1; }
+          SH
+          bash "$RUNNER_TEMP/tag-is-this-commit.sh"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The Go of the Makefile and the Dockerfile (GO_VERSION), which make check tested.
+      - name: go version
+        id: go
+        run: |
+          v="$(sed -n 's/^GO_VERSION ?= //p' Makefile)"
+          [ -n "$v" ] || { echo "no GO_VERSION in the Makefile"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      # A published release is never changed; a draft left by a failed run is replaced. A failed listing stops the run.
+      - name: no published release of the tag
+        run: |
+          drafts="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | .draft')"
+          case "$drafts" in
+            ""|true) ;;
+            *) echo "release $TAG: already published, or more than one ($drafts)"; exit 1 ;;
+          esac
+      # The secret key is imported into the runner's own keyring; it must be the release key, whose
+      # public half is the one in keys/.
+      - name: import the release key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          [ -n "$GPG_PRIVATE_KEY" ] || { echo "the GPG_PRIVATE_KEY secret is not set (environment release)"; exit 1; }
+          gpg --batch --import <<<"$GPG_PRIVATE_KEY"
+          gpg --batch --with-colons --list-secret-keys "$GPG_FINGERPRINT" | grep -qx "fpr:::::::::$GPG_FINGERPRINT:" ||
+            { echo "GPG_PRIVATE_KEY is not the key $GPG_FINGERPRINT"; exit 1; }
+          pub="$(gpg --batch --with-colons --show-keys keys/norvexlabs-gpg-public.asc | awk -F: '$1 == "fpr" {print $10; exit}')"
+          [ "$pub" = "$GPG_FINGERPRINT" ] || { echo "keys/norvexlabs-gpg-public.asc is $pub, not $GPG_FINGERPRINT"; exit 1; }
+      # The notes are the tag's own CHANGELOG.md entry, up to the next entry or a link definition.
+      - name: notes
+        run: |
+          awk -v h="## [${TAG#v}] - " 'index($0, h) == 1 {on = 1; next} on && (/^## \[/ || /^\[[^]]+\]: /) {exit} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q . "$RUNNER_TEMP/notes.md" || { echo "no notes for $TAG"; exit 1; }
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.19.0
+          args: release --clean --release-notes ${{ runner.temp }}/notes.md
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PASSPHRASE: ${{ secrets.PASSPHRASE }}
+      # The draft holds every archive in the checksums, the checksums signed by the key in keys/.
+      # Only then is it published.
+      - name: verify the signature and the checksums
+        run: |
+          v="${TAG#v}"
+          sums="dist/stowage-deploy_${v}_SHA256SUMS"
+          gpg --batch --dearmor < keys/norvexlabs-gpg-public.asc > "$RUNNER_TEMP/release.gpg"
+          gpgv --keyring "$RUNNER_TEMP/release.gpg" "$sums.sig" "$sums"
+          n="$(grep -c "  stowage-deploy_${v}_[a-z0-9]*_[a-z0-9]*\.tar\.gz\$" "$sums")" || true
+          set -- dist/stowage-deploy_"${v}"_*.tar.gz
+          [ "$n" = 4 ] && [ "$n" = "$#" ] || { echo "$sums lists $n archives, dist holds $# (want linux and darwin, amd64 and arm64)"; exit 1; }
+          (cd dist && sha256sum --check --strict "${sums#dist/}")
+      - name: publish
+        run: |
+          bash "$RUNNER_TEMP/tag-is-this-commit.sh"
+          gh release edit "$TAG" --draft=false

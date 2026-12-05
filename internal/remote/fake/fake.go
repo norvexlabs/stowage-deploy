@@ -1,0 +1,242 @@
+// Package fake is a remote.Runner and remote.Taker for tests: boxes by address, each a scripted
+// `<short>-stow` answering the machine interface stowage-deploy uses (describe --json, status
+// --json, health, kit create --json, kit check, backup run --output - --json, secrets export,
+// restore --input -), and any other command from a table. Every call is recorded.
+package fake
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/norvexlabs/stowage-deploy/internal/remote"
+)
+
+// Box is one fake box.
+type Box struct {
+	Short    string
+	Describe []byte // describe --json's answer
+	Status   []byte // status --json's answer
+	// Unready is how many health probes fail before one answers ready.
+	Unready int
+	// KitCheck is each handoff's kit check exit status (0 when not set).
+	KitCheck map[string]int
+	// Commands answers any other command, by its whole text.
+	Commands map[string]remote.Result
+	// Archive is what backup run --output - writes; Info is its --json line (computed when nil).
+	Archive []byte
+	Info    []byte
+	// Export is what secrets export -o - writes.
+	Export []byte
+	// Older is the versions this box's installer says do not come after the release it runs
+	// (updates --json); any other comes after it.
+	Older map[string]bool
+	// RestoreFails is how many restores fail (exit 1) before one succeeds.
+	RestoreFails int
+
+	// Recorded.
+	Kits     []Kit
+	Restored [][]byte
+}
+
+// Kit is one kit a box issued: the request it was given, the kit and code it answered.
+type Kit struct {
+	Handoff   string
+	Request   map[string]any
+	Kit, Code string
+}
+
+// Call is one command run.
+type Call struct {
+	Address, Cmd string
+	Stdin        []byte
+}
+
+// Take is one kit taken from this machine.
+type Take struct {
+	CtlPath string
+	Target  remote.Target
+	Kit     []byte
+	Code    string
+}
+
+// Fake is the boxes by address.
+type Fake struct {
+	mu    sync.Mutex
+	Boxes map[string]*Box
+	Calls []Call
+	Takes []Take
+	// TakeErr, when set, fails every take.
+	TakeErr error
+}
+
+// New is a fake with no box.
+func New() *Fake { return &Fake{Boxes: map[string]*Box{}} }
+
+// Add is a new box at address, its <short>-stow short.
+func (f *Fake) Add(address, short string) *Box {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b := &Box{Short: short, KitCheck: map[string]int{}, Commands: map[string]remote.Result{}}
+	f.Boxes[address] = b
+	return b
+}
+
+// Run answers cmd as the box at t.Address would.
+func (f *Fake) Run(_ context.Context, t remote.Target, cmd string, stdin []byte) (remote.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Calls = append(f.Calls, Call{Address: t.Address, Cmd: cmd, Stdin: append([]byte(nil), stdin...)})
+	b, ok := f.Boxes[t.Address]
+	if !ok {
+		return remote.Result{}, fmt.Errorf("%w: no box at %s", remote.ErrUnreachable, t.Address)
+	}
+	if t.HostKey == "" {
+		return remote.Result{}, fmt.Errorf("%w: no host key for %s", remote.ErrUnreachable, t.Address)
+	}
+	if r, ok := b.Commands[cmd]; ok {
+		return r, nil
+	}
+	if strings.Contains(cmd, b.Short+"-stow restore --input -") {
+		if b.RestoreFails > 0 {
+			b.RestoreFails--
+			return remote.Result{Code: 1, Stderr: "restore failed"}, nil
+		}
+		b.Restored = append(b.Restored, append([]byte(nil), stdin...))
+		return remote.Result{}, nil
+	}
+	verb, ok := strings.CutPrefix(cmd, "sudo "+b.Short+"-stow ")
+	if !ok {
+		return remote.Result{Code: 127, Stderr: "fake: " + cmd + ": not scripted"}, nil
+	}
+	args := strings.Fields(verb)
+	switch {
+	case verb == "describe --json":
+		return remote.Result{Stdout: b.Describe}, nil
+	case verb == "status --json":
+		return remote.Result{Stdout: b.Status}, nil
+	case verb == "health":
+		if b.Unready > 0 {
+			b.Unready--
+			return remote.Result{Code: 1, Stderr: "not ready"}, nil
+		}
+		return remote.Result{Stdout: []byte("ready\n")}, nil
+	case len(args) == 4 && args[0] == "kit" && args[1] == "create" && args[3] == "--json":
+		var req map[string]any
+		if err := json.Unmarshal(stdin, &req); err != nil {
+			return remote.Result{Code: 3, Stderr: "--request: " + err.Error()}, nil
+		}
+		k := Kit{Handoff: args[2], Request: req, Kit: "-----BEGIN STOWAGE KIT-----\n" + args[2] + "-" + random() + "\n-----END STOWAGE KIT-----\n", Code: "kc-" + random()}
+		b.Kits = append(b.Kits, k)
+		out, _ := json.Marshal(map[string]string{"kit": k.Kit, "code": k.Code, "log": ""})
+		return remote.Result{Stdout: out}, nil
+	case len(args) == 4 && args[0] == "kit" && args[1] == "check":
+		code := b.KitCheck[args[2]]
+		verdict := map[int]string{0: "proven", 1: "not proven (its check, or starting it, exited 1)", 2: "unknown"}[code]
+		return remote.Result{Code: code, Stdout: []byte(args[2] + " " + args[3] + ": " + verdict + "\n")}, nil
+	case strings.HasPrefix(verb, "backup run --output - --json"):
+		if b.Archive == nil {
+			return remote.Result{Code: 1, Stderr: "no backup configured"}, nil
+		}
+		info := b.Info
+		if info == nil {
+			sum := sha256.Sum256(b.Archive)
+			info, _ = json.Marshal(map[string]any{"object": b.Short + "-full.age", "sha256": hex.EncodeToString(sum[:]),
+				"bytes": len(b.Archive), "release": map[string]any{"version": "x", "revision": 1}})
+		}
+		return remote.Result{Stdout: b.Archive, Stderr: "backing up\n" + string(info) + "\n"}, nil
+	case len(args) == 6 && args[0] == "updates" && args[1] == "--version" && args[3] == "--channel" && args[5] == "--json":
+		var st struct {
+			Installed struct {
+				Version  string `json:"version"`
+				Revision int    `json:"revision"`
+			} `json:"installed"`
+		}
+		_ = json.Unmarshal(b.Status, &st)
+		cur := map[string]any{"version": st.Installed.Version, "revision": st.Installed.Revision}
+		out, _ := json.Marshal(map[string]any{"channel": args[4], "current": cur, "target": map[string]any{"version": args[2], "revision": 1},
+			"available": args[2] != st.Installed.Version && !b.Older[args[2]]})
+		return remote.Result{Stdout: out}, nil
+	case strings.HasPrefix(verb, "secrets export -o -"):
+		return remote.Result{Stdout: b.Export}, nil
+	}
+	return remote.Result{Code: 127, Stderr: "fake: " + cmd + ": not scripted"}, nil
+}
+
+// Take records a kit taken.
+func (f *Fake) Take(_ context.Context, ctlPath string, t remote.Target, kit []byte, code string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.TakeErr != nil {
+		return f.TakeErr
+	}
+	f.Takes = append(f.Takes, Take{CtlPath: ctlPath, Target: t, Kit: append([]byte(nil), kit...), Code: code})
+	return nil
+}
+
+// Box is the box at address.
+func (f *Fake) Box(address string) *Box {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Boxes[address]
+}
+
+// Commands is every command run on address, in order.
+func (f *Fake) Commands(address string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, c := range f.Calls {
+		if c.Address == address {
+			out = append(out, c.Cmd)
+		}
+	}
+	return out
+}
+
+func random() string {
+	b := make([]byte, 10)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// Describe is a describe --json answer: format 1, the short name, the handoffs (name → for,
+// instance question, ask keys (a key ending in "!" is secret), checkable).
+func Describe(name, short string, handoffs ...Handoff) []byte {
+	var hs []map[string]any
+	for _, h := range handoffs {
+		var ask []map[string]any
+		for _, k := range h.Ask {
+			secret := strings.HasSuffix(k, "!")
+			ask = append(ask, map[string]any{"key": strings.TrimSuffix(k, "!"), "prompt": k, "secret": secret})
+		}
+		if ask == nil {
+			ask = []map[string]any{}
+		}
+		hs = append(hs, map[string]any{"name": h.Name, "for": h.For, "instance": h.Instance, "ask": ask, "gives": []string{}, "check": h.Check})
+	}
+	if hs == nil {
+		hs = []map[string]any{}
+	}
+	b, _ := json.Marshal(map[string]any{"format": 1, "name": name, "short_name": short, "release": map[string]any{"version": "x", "revision": 1},
+		"handoffs": hs, "inputs": []any{}, "secrets": []any{}})
+	return b
+}
+
+// Status is a status --json answer: format 1, the release installed.
+func Status(version string) []byte {
+	b, _ := json.Marshal(map[string]any{"format": 1, "name": "x", "installed": map[string]any{"version": version, "revision": 1}})
+	return b
+}
+
+// Handoff is one handoff a fake describe lists.
+type Handoff struct {
+	Name, For, Instance string
+	Ask                 []string
+	Check               bool
+}

@@ -1,0 +1,317 @@
+# Operations
+
+Every operation that changes anything works the same way: it plans, shows the plan's resources
+(`+` made, `~` changed, `±` replaced, `-` destroyed), asks, and applies exactly the plan it showed
+(`-y`, `--yes`, applies without asking; `-v`, `--verbose`, streams OpenTofu's whole output
+besides the log). OpenTofu's output goes to `.cache/logs/<time>-<slug>-<unit>-<run>.log`.
+One Ctrl-C stops a run gracefully; a second does nothing.
+
+Nothing secret is written to the store. An interrupted operation is resumed by running it again:
+it starts from the last unit applied or the last handoff taken.
+
+The slug `operator` is reserved: the store keeps the operator's files under it.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `create <slug> [--stack S] [--location L] [-t\|--template T] [--with <unit>] [--product P --root-dir D] [options]` | units in order; `repeated` units and optional units not named are left out. Handoffs run between applies (below). `later` values are left out |
+| `add <slug> <unit> [<name>] [options]` | an optional unit, or one instance of a repeated unit |
+| `remove <slug> [<unit> [<name>]]` | the deployment, a unit or an instance: protection lifted, destroyed in reverse order; asks for the slug typed back |
+| `reconfigure <slug> [options]` | `later` values (a secret one into its option's operator file, sealed; the variable added to `given`) and changed options; SSH sources from `.env`; every unit applied, powered-off units left off |
+| `credentials <slug>… \| --all` | the `.env` credentials given again: `secret_inputs_version` raised, `sealed` resources replaced |
+| `release <product> <version> [--from <prefix>/<name>-installer] [--channel C]` | the release's OpenTofu package fetched by `stowage fetch` (its signature checked with `RELEASE_PUBLIC_KEY_FILES`) into the cache; its descriptor read there (refused when it is another product's); the version is any word of letters, digits, `.`, `_`, `+` and `-` (up to 128, beginning with a letter or a digit): Stowage's release scheme validates it (`stowage fetch` refuses a version no scheme of the repository's releases takes); each box's installer resolved by `stowage resolve`, `<prefix>/<descriptor's name>` at that version on the package's channel (the `--from` installer at the revision fetched), refused when its release names another OpenTofu package than the one fetched; the roots' providers mirrored; the pin written ([Releases and pins](#releases-and-pins)). `--from` names the installer repository whose release ships the package, on a product's first release; afterwards from the current pin. `--channel`: the channel to take it from (default: the one channel holding the version) |
+| `upgrade <slug>… \| --all [--product P] [--no-backup]` | each unit whose release is not its product's pin (another version, revision, channel, signer, package or installer) moved to it: a backup set first, then each such unit, in order; a deployment at its pins is left as it is, with no backup (`--no-backup`: no backup set first). Never back: before anything is backed up or planned, each made box of a unit that moves runs `<short>-stow updates --version <V> --channel <C> --json` (read from the unit's state at its new pin: the release it leaves is never opened, so `--no-backup` needs the new release alone). A box at the pin's release passes (on a VM, the release its install runs when it is not its OS's); otherwise Stowage's answer decides, as stowage-deploy orders no release: the pin is refused, naming Stowage's reason, when Stowage offers it as no upgrade of the release the box runs (`<V> on <C> is no upgrade of <version> revision <r>, the release it runs`: not after it, yanked, or without what the box needs), its scheme orders versions with its own command (the box is upgraded by hand with `--unordered`), the box follows another channel (`release --channel` that one), the release was published without its installer, the box went back from it by a rollback, or the channel's latest revision of the version is not the pin's (`release` it again). A box whose installer does not answer within 2 minutes, or does not know `updates --json` (an installer too old: upgraded by hand), is refused; a powered-off unit that moves is refused (`start` it first); a unit never applied has no made box to ask |
+| `stop`, `start <slug>` | power per unit, in reverse order for off and in order for on; a start is done when every box is ready. Planned without a refresh; the plan changes each box's server and its install's `power` alone (contract rule 5). A stop that fails between the server and the install is run again: the unit's record still holds the power it had |
+| `check <slug>` | per box: `status --json`, the descriptor's check, `closed_ports`, `kit check` for every checkable handoff |
+| `backup <slug>… \| --all [--new-identity]` | one set: every made box of every unit. The set's time (to the second) is taken first, by a conditional create of `backups/<time>/claimed`: a backup of the deployment started in a second another took is refused ("run it again"), and one that fails gives its second back |
+| `restore <slug> [--set <time>]` | everything checked before anything changes (sha256, objects opened with the backup identity, exports marked `export: true`, each unit's restore plan planned and refused if it destroys anything outside its `remake`: contract rule 7, a wired unit planned with its upstream units' values as they are now, so a set older than an upgrade that changed those values may still be refused at a later unit's plan); then from the set: per unit in order, protection lifted, `-replace` of every `remake` address at the set's release with the exports, `restore --input -` per box, identities compared |
+| `adopt <slug> [--drop '<unit>: <address>: <KEY>']…` | the units carried from another tool ([A deployment carried from another tool](#a-deployment-carried-from-another-tool)), in order: each planned at its product's pin, once the made boxes of every carried unit say the pin comes after what they run, asked before any unit is planned as `upgrade` asks them (a carried unit whose `settings.power` is `off`, or whose state has no `boxes` output, is warned of, not asked: stowage-deploy cannot start it; a box that does not answer is refused, naming its start by the tool that made it); refused (nothing recorded) when the record holds no carried unit, and, in one refusal, for a plan that destroys or replaces anything, or that, for an install it updates, takes away (or gives empty) an input the state gives a value (the provider would give it empty) or gives it another value; an input given empty or null counts as never given, and a new input passes. Each input is named `'<unit>: <address>: <KEY>'`, quoted as `--drop` takes it (the unit `<unit>[.<name>]`; never a value). The carried record's unit settings (its `deployment.json`, written by hand for an adopt) give the root variables that keep them, until the plan keeps every one. An input known only at the apply cannot be checked at plan: it is warned of, by name, before that unit's plan is shown and asked. `--drop`, an input taken away named as the refusal names it, lets that one go (one the root now gives in `secret_inputs_wo`, which the provider does not give empty); a malformed one is refused, one no plan of the run took away is warned of. An install the state holds by an import, whose inputs the state does not hold, is compared by the provider: its `plan_dry_run` (a root variable the unit's settings may give) says what taking it over changes. A unit applied records its product's pin and is no longer carried; a run that stops is run again, and takes up the units still carried |
+| `version` | this stowage-deploy's version (the top CHANGELOG.md entry it was built from; `dev` from `go build`) |
+| `list`, `show <slug>` | deployments (`↑` a unit at another release than its product's pin: `upgrade`; `⇢` a unit carried from another tool: `adopt`); a deployment's units, boxes, names, power, releases |
+| `logs <slug>` | the last run's errors and its log |
+| `tf <slug> <unit> [<name>] …` | OpenTofu itself on the unit's state, in a working copy of its own removed after the run (whatever it writes to the root, `init -upgrade` or `providers lock` say, never reaches the copy deployments share) |
+| `templates` | the descriptors' templates, each read in its pin's package (fetched when the cache lost it); it needs `.env`'s release keys, not the cloud's |
+| `bootstrap` | this machine an operator's again, from the sealed operator files |
+
+## Handoffs during a create
+
+For each handoff of the descriptor, once its `from` box is made:
+
+1. Build the request from `describe --json`'s `handoffs` and the descriptor's `answers`.
+2. Run `sudo <short>-stow kit create <handoff> --json` on the `from` box over SSH, with the request
+   on standard input. Its `{kit, code}` is held in memory.
+3. Give the kit to its target:
+   - `mode: install`: the kit is written to a 0600 file in a 0700 temporary directory. Its path
+     goes into `kit_var` and its code into `code_var` (`TF_VAR_*`, ephemeral). Then the `to` box's
+     unit is applied. The file is removed after the apply.
+   - `mode: take`: `<ctl_path> vm kit take <host> - --kit-code-file <fd>`, with the target's
+     address, `--known-hosts-line`, user and SSH key.
+4. `kit check` on the `from` box when `describe` says the handoff can be checked: exit `0`
+   proven, `1` not proven (the create stops), `2` unknown (said, and the create goes on).
+
+A handoff interrupted before its kit was taken is issued again on resume (contract rule 9).
+
+Details:
+
+- **Target unit.** A handoff's target is the applied unit whose `boxes` hold the `to` box, else
+  the first unit in order whose product has it. Repeated instances take no install kit at create.
+- **Instance.** The kit's instance is the descriptor's `instance`, else the handoff's name. It
+  goes in the request only when the descriptor gives one; it is refused when `describe` asks for
+  one and the descriptor gives none.
+- **After a kit is taken.** Every later apply still gives `kit_var` with that instance's key set
+  to `""`, so the root keeps the box made. The record lists what was taken: `taken:
+  ["<unit>[.<name>]:<handoff>"]`.
+- **Take.** The target unit is refreshed first (`apply -refresh-only -auto-approve`), so
+  `ctl_path` is this machine's. Then `<ctl_path> vm kit take <host> - --kit-code-file /dev/fd/3
+  --known-hosts-line … --user … --ssh-key … --no-input`, the kit on stdin and its code on fd 3,
+  never in argv or the environment.
+- **Kit files** go in the system temp directory (0700 directory, 0600 file), removed after the
+  apply.
+- **`kit check`** that cannot reach the box counts as unknown (`2`).
+- **A bound.** The handoff loop is bounded, so a handoff taken but never recorded cannot spin.
+- **Commands on a box.** The descriptor's `checks` and `identity` run as `sudo sh -c '<cmd>'`.
+  ssh's own exit `255` is "unreachable", never the command's failure.
+- **SSH trusts the box's pinned key alone.** Every command on a box runs through the system's `ssh`
+  with `.env`'s `SSH_KEY_FILE` alone (`IdentitiesOnly=yes`) and the host key the unit's state
+  records (`host_key_line`) in a known_hosts file of the run's own, under one alias: no global
+  known_hosts, no `KnownHostsCommand`, no SSHFP record, no connection another ssh multiplexes
+  (`ControlPath=none`), never trust on first use; these are the provider's options. A state's
+  line that is not one `<host> <type> <base64 key>` is refused, as is a key file whose path holds
+  `%`, `$`, `"` or `\`. Before the first command to a box, `ssh -G` reads the options without
+  connecting: an OpenSSH before 8.5 runs without `KnownHostsCommand` (it knows none), and any
+  other option it refuses (`~/.ssh/config`, `/etc/ssh/ssh_config`) stops the run, naming ssh's
+  message, before anything is run on the box. `~/.ssh/config`'s other settings for the address
+  (a port, a jump host) are kept.
+
+Other rules:
+
+- The protection lift of a restore runs with `-refresh=false` (a lost box answers nothing).
+- A restore whose identity check fails stays pending, and `backup` refuses until a restore
+  succeeds.
+- A restore under way is recorded (`restore: {set, done}`). Running the same restore again skips
+  the units done. Another set is refused while one is under way, unless `--set` names it.
+- Before any change, restore checks that each set unit exists with the same product and that each
+  set box is still in its unit. A made box missing from the set is refused unless `--partial`. A
+  unit whose root does not declare `secrets_export` and `restore_pending` is refused.
+- The protection lift allows only in-place updates where booleans go from true to false (and
+  values the provider recomputes); anything else is refused and named.
+- A handoff whose kit check said "not proven" is recorded as `unproven` and checked again first on
+  the next run. A create is made only when every checkable handoff is proven. A handoff whose
+  target unit is not in the deployment waits; `add` gives its kit at that unit's first install.
+- `create` on an existing deployment refuses an option that differs from what an applied unit was
+  made with, and points to `reconfigure`.
+- Removing a deployment deletes its options' operator files, then seals the operator archive
+  again.
+- A box whose identity changed since the last set is refused by `backup` unless
+  `--new-identity`. `--all` skips deployments with a unit off.
+- `--stack` defaults to the only stack in `stacks/`.
+
+## The provider mirror
+
+Each provider a root's `required_providers` names that is in no registry (`norvexlabs/stowage`)
+must be pinned to one exact version. It is installed into `.cache/mirror`, checked as its
+README says: the key from `keys/norvexlabs-gpg-public.asc` at the release tag, its fingerprint
+pinned in the tool, `gpgv` against that key alone, then the zip against `SHA256SUMS`. Every unit
+runs with `TF_CLI_CONFIG_FILE=.cache/tofu/cli.tfrc`, which serves the mirror.
+
+## Bootstrap
+
+The sealed operator archive carries its own manifest: `.env`, `stacks/`, `pins/`, every file
+`.env` names, every option's operator file. Bootstrap needs only the store's credentials and the
+age identity. The archive is encrypted to the operators' public recipients, not signed: anyone
+who can write the store and knows a recipient could seal one, so what bootstrap writes is limited.
+Outside `~/` it writes only `.env`, `stacks/*.yaml`, `pins/*.env`, the files `.env` names, and
+options' operator files; never `.cache/` or any other dot-directory, whatever the manifest lists.
+It writes nothing from an archive that is incomplete or lists anything else. It never overwrites
+an existing file, and restores a `~/` file only when the sealed `.env` names it, names the key
+whose `.pub` it is, or it is the tool's default SSH key (`SSH_KEY_FILE` unset).
+
+## Store
+
+Everything is under `STATE_PREFIX` in the cloud's state bucket (`STATE_BUCKET`, [Clouds](#clouds)),
+or, with `STATE_STORE=local`, in a directory of this machine (below):
+
+```
+<prefix>/<slug>/deployment.json                         {format, slug, stack, cloud, location, units: {<unit>: {product, pin, settings, given, applied, dev, carried} | {product, instances: {<name>: {…}}}}}; never a secret
+<prefix>/<slug>/<unit>[.<name>].tfstate                  OpenTofu's state (encrypted by OpenTofu)
+<prefix>/<slug>/<unit>[.<name>].<sealed file>           a root's sealed file
+<prefix>/<slug>/secrets/<unit>[.<name>].<box>.age        each box's secrets export
+<prefix>/<slug>/backups/<time>/<unit>[.<name>].<box>.age each box's backup
+<prefix>/<slug>/backups/<time>/claimed                   the set's time, taken by its backup before anything else (a conditional create)
+<prefix>/<slug>/backups/<time>/set.json                  {format, time, units: {<ref>: {product, pin, boxes: {<box>: {object, sha256, release, identity}}}}}, written last
+<prefix>/operator/files.tar.age                          the operator's files, sealed for AGE_RECIPIENTS
+<prefix>/operator/backup-identity.age, .pub              the backup identity
+```
+
+A `pin` in `deployment.json` and in `set.json` is the release a unit runs: `{from, version,
+revision, channel, opentofu, signed_by, installers}` (the pin file's keys, [Releases and
+pins](#releases-and-pins)), so a unit and a backup set name their OpenTofu package by digest.
+`dev` is `{root_dir}` (an absolute path; another is refused) for a unit made from a local package directory. Both records are `format`
+2: a record of format 1 (written when releases came from a git repository) is refused, naming
+what it is; one of a newer format is refused with "upgrade stowage-deploy". A set of format 1 is
+restored by the stowage-deploy that wrote it; upgrade, then back up.
+
+**Local state** (`STATE_STORE=local`, for tests and trials): every key above is a file under
+`STATE_DIR` (default `.state` in the operator's directory; a relative one is the operator
+directory's), 0600 in 0700 directories, written whole (a temporary file renamed); a state is
+OpenTofu's local backend's, still encrypted. The cloud's state keys (Scaleway's `STATE_BUCKET`,
+TrueNAS's `STATE_S3_*`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY`, both clouds'
+`STATE_LOCK`) are then neither needed nor read. Each unit runs on OpenTofu's local backend: the
+root still declares its cloud's empty backend block (contract rule 1), and stowage-deploy writes
+`backend_override.tf` (`terraform { backend "local" {} }`) into the unit's working copy, the
+state's file given by `-backend-config`. Nothing kept there survives this machine: no other
+operator sees the deployments, and `bootstrap` has nothing to read elsewhere.
+
+### A deployment carried from another tool
+
+A deployment another tool made is taken up by copying each unit's state to its key above (it must
+open with `STATE_PASSPHRASE`) and writing its `deployment.json` by hand, each such unit marked
+`"carried": true` with no `pin` (and no `applied` or `dev`: a carried unit with one is refused);
+its `settings` give the root variables that keep what the installs run with. Every command but
+`adopt` and `list` refuses a deployment holding a carried unit, naming the units and `stowage-deploy
+adopt <slug>`; with `--all` (`backup`, `upgrade`, `credentials`) such a deployment is skipped,
+named in a warning (a record that does not read is kept: its own run fails, named; when every
+deployment is carried, `--all` is refused); the operator's files leave carried units out. `adopt` opens every carried unit at its
+product's pin from the start (a unit's wiring and the handoffs it takes read the units still
+carried), plans each in order, and records a unit's pin once it is applied (the commands table).
+
+## Clouds
+
+`.env`'s `PROVIDER` names the cloud (default `scaleway`); an unknown one is refused naming those
+there are, and a missing key of the cloud's is refused naming it. A deployment is on the cloud it
+was created on: opening one with another `PROVIDER` is refused. Each cloud gives a root its
+account variables (contract rule 3) and passes its keys to OpenTofu in the environment, never on a
+command line; logs redact every value it passes (TrueNAS's endpoint too). The AWS settings of the
+operator's shell (`AWS_SESSION_TOKEN`, `AWS_PROFILE`, `AWS_SHARED_CREDENTIALS_FILE`,
+`AWS_CONFIG_FILE`, the role and container credential variables, `AWS_ENDPOINT_URL[_S3]`,
+`AWS_CA_BUNDLE`) are taken out of OpenTofu's environment: the backend signs with the `.env`'s key
+alone.
+
+**`scaleway`**: a zone of one region, the states and disks in that region's Object Storage.
+
+| Key | |
+|---|---|
+| `SCW_ACCESS_KEY`, `SCW_SECRET_KEY`, `SCW_DEFAULT_PROJECT_ID` | required: the API key and its project |
+| `STATE_BUCKET`, `DISK_BUCKET` | required: the buckets of the states and of the release disks |
+| `SCW_ZONE` | the default location (default `nl-ams-1`); a location must be a zone of its region |
+| `STATE_LOCK` | `true` (default) or `false`: OpenTofu's lock file in the bucket (conditional writes) |
+
+Account variables: `project`, `bucket` (the disk bucket). OpenTofu gets the key as both
+`SCW_*` and `AWS_*` (the backend's); `SCW_ZONE`, `SCW_DEFAULT_ZONE`, `SCW_DEFAULT_PROJECT_ID` and
+`SCW_DEFAULT_REGION` are taken out of its environment too (the root's variables give them). A stopped
+run's incomplete uploads of the unit's own disks are aborted at `remove`.
+
+**`truenas`**: one TrueNAS SCALE host, a unit's VM made in one of its pools (the location); the
+states in any S3-compatible store.
+
+| Key | |
+|---|---|
+| `TRUENAS_ENDPOINT` | required: the host's API, `wss://<host>[:<port>]/api/current`, that path exactly, no user, query or fragment (`ws://` is refused: the key would cross the network in clear) |
+| `TRUENAS_API_KEY` | required: the host's API key |
+| `TRUENAS_POOL` | required: the default location, a pool's name |
+| `TRUENAS_PARENT_DATASET` | required: the dataset under the pool the VMs' zvols are made in (`vms/stowage`; no pool, no leading `/`, no component starting with `.`) |
+| `TRUENAS_ATTACH` | required: the bridge the VMs' primary NIC attaches to (`br0`) |
+| `TRUENAS_GATEWAY`, `TRUENAS_DNS` | required: the network's IPv4 gateway; its DNS servers, IPv4, comma-separated |
+| `TRUENAS_INSECURE` | `true` or `false` (default), exactly: accept the host's self-signed certificate (the host's API alone) |
+| `STATE_S3_ENDPOINT` | required: the store's URL, `https://<host>[:<port>]`, its certificate trusted by this machine (`TRUENAS_INSECURE` does not cover the store); `http://` on a trusted network alone; no path, user, query or fragment |
+| `STATE_S3_REGION` | the store's region (default `us-east-1`) |
+| `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY` | required: the states' bucket and the store's key |
+| `STATE_LOCK` | as Scaleway's |
+
+Account variables: `parent_dataset`, `attach`, `gateway`, `dns` (a list), `insecure` (a bool).
+OpenTofu gets `TRUENAS_ENDPOINT` and `TRUENAS_API_KEY` (the truenas provider and the VM module's
+steps read them) and the store's key as `AWS_*`; `TRUENAS_USERNAME` and `TRUENAS_PASSWORD` are taken
+out of its environment too, so the `.env`'s key is the one login. The backend addresses the bucket by
+path. The store must honour conditional writes (`If-None-Match`): stowage-deploy writes the backup
+identity with them (two operators never make two), and the lock file needs them. A stopped run leaves
+nothing on the host that no state records, so `remove` has nothing to clean.
+
+## The operator's directory
+
+| File | Holds |
+|---|---|
+| `.env` | the tool's keys (below), the cloud's ([Clouds](#clouds)), and the products' keys their descriptors' `env` names. `KEY=value` lines; `#` begins a comment |
+| `stacks/<name>.yaml` | the stacks ([stack.md](stack.md)) |
+| `pins/<product>.env` | one per product: `PRODUCT`, `FROM`, `VERSION`, `REVISION`, `CHANNEL`, `OPENTOFU`, `SIGNED_BY`, `INSTALLER_<box>` (box names `[a-z][a-z0-9_]*`): [Releases and pins](#releases-and-pins). A pin with `REPO` or `REF` (written when releases came from git) is refused: `release` the product again |
+| `.state/` | `STATE_STORE=local`'s records and states (`STATE_DIR`) |
+
+The tool's `.env` keys:
+
+| Key | |
+|---|---|
+| `PROVIDER` | the cloud: `scaleway` (default) or `truenas` ([Clouds](#clouds)) |
+| `STATE_PASSPHRASE` | required, 16 characters at least: the key OpenTofu encrypts each state and plan with (`TF_ENCRYPTION`) |
+| `STATE_PREFIX` | the store's key prefix (default `stowage-deploy`; no space, no leading or trailing `/`) |
+| `STATE_STORE` | `s3` (default: the cloud's state bucket) or `local` ([Store](#store)) |
+| `STATE_DIR` | `STATE_STORE=local`'s directory (default `.state`, the operator directory's when relative); refused with `s3` |
+| `SSH_SOURCES` | the CIDRs the boxes admit SSH from (each written masked, IPv4 `/8` or narrower, IPv6 `/16` or narrower, one at least); every apply gives them |
+| `PUBLIC_ADDRESS` | required by every apply: this machine's address as the boxes see it, which the apply checks `SSH_SOURCES` admits (an apply from elsewhere would shut this machine out of the boxes); `lookup`: asked of `https://1.1.1.1/cdn-cgi/trace` (Cloudflare's resolver, over IPv4, which sees this machine's address) at each apply, a lookup that finds nothing warned of; `none`: not checked. Unset, an apply is refused naming the three; anything else is refused at load |
+| `SSH_KEY_FILE` | the private key the boxes admit (default `~/.ssh/id_ed25519`); its `.pub` beside it |
+| `SSH_USER` | the user on the boxes (default `ops`) |
+| `RELEASE_PUBLIC_KEY_FILES` | required by `release` and by a fetch of a package the cache lost: the release public keys (PEM files, comma-separated), the only trust |
+| `REGISTRY_PULL_USER`, `REGISTRY_PULL_PASSWORD` | the registry's pull account (given to `stowage` in a Docker configuration of its own, never an argument; unset: the operator's own Docker login) and to the boxes |
+| `REGISTRY_CA_FILE` | a PEM file the registry's certificate is checked against besides the system's (a mirror's) |
+| `STOWAGE` | the `stowage` binary: a name is looked up on `PATH` (default `stowage`); a path with a `/`, the operator directory's when relative |
+| `AGE_RECIPIENTS` | the age recipients the operator's files and the backup identity are sealed for (comma-separated) |
+| `AGE_IDENTITY_FILE` | the age identity that opens them (default `~/.config/sops/age/keys.txt`) |
+
+The binary reads, besides `.env`: `STOWAGE_DEPLOY_HOME`, the operator's directory (default: the
+first directory from the working directory up holding `.env` or `.env.example`, else the working
+directory); `STOWAGE_DEPLOY_CACHE`, the cache (default `.cache` in the operator's directory);
+`NO_COLOR` (set: no colours) and `TERM=dumb` (no colours, no spinners), as standard error being no
+terminal does.
+
+`.cache/` (git-ignored): the products' OpenTofu packages (`.cache/roots/<digest>/`, one per
+package, its files read-only), the working copies units run in (`.cache/work/<key>/`: below),
+OpenTofu's data per unit (`.cache/tofu/<slug>/<unit>…`), disks, the
+runs' logs. Each log's first line is
+`# stowage-deploy slug=… unit=… run=…`, which `logs` reads.
+
+## Releases and pins
+
+A product's roots come from its release in the registry alone: the release ships them as a signed
+OpenTofu package (`<prefix>/<name>-opentofu`, which Stowage's `ship` publishes), and
+stowage-deploy takes it with Stowage's `stowage fetch`, which checks the release's signature with
+the keys `RELEASE_PUBLIC_KEY_FILES` names and unpacks the package by the digest the signed
+manifest names. stowage-deploy runs `stowage` (`STOWAGE`) with `--key` for each key,
+`--registry-ca` for `REGISTRY_CA_FILE`, `--json`, and the pull account in a Docker configuration
+of its own (`DOCKER_CONFIG`: a 0700 directory holding the account for the registry's host alone,
+removed after the run; never an argument); without `REGISTRY_PULL_USER`, the operator's own
+`docker login`. Its refusal (exit 3) is shown with its reason and fix. An answer of another
+format than 1 is refused with "upgrade stowage-deploy".
+
+`pins/<product>.env` holds the release a product's units are made at and upgraded to; `release`
+writes it and nothing else does:
+
+| Key | |
+|---|---|
+| `PRODUCT` | the product |
+| `FROM` | the installer repository whose release ships the package (`<prefix>/<name>-installer`), what `stowage fetch` takes |
+| `VERSION`, `REVISION`, `CHANNEL` | the release taken |
+| `OPENTOFU` | its package by digest, `<prefix>/<name>-opentofu@sha256:…`, as the signed manifest names it |
+| `SIGNED_BY` | `sha256:` of the DER public key that signed it |
+| `INSTALLER_<box>` | each box's installer by digest, from `stowage resolve` |
+
+A package is unpacked once per digest into `.cache/roots/<digest>/`. A unit whose package is not
+there (another machine, a cleared cache) has it fetched again by its pin's `FROM`, version,
+revision and channel (`--allow-yanked`: a release yanked since it was pinned is still taken for
+the deployments made at it; `release` never pins a yanked one), and refused unless the release
+still names the pinned package. A published package holding what a working copy would leave out
+(what Stowage never packages: a `.terraform`, `.terraform.d` or `.git` directory, a state, variable
+values `*.tfvars[.json]`, backend settings `*.tfbackend`, the CLI's configuration, a crash log or
+an override file) is refused, by `release` and at each run, never run without it. A unit runs
+in a working copy of its package, `.cache/work/<digest>[-local]/` (`-local` with
+`STATE_STORE=local`: it holds the deployer's `backend_override.tf`), made once, whole, and shared
+by every deployment's runs, two at once included; the root contract is checked on the package
+itself. OpenTofu's `init` takes the package's lock file as it is (`-lockfile=readonly`). A unit moves to its product's pin only by `upgrade`, which moves it when
+the pin names another release: version, revision, channel, signer, package or installer. Different products upgrade separately.
+
+For development, `--product P --root-dir <path>` points a product's units at a local package
+directory (the product's `opentofu.dir`, holding its `stowage-deploy.yaml`): nothing is fetched,
+the units run in a working copy of it, `.cache/work/dev-<digest of the copy>[-local]/` (a
+directory edited gets a new one; the old ones are read no more, and `.cache/work/dev-*` may be
+removed whenever no run is going), which never takes what a published package may not hold (above;
+an override file in a root breaks the contract and is refused), a link copied as the file it names
+(a link to a directory, or to nothing, is refused); `init` may complete its lock file there. A deployment made that way is marked in
+`deployment.json` (`dev.root_dir`), and its `upgrade`, `restore` and `adopt` are refused.

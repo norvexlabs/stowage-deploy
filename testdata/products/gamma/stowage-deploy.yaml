@@ -1,0 +1,44 @@
+# A fake product made in stages around kits: its hub is made first; its edge is reserved until the
+# hub issues the edge's kit (mode install, taken by the unit's next apply); the edge then issues a
+# kit the running hub takes (mode take).
+format: 1
+product: gamma
+location_var: zone
+roots:
+  local: local
+installers:
+  hub: gamma-hub-installer
+  edge: gamma-edge-installer
+create_options:
+  proof-dir: { var: proof_dir }
+  join-key: { var: join_key, secret: true, ask: true, file_ok: true, operator_file: "secrets/{slug}.join" }
+  size: { var: size, one_of: [small, large] }
+  hub-record: { var: hub_record }
+templates:
+  big:
+    description: the large one
+    size: large
+checks:
+  hub: gammactl check
+identity:
+  hub: gammactl identity
+closed_ports:
+  hub: [8443]
+handoffs:
+  edge-kit:
+    from: hub
+    to: edge
+    mode: install
+    kit_var: edge_kits
+    code_var: edge_codes
+    instance: edge
+    answers:
+      HUB_ADDRESS: { output: boxes.hub.address }
+      JOIN: { option: join-key }
+      MODE: { value: full }
+  hub-kit:
+    from: edge
+    to: hub
+    mode: take
+    answers:
+      EDGE_ADDRESS: { output: boxes.edge.address }

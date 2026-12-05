@@ -1,0 +1,50 @@
+# The release: an archive per platform (stowage-deploy_<version>_<os>_<arch>.tar.gz, the binary,
+# README.md and LICENSE), stowage-deploy_<version>_SHA256SUMS over them, and its detached
+# signature stowage-deploy_<version>_SHA256SUMS.sig by the release key (GPG_FINGERPRINT; its
+# passphrase PASSPHRASE on gpg's standard input). The release is left a draft: the workflow
+# verifies the signature with the key in keys/ and publishes it.
+version: 2
+project_name: stowage-deploy
+builds:
+  - main: ./cmd/stowage-deploy
+    env:
+      - CGO_ENABLED=0
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags:
+      - -trimpath
+    ldflags:
+      - "-s -w -buildid= -X main.version={{ .Version }}"
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    binary: stowage-deploy
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
+  algorithm: sha256
+signs:
+  - artifacts: checksum
+    stdin: "{{ .Env.PASSPHRASE }}"
+    args:
+      - "--batch"
+      - "--pinentry-mode"
+      - "loopback"
+      - "--passphrase-fd"
+      - "0"
+      - "--local-user"
+      - "{{ .Env.GPG_FINGERPRINT }}"
+      - "--output"
+      - "${signature}"
+      - "--detach-sign"
+      - "${artifact}"
+release:
+  draft: true
+  replace_existing_draft: true
+  replace_existing_artifacts: true
+  name_template: "stowage-deploy {{ .Version }}"
+changelog:
+  disable: true

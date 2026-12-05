@@ -1,0 +1,29 @@
+# A fake product standing in for a real one: one root on the test cloud, one box (hub), made of
+# terraform_data. Its token is secret; its join codes are ephemeral, consumed by a local-exec.
+format: 1
+product: alpha
+location_var: { local: zone }
+roots:
+  local: local
+installers:
+  hub: alpha-hub-installer
+env:
+  ALPHA_TOKEN: { var: alpha_token, secret: true }
+create_options:
+  size: { var: size, one_of: [small, large] }
+templates:
+  big:
+    description: the large one
+    size: large
+sealed:
+  - { file: "{slug}.alpha.sealed", var: sealed_file, resource: terraform_data.credentials }
+handoffs:
+  app-kit:
+    from: hub
+    to: app
+    mode: install
+    kit_var: app_kits
+    code_var: app_codes
+    instance: app
+    answers:
+      SIZE: { option: size }

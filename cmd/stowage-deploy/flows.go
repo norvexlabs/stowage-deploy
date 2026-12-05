@@ -1,0 +1,296 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/charmbracelet/huh"
+	"github.com/spf13/cobra"
+
+	"github.com/norvexlabs/stowage-deploy/internal/app"
+	"github.com/norvexlabs/stowage-deploy/internal/env"
+	"github.com/norvexlabs/stowage-deploy/internal/model"
+	"github.com/norvexlabs/stowage-deploy/internal/tofu"
+	"github.com/norvexlabs/stowage-deploy/internal/ui"
+)
+
+// args is a command line read by hand: a product's options are its descriptor's, unknown to the
+// command until its units are read.
+type args struct {
+	pos   []string
+	flags map[string][]string
+	bools map[string]bool
+}
+
+// errHelp is -h or --help given to a command that reads its own flags: main prints its help.
+var errHelp = errors.New("help asked")
+
+// parseArgs reads --name value, --name=value and -x value; names in bools take no value. -y and
+// -v, the global flags, are taken wherever they are; -h and --help are errHelp.
+func parseArgs(in []string, bools map[string]bool, short map[string]string) (*args, error) {
+	a := &args{flags: map[string][]string{}, bools: map[string]bool{}}
+	for i := 0; i < len(in); i++ {
+		s := in[i]
+		switch s {
+		case "-h", "--help":
+			return nil, errHelp
+		case "-y", "--yes":
+			yes = true
+			continue
+		case "-v", "--verbose":
+			verbose, tofu.Verbose = true, true
+			continue
+		}
+		if !strings.HasPrefix(s, "-") || s == "-" {
+			a.pos = append(a.pos, s)
+			continue
+		}
+		name, val, hasVal := strings.Cut(strings.TrimLeft(s, "-"), "=")
+		if !strings.HasPrefix(s, "--") {
+			long, ok := short[name]
+			if !ok {
+				return nil, fmt.Errorf("%s: no such flag", s)
+			}
+			name = long
+		}
+		if bools[name] {
+			if hasVal {
+				return nil, fmt.Errorf("--%s takes no value", name)
+			}
+			a.bools[name] = true
+			continue
+		}
+		if !hasVal {
+			if i+1 >= len(in) {
+				return nil, fmt.Errorf("--%s needs a value", name)
+			}
+			i++
+			val = in[i]
+		}
+		a.flags[name] = append(a.flags[name], val)
+	}
+	return a, nil
+}
+
+// take is a tool flag's one value, taken out of the options.
+func (a *args) take(name string) (string, error) {
+	v := a.flags[name]
+	delete(a.flags, name)
+	if len(v) > 1 {
+		return "", fmt.Errorf("--%s: once", name)
+	}
+	if len(v) == 0 {
+		return "", nil
+	}
+	return v[0], nil
+}
+
+func loadFlows() (*app.App, error) {
+	a, err := load()
+	if err != nil {
+		return nil, err
+	}
+	if ui.Prompting {
+		a.Ask = func(name string, secret bool) (string, error) {
+			var v string
+			in := huh.NewInput().Title("--" + name).Value(&v)
+			if secret {
+				in = in.EchoMode(huh.EchoModePassword)
+			}
+			return v, in.Run()
+		}
+	}
+	return a, nil
+}
+
+// createOpts reads create's and add's flags: the tool's, then every other one an option.
+func createOpts(a *args) (app.CreateOpts, error) {
+	var o app.CreateOpts
+	var err error
+	for _, f := range []struct {
+		name string
+		dst  *string
+	}{{"stack", &o.Stack}, {"template", &o.Template}, {"location", &o.Location}} {
+		if *f.dst, err = a.take(f.name); err != nil {
+			return o, err
+		}
+	}
+	o.With = a.flags["with"]
+	delete(a.flags, "with")
+	rootDir, err := a.take("root-dir")
+	if err != nil {
+		return o, err
+	}
+	product, err := a.take("product")
+	if err != nil {
+		return o, err
+	}
+	if rootDir != "" || product != "" {
+		if product == "" || rootDir == "" {
+			return o, fmt.Errorf("--root-dir names the product it points at, and --product its directory: --product P --root-dir D")
+		}
+		abs, err := filepath.Abs(rootDir)
+		if err != nil {
+			return o, err
+		}
+		o.Dev = map[string]*model.Dev{product: {RootDir: abs}}
+	}
+	o.Options = app.Given(a.flags)
+	return o, nil
+}
+
+func flowCmds(ctx context.Context) []*cobra.Command {
+	short := map[string]string{"t": "template"}
+	return []*cobra.Command{
+		{
+			Use: "create <slug> [--stack S] [-t T] [--with U] [options]", Short: "the deployment's units in order, handoffs between them", DisableFlagParsing: true,
+			Long: "Options: a product's create options (stowage-deploy templates), --location, and for development\n" +
+				"--product P with --root-dir DIR (a package directory). Run again, it takes a stopped create up.",
+			RunE: func(_ *cobra.Command, in []string) error {
+				p, err := parseArgs(in, nil, short)
+				if err != nil {
+					return err
+				}
+				if len(p.pos) != 1 {
+					return fmt.Errorf("usage: stowage-deploy create <slug> [--stack S] [-t T] [--with U] [options]")
+				}
+				o, err := createOpts(p)
+				if err != nil {
+					return err
+				}
+				a, err := loadFlows()
+				if err != nil {
+					return err
+				}
+				return a.Create(ctx, p.pos[0], o)
+			},
+		},
+		{
+			Use: "add <slug> <unit> [<name>] [options]", Short: "an optional unit, or an instance of a repeated one", DisableFlagParsing: true,
+			RunE: func(_ *cobra.Command, in []string) error {
+				p, err := parseArgs(in, nil, short)
+				if err != nil {
+					return err
+				}
+				if len(p.pos) < 2 || len(p.pos) > 3 {
+					return fmt.Errorf("usage: stowage-deploy add <slug> <unit> [<name>] [options]")
+				}
+				o, err := createOpts(p)
+				if err != nil {
+					return err
+				}
+				a, err := loadFlows()
+				if err != nil {
+					return err
+				}
+				name := ""
+				if len(p.pos) == 3 {
+					name = p.pos[2]
+				}
+				return a.Add(ctx, p.pos[0], p.pos[1], name, o)
+			},
+		},
+		{
+			Use: "remove <slug> [<unit> [<name>]]", Aliases: []string{"rm"}, Short: "the deployment, a unit or an instance, destroyed in reverse order", DisableFlagParsing: true,
+			RunE: func(_ *cobra.Command, in []string) error {
+				p, err := parseArgs(in, nil, nil)
+				if err != nil {
+					return err
+				}
+				if len(p.pos) < 1 || len(p.pos) > 3 || len(p.flags) > 0 {
+					return fmt.Errorf("usage: stowage-deploy remove <slug> [<unit> [<name>]]")
+				}
+				a, err := loadFlows()
+				if err != nil {
+					return err
+				}
+				pos := append(p.pos, "", "")
+				what := strings.TrimSpace(strings.Join(p.pos, " "))
+				if !yes {
+					if !ui.Prompting {
+						return fmt.Errorf("no terminal to confirm on: --yes")
+					}
+					var typed string
+					if err := huh.NewInput().Title("Remove " + what + " and everything made for it?").
+						Description("Not undone. Type the slug to confirm.").Value(&typed).Run(); err != nil {
+						return err
+					}
+					if typed != pos[0] {
+						return fmt.Errorf("not removed")
+					}
+				}
+				a.Yes = true
+				return a.Remove(ctx, pos[0], pos[1], pos[2])
+			},
+		},
+		{
+			Use: "reconfigure <slug> [options]", Short: "later values, changed options, SSH sources from .env", DisableFlagParsing: true,
+			RunE: func(_ *cobra.Command, in []string) error {
+				p, err := parseArgs(in, nil, nil)
+				if err != nil {
+					return err
+				}
+				if len(p.pos) != 1 {
+					return fmt.Errorf("usage: stowage-deploy reconfigure <slug> [options]")
+				}
+				a, err := loadFlows()
+				if err != nil {
+					return err
+				}
+				return a.Reconfigure(ctx, p.pos[0], app.Given(p.flags))
+			},
+		},
+		{
+			Use: "credentials <slug>… | --all", Short: "the .env credentials given again", DisableFlagParsing: true,
+			RunE: func(_ *cobra.Command, in []string) error {
+				p, err := parseArgs(in, map[string]bool{"all": true}, nil)
+				if err != nil {
+					return err
+				}
+				if len(p.flags) > 0 {
+					return fmt.Errorf("usage: stowage-deploy credentials <slug>… | --all")
+				}
+				a, err := loadFlows()
+				if err != nil {
+					return err
+				}
+				return a.Credentials(ctx, p.pos, p.bools["all"])
+			},
+		},
+		powerCmd(ctx, "start", "on", "power on, unit by unit in order, until every box is ready"),
+		powerCmd(ctx, "stop", "off", "power off, unit by unit in reverse order"),
+		{
+			Use: "bootstrap", Short: "this machine an operator's again, from the sealed operator files", Args: cobra.NoArgs,
+			Long: "The operator's files sealed in the store — .env, the stacks, the pins, the files .env names, the\n" +
+				"options' operator files — opened with your age identity and written where they were. Needs no .env:\n" +
+				"the cloud's keys in the environment (PROVIDER and its own), STATE_PREFIX if not stowage-deploy,\n" +
+				"AGE_IDENTITY_FILE if not sops's keys.txt. A file already here and different refuses it, nothing written.",
+			RunE: func(*cobra.Command, []string) error {
+				v := env.Values{}
+				for _, kv := range os.Environ() {
+					if k, val, ok := strings.Cut(kv, "="); ok {
+						v[k] = val
+					}
+				}
+				return app.Bootstrap(ctx, home(), v)
+			},
+		},
+	}
+}
+
+func powerCmd(ctx context.Context, name, want, short string) *cobra.Command {
+	return &cobra.Command{
+		Use: name + " <slug>", Short: short, Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, in []string) error {
+			a, err := loadFlows()
+			if err != nil {
+				return err
+			}
+			return a.Power(ctx, in[0], want)
+		},
+	}
+}

@@ -1,0 +1,5 @@
+format: 1
+stack: staged
+units:
+  base:  { product: gamma }
+  relay: { product: alpha, repeated: true, after: [base] }

@@ -1,0 +1,170 @@
+package stowagecli
+
+import (
+	"github.com/norvexlabs/stowage-deploy/internal/testutil"
+
+	"context"
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// fakeStowage is a stowage that records its arguments and Docker configuration under dir, and
+// answers what $FAKE_OUT holds with the exit status $FAKE_EXIT (its error on standard error).
+func fakeStowage(t *testing.T) (bin, dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	bin = filepath.Join(dir, "stowage")
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "` + dir + `/args"
+if [ -n "$DOCKER_CONFIG" ]; then
+  stat -c %a "$DOCKER_CONFIG" > "` + dir + `/mode"
+  cat "$DOCKER_CONFIG/config.json" > "` + dir + `/config"
+  echo "$DOCKER_CONFIG" > "` + dir + `/configdir"
+fi
+case "$1" in fetch) { [ "$FAKE_EXIT" = 0 ] || [ -n "$FAKE_MKDIR" ]; } && mkdir "$5" ;; esac
+printf '%s' "$FAKE_OUT"
+echo "the reason; to go on: the fix" >&2
+exit "$FAKE_EXIT"
+`
+	if err := testutil.WriteExecutable(bin, []byte(script)); err != nil {
+		t.Fatal(err)
+	}
+	return bin, dir
+}
+
+func answer(extra string) string {
+	return `{"format":1,"name":"notes","release":{"version":"2.0.0","revision":3},"channel":"stable",` +
+		`"signed_by":"sha256:` + sum + `","yanked":false` + extra + `}`
+}
+
+// resolve and fetch are run with every key, the channel and revision asked, the registry's CA and
+// --json; the pull account reaches stowage in a Docker configuration of its own (0700, for the
+// registry's host alone), never an argument, and removed after.
+func TestStowageIsRunWithTheKeysAndThePullAccountOutOfItsArguments(t *testing.T) {
+	bin, dir := fakeStowage(t)
+	c := &CLI{Bin: bin, Keys: []string{"/k/a.pub", "/k/b.pub"}, CA: "/k/ca.pem", User: "puller", Pass: "s3cret-pass", TempDir: t.TempDir()}
+	t.Setenv("FAKE_EXIT", "0")
+	t.Setenv("FAKE_OUT", answer(`,"installer":"r.example/p/notes-installer@sha256:`+sum+`"`))
+	r, err := c.Resolve(context.Background(), Want{Repo: "r.example:5000/p/notes-installer", Version: "2.0.0", Channel: "stable", Revision: 3})
+	if err != nil || r.Installer != "r.example/p/notes-installer@sha256:"+sum || r.Release.Revision != 3 || r.SignedBy != "sha256:"+sum {
+		t.Fatalf("%+v %v", r, err)
+	}
+	args, _ := os.ReadFile(filepath.Join(dir, "args"))
+	want := "resolve\nr.example:5000/p/notes-installer\n2.0.0\n--key\n/k/a.pub\n--key\n/k/b.pub\n--channel\nstable\n--revision\n3\n--registry-ca\n/k/ca.pem\n--json\n"
+	if string(args) != want {
+		t.Fatalf("args:\n%s", args)
+	}
+	if strings.Contains(string(args), "s3cret") {
+		t.Fatal("the password in the arguments")
+	}
+	mode, _ := os.ReadFile(filepath.Join(dir, "mode"))
+	config, _ := os.ReadFile(filepath.Join(dir, "config"))
+	auth := base64.StdEncoding.EncodeToString([]byte("puller:s3cret-pass"))
+	if strings.TrimSpace(string(mode)) != "700" || string(config) != `{"auths":{"r.example:5000":{"auth":"`+auth+`"}}}` {
+		t.Fatalf("%s %s", mode, config)
+	}
+	cd, _ := os.ReadFile(filepath.Join(dir, "configdir"))
+	if _, err := os.Stat(strings.TrimSpace(string(cd))); err == nil {
+		t.Fatal("the Docker configuration left behind")
+	}
+
+	t.Setenv("FAKE_OUT", answer(`,"opentofu":"r.example/p/notes-opentofu@sha256:`+sum+`","dir":"x"`))
+	c.User = ""
+	os.Remove(filepath.Join(dir, "config"))
+	out := filepath.Join(t.TempDir(), "pkg")
+	r, err = c.Fetch(context.Background(), Want{Repo: "r.example/p/notes-installer", Version: "2.0.0", AllowYanked: true}, out)
+	if err != nil || r.OpenTofu != "r.example/p/notes-opentofu@sha256:"+sum {
+		t.Fatalf("%+v %v", r, err)
+	}
+	args, _ = os.ReadFile(filepath.Join(dir, "args"))
+	if string(args) != "fetch\nr.example/p/notes-installer\n2.0.0\nopentofu\n"+out+"\n--key\n/k/a.pub\n--key\n/k/b.pub\n--allow-yanked\n--registry-ca\n/k/ca.pem\n--json\n" {
+		t.Fatalf("args:\n%s", args)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config")); err == nil {
+		t.Fatal("a Docker configuration with no pull account")
+	}
+}
+
+// A refusal (exit 3) is a Refused carrying stowage's reason and fix; a failure, an answer of
+// another format, one for another release or without its digest are errors; no key is refused
+// before stowage runs.
+func TestStowagesRefusalsAndBadAnswers(t *testing.T) {
+	bin, _ := fakeStowage(t)
+	c := &CLI{Bin: bin, Keys: []string{"/k/a.pub"}}
+	w := Want{Repo: "r.example/p/notes-installer", Version: "2.0.0"}
+	inst := `,"installer":"r.example/p/notes-installer@sha256:` + sum + `"`
+	for name, tc := range map[string]struct{ exit, out, want string }{
+		"refused":     {"3", "", "refused it: the reason; to go on: the fix"},
+		"failed":      {"1", "", "exit status 1: the reason"},
+		"not json":    {"0", "x", "not JSON"},
+		"format":      {"0", strings.Replace(answer(inst), `"format":1`, `"format":2`, 1), "answer format 2, this stowage-deploy reads format 1"},
+		"version":     {"0", strings.Replace(answer(inst), `"2.0.0"`, `"2.0.1"`, 1), "its answer names 2.0.1"},
+		"signed by":   {"0", strings.Replace(answer(inst), `"sha256:`+sum+`","yanked"`, `"","yanked"`, 1), `signed by ""`},
+		"no digest":   {"0", answer(""), "no installer by digest"},
+		"no revision": {"0", strings.Replace(answer(inst), `"revision":3`, `"revision":0`, 1), "revision 0"},
+	} {
+		t.Setenv("FAKE_EXIT", tc.exit)
+		t.Setenv("FAKE_OUT", tc.out)
+		_, err := c.Resolve(context.Background(), w)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		var r *Refused
+		if errors.As(err, &r) != (name == "refused") {
+			t.Errorf("%s: refused %v", name, err)
+		}
+	}
+	t.Setenv("FAKE_EXIT", "0")
+	t.Setenv("FAKE_OUT", answer(inst))
+	for name, w := range map[string]Want{
+		"channel":  {Repo: w.Repo, Version: w.Version, Channel: "beta"},
+		"revision": {Repo: w.Repo, Version: w.Version, Revision: 2},
+	} {
+		if _, err := c.Resolve(context.Background(), w); err == nil || !strings.Contains(err.Error(), "it gave revision 3 on stable") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "pkg")
+	mine := t.TempDir() // a directory the caller holds: never removed
+	os.WriteFile(filepath.Join(mine, "keep"), nil, 0o600)
+	if _, err := c.Fetch(context.Background(), w, mine); err == nil || !strings.Contains(err.Error(), "no OpenTofu package by digest") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mine, "keep")); err != nil {
+		t.Fatal("a directory the fetch did not make was removed")
+	}
+	if _, err := c.Fetch(context.Background(), w, out); err == nil || !strings.Contains(err.Error(), "no OpenTofu package by digest") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Fatal("a fetch refused left its directory")
+	}
+	t.Setenv("FAKE_OUT", strings.Replace(answer(""), `"format":1`, `"format":2`, 1))
+	if _, err := c.Fetch(context.Background(), w, out); err == nil || !strings.Contains(err.Error(), "answer format 2") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Fatal("a fetch whose answer was refused left its directory")
+	}
+	t.Setenv("FAKE_EXIT", "3")
+	t.Setenv("FAKE_MKDIR", "1")
+	var refused *Refused
+	if _, err := c.Fetch(context.Background(), w, out); !errors.As(err, &refused) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Fatal("a refused fetch left the directory it began")
+	}
+	if _, err := (&CLI{Bin: bin}).Resolve(context.Background(), w); !errors.Is(err, errNoKeys) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := (&CLI{Bin: filepath.Join(t.TempDir(), "nostowage"), Keys: []string{"k"}}).Resolve(context.Background(), w); err == nil || !strings.Contains(err.Error(), "STOWAGE in .env") {
+		t.Fatalf("got %v", err)
+	}
+}

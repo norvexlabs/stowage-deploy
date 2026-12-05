@@ -1,0 +1,699 @@
+// Package app is stowage-deploy in one operator's directory: its .env, its stacks and pins, the
+// cloud its deployments are on and their store; each deployment's units opened in their product's
+// OpenTofu package, and the variables each is given (contract rule 3).
+package app
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/norvexlabs/stowage-deploy/internal/env"
+	"github.com/norvexlabs/stowage-deploy/internal/mirror"
+	"github.com/norvexlabs/stowage-deploy/internal/model"
+	"github.com/norvexlabs/stowage-deploy/internal/plan"
+	"github.com/norvexlabs/stowage-deploy/internal/provider"
+	"github.com/norvexlabs/stowage-deploy/internal/remote"
+	"github.com/norvexlabs/stowage-deploy/internal/roots"
+	"github.com/norvexlabs/stowage-deploy/internal/store"
+	"github.com/norvexlabs/stowage-deploy/internal/stowagecli"
+	"github.com/norvexlabs/stowage-deploy/internal/unit"
+)
+
+// DefaultPrefix is STATE_PREFIX when .env names none.
+const DefaultPrefix = "stowage-deploy"
+
+// App is stowage-deploy in one operator's directory.
+type App struct {
+	Home, Cache string
+	Env         env.Values
+	P           provider.Provider
+	Store       store.Store
+	Layout      store.Layout
+	// LocalState is the directory the states are kept in (STATE_STORE=local), else "".
+	LocalState string
+	// Yes applies without asking.
+	Yes bool
+
+	// Remote runs commands on boxes; Taker gives a kit to a running box from here.
+	Remote remote.Runner
+	Taker  remote.Taker
+	// Releases takes releases and their OpenTofu packages from the registry, signatures checked
+	// (stowage resolve and fetch).
+	Releases stowagecli.Releases
+	// Dial probes a box's closed port from this machine (check).
+	Dial Dial
+	// Mirror is the filesystem mirror the providers in no registry are installed into.
+	Mirror *mirror.Mirror
+	// Here looks this machine's public address up, for the SSH preflight when .env's
+	// PUBLIC_ADDRESS says lookup ("" when it cannot be read).
+	Here func(ctx context.Context) string
+	// Ask asks the operator for an option's value on a terminal (nil: no terminal).
+	Ask func(prompt string, secret bool) (string, error)
+	// TempDir is where a run's kit files are (none: the system's).
+	TempDir string
+	// ReadyTimeout and ReadyEvery bound the wait for a started box to be ready.
+	ReadyTimeout, ReadyEvery time.Duration
+
+	// onOpen, set by a test, sees every unit opened (its tofu runs read after).
+	onOpen func(*Opened)
+}
+
+// Load reads the operator's .env and opens its cloud and store.
+func Load(home, cache string) (*App, error) {
+	v, err := env.Read(filepath.Join(home, ".env"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s/.env is missing: write it, each key in docs/operations.md (The operator's directory)", home)
+	}
+	if err != nil {
+		return nil, err
+	}
+	vals := env.Values(v)
+	if err := vals.Require("STATE_PASSPHRASE"); err != nil {
+		return nil, err
+	}
+	if n := len(vals.Get("STATE_PASSPHRASE")); n < unit.MinPassphrase {
+		return nil, fmt.Errorf("STATE_PASSPHRASE: %d characters at least", unit.MinPassphrase)
+	}
+	if s := vals.Get("SSH_SOURCES"); s != "" {
+		if err := ValidSSHSources(env.List(s)); err != nil {
+			return nil, err
+		}
+	}
+	if err := validPublicAddress(vals.Get("PUBLIC_ADDRESS")); err != nil {
+		return nil, err
+	}
+	p, err := provider.For(vals)
+	if err != nil {
+		return nil, err
+	}
+	prefix := vals.Or("STATE_PREFIX", DefaultPrefix)
+	if strings.ContainsAny(prefix, " ") || strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/") {
+		return nil, fmt.Errorf("STATE_PREFIX %q: a key prefix, no leading or trailing slash", prefix)
+	}
+	st, local, err := stateOf(home, vals, p)
+	if err != nil {
+		return nil, err
+	}
+	a := &App{Home: home, Cache: cache, Env: vals, P: p, Store: st, LocalState: local, Layout: store.Layout{Prefix: prefix},
+		Remote: remote.SSH{}, Taker: remote.Ctl{}, Here: PublicAddress, ReadyTimeout: 10 * time.Minute, ReadyEvery: 10 * time.Second,
+		Dial: DialTCP, Mirror: mirror.New(filepath.Join(cache, "mirror"))}
+	a.Releases = a.releases()
+	return a, nil
+}
+
+// LoadReleases is the operator's directory for what reads pins and packages alone (templates):
+// .env read, no cloud opened.
+func LoadReleases(home, cache string) (*App, error) {
+	v, err := env.Read(filepath.Join(home, ".env"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s/.env is missing: write it, each key in docs/operations.md (The operator's directory)", home)
+	}
+	if err != nil {
+		return nil, err
+	}
+	a := &App{Home: home, Cache: cache, Env: env.Values(v)}
+	a.Releases = a.releases()
+	return a, nil
+}
+
+// releases is stowage, with .env's binary, keys, registry CA and pull account.
+func (a *App) releases() *stowagecli.CLI {
+	bin := a.Env.Or("STOWAGE", "stowage")
+	if strings.ContainsRune(bin, filepath.Separator) {
+		bin = a.path(bin) // a path: the operator directory's when relative; a name: found on PATH
+	}
+	cli := &stowagecli.CLI{Bin: bin, CA: a.path(a.Env.Get("REGISTRY_CA_FILE")),
+		User: a.Env.Get("REGISTRY_PULL_USER"), Pass: a.Env.Get("REGISTRY_PULL_PASSWORD")}
+	for _, k := range env.List(a.Env.Get("RELEASE_PUBLIC_KEY_FILES")) {
+		cli.Keys = append(cli.Keys, a.path(k))
+	}
+	return cli
+}
+
+// stateOf is the store .env's STATE_STORE names, and the directory states are kept in when it is
+// local: the cloud's state bucket (s3, the default), or a directory of this machine (local:
+// STATE_DIR, default <home>/.state), every state and record kept there.
+func stateOf(home string, v env.Values, p provider.Provider) (store.Store, string, error) {
+	switch k := v.Or("STATE_STORE", "s3"); k {
+	case "s3":
+		if v.Get("STATE_DIR") != "" {
+			return nil, "", fmt.Errorf("STATE_DIR is STATE_STORE=local's: leave it out, or give STATE_STORE=local")
+		}
+		return p.State(), "", nil
+	case "local":
+		dir := v.Or("STATE_DIR", ".state")
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(home, dir)
+		}
+		return &store.Dir{Root: dir}, dir, nil
+	default:
+		return nil, "", fmt.Errorf("STATE_STORE %q: s3 (the cloud's state bucket, the default) or local (a directory of this machine, STATE_DIR)", k)
+	}
+}
+
+// path is p, a relative one taken as the operator directory's.
+func (a *App) path(p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(a.Home, p)
+}
+
+// ── Deployments ─────────────────────────────────────────────────────────────────────────────────
+
+// Slugs is every deployment, the store's whole listing read (a listing that fails is an error,
+// never no deployment).
+func (a *App) Slugs(ctx context.Context) ([]string, error) {
+	keys, err := a.Store.List(ctx, a.Layout.Prefix+"/")
+	if err != nil {
+		return nil, err
+	}
+	return a.Layout.Slugs(keys), nil
+}
+
+// Deployment is a deployment's record, refused while it holds a unit carried from another tool
+// (adopt alone runs one: Record).
+func (a *App) Deployment(ctx context.Context, slug string) (*model.Deployment, error) {
+	d, err := a.Record(ctx, slug)
+	if err != nil {
+		return nil, err
+	}
+	if c := d.Carried(); len(c) > 0 {
+		return nil, fmt.Errorf("%s: %s carried from another tool: stowage-deploy adopt %s first", slug, refList(c), slug)
+	}
+	return d, nil
+}
+
+// refList is refs as a message names them.
+func refList(refs []model.Ref) string {
+	var l []string
+	for _, r := range refs {
+		l = append(l, r.String())
+	}
+	return strings.Join(l, ", ")
+}
+
+// Record is a deployment's record as it is, units carried from another tool included.
+func (a *App) Record(ctx context.Context, slug string) (*model.Deployment, error) {
+	if err := model.ValidSlug(slug); err != nil {
+		return nil, err
+	}
+	key := a.Layout.Deployment(slug)
+	b, err := a.Store.Get(ctx, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("no deployment %s (stowage-deploy list)", slug)
+	}
+	if err != nil {
+		return nil, err
+	}
+	d, err := model.ParseDeployment(key, b)
+	if err != nil {
+		return nil, err
+	}
+	if d.Slug != slug {
+		return nil, fmt.Errorf("%s: its slug is %s", key, d.Slug)
+	}
+	return d, nil
+}
+
+// PutDeployment records a deployment.
+func (a *App) PutDeployment(ctx context.Context, d *model.Deployment) error {
+	b, err := d.Marshal()
+	if err != nil {
+		return err
+	}
+	return a.Store.Put(ctx, a.Layout.Deployment(d.Slug), b)
+}
+
+// Stack is the operator's stacks/<name>.yaml.
+func (a *App) Stack(name string) (*model.Stack, error) {
+	if strings.ContainsAny(name, `/\.`) || name == "" {
+		return nil, fmt.Errorf("no stack %q", name)
+	}
+	s, err := model.ReadStack(filepath.Join(a.Home, "stacks", name+".yaml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("no stack %s in %s", name, filepath.Join(a.Home, "stacks"))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s.Stack != name {
+		return nil, fmt.Errorf("stacks/%s.yaml: its stack is %s", name, s.Stack)
+	}
+	return s, nil
+}
+
+// ── Products ────────────────────────────────────────────────────────────────────────────────────
+
+// Package is a product's OpenTofu package for an instance: its local directory (--root-dir), else
+// its pin's package in the cache, fetched again when it is not there.
+func (a *App) Package(ctx context.Context, inst *model.Instance) (string, error) {
+	if inst.Dev != nil {
+		if !filepath.IsAbs(inst.Dev.RootDir) {
+			return "", fmt.Errorf("a local package directory %q is not an absolute path", inst.Dev.RootDir)
+		}
+		// A link to the directory is the directory: its walk starts there.
+		dir, err := filepath.EvalSymlinks(inst.Dev.RootDir)
+		if err != nil {
+			return "", fmt.Errorf("the local package directory %s (--root-dir): %w", inst.Dev.RootDir, err)
+		}
+		return dir, nil
+	}
+	return roots.Ensure(ctx, a.Releases, a.Cache, inst.Pin)
+}
+
+// Descriptor is a product's descriptor at the top of its package dir, checked to be that product's.
+func Descriptor(dir, product string) (*model.Descriptor, error) {
+	d, err := model.ReadDescriptor(filepath.Join(dir, model.DescriptorFile))
+	if err != nil {
+		return nil, err
+	}
+	if d.Product != product {
+		return nil, fmt.Errorf("%s: the descriptor of %s, not %s", filepath.Join(dir, model.DescriptorFile), d.Product, product)
+	}
+	return d, nil
+}
+
+// productAt is a product's package for an instance and its descriptor there.
+func (a *App) productAt(ctx context.Context, product string, inst *model.Instance) (string, *model.Descriptor, error) {
+	dir, err := a.Package(ctx, inst)
+	if err != nil {
+		return "", nil, err
+	}
+	d, err := Descriptor(dir, product)
+	return dir, d, err
+}
+
+// Opened is one unit of a deployment, open on its state.
+type Opened struct {
+	*unit.Unit
+	Deployment *model.Deployment
+	Stack      *model.Stack
+	Descriptor *model.Descriptor
+	Instance   *model.Instance
+	// Several is whether the product has several roots on the cloud (its boxes split among them).
+	Several bool
+
+	// private is the directory holding the run's own working copy (tf), removed by the run: "" for
+	// a shared one.
+	private string
+}
+
+// Open opens a deployment's unit in its product's package (its pin's, or a local package
+// directory), on its state.
+func (a *App) Open(ctx context.Context, dep *model.Deployment, stack *model.Stack, ref model.Ref) (*Opened, error) {
+	return a.open(ctx, dep, stack, ref, false)
+}
+
+func (a *App) open(ctx context.Context, dep *model.Deployment, stack *model.Stack, ref model.Ref, private bool) (o *Opened, err error) {
+	if dep.Cloud != a.P.Name() {
+		return nil, fmt.Errorf("%s is on %s; .env's PROVIDER is %s", dep.Slug, dep.Cloud, a.P.Name())
+	}
+	inst, err := dep.Get(ref)
+	if err != nil {
+		return nil, err
+	}
+	if inst.Pin == nil { // carried: adopt gives it its pin before it opens it
+		return nil, fmt.Errorf("%s/%s: carried from another tool: stowage-deploy adopt %s first", dep.Slug, ref, dep.Slug)
+	}
+	su, ok := stack.Units[ref.Unit]
+	if !ok {
+		return nil, fmt.Errorf("%s: unit %s is not in stack %s", dep.Slug, ref.Unit, stack.Stack)
+	}
+	if su.Product != dep.Units[ref.Unit].Product {
+		return nil, fmt.Errorf("%s: unit %s is of %s; stack %s says %s", dep.Slug, ref.Unit, dep.Units[ref.Unit].Product, stack.Stack, su.Product)
+	}
+	if su.Repeated != (ref.Name != "") {
+		return nil, fmt.Errorf("%s: unit %s: an instance's name goes with a repeated unit alone", dep.Slug, ref.Unit)
+	}
+	dir, d, err := a.productAt(ctx, su.Product, inst)
+	if err != nil {
+		return nil, err
+	}
+	if err := inst.Pin.Matches(d); err != nil {
+		return nil, err
+	}
+	if err := stack.CheckUnit(ref.Unit, d, dep.Cloud, a.accountVars()); err != nil {
+		return nil, fmt.Errorf("stack %s: %w", stack.Stack, err)
+	}
+	rel, err := d.Root(dep.Cloud, su.Root)
+	if err != nil {
+		return nil, err
+	}
+	// The unit runs in a working copy of its package, named by the package's digest (a local
+	// directory's copy: by its own content) and the state's place: the package stays as published,
+	// and the copy holds the deployer's backend override. A run that may write to its root (tf)
+	// takes a copy of its own, which its caller removes.
+	suffix := ""
+	if a.LocalState != "" {
+		suffix = "-local"
+	}
+	var work string
+	switch {
+	case private:
+		work, err = roots.Private(a.Cache, dir, inst.Dev == nil)
+	case inst.Dev != nil:
+		work, err = roots.WorkDev(a.Cache, dir, suffix)
+	default:
+		work, err = roots.Work(a.Cache, dir, inst.Pin.Digest()+suffix, true)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s/%s: its working copy: %w", dep.Slug, ref, err)
+	}
+	if private {
+		defer func() {
+			if o == nil {
+				os.RemoveAll(filepath.Dir(work))
+			}
+		}()
+	}
+	cli, err := a.providersFor(ctx, work, rel)
+	if err != nil {
+		return nil, err
+	}
+	u, err := unit.Open(unit.Config{Slug: dep.Slug, Ref: ref, Root: filepath.Join(work, filepath.FromSlash(rel)),
+		Source: filepath.Join(dir, filepath.FromSlash(rel)), Cache: a.Cache,
+		Provider: a.P, Layout: a.Layout, Passphrase: a.Env.Get("STATE_PASSPHRASE"), Yes: a.Yes, CLIConfig: cli, LocalState: a.LocalState, LockReadOnly: inst.Dev == nil})
+	if err != nil {
+		return nil, err
+	}
+	several := false
+	for k := range d.Roots {
+		if strings.HasPrefix(k, dep.Cloud+"/") {
+			several = true
+		}
+	}
+	o = &Opened{Unit: u, Deployment: dep, Stack: stack, Descriptor: d, Instance: inst, Several: several}
+	if private {
+		o.private = filepath.Dir(work)
+	}
+	if a.onOpen != nil {
+		a.onOpen(o)
+	}
+	return o, nil
+}
+
+// accountVars is the cloud's account variables' names.
+func (a *App) accountVars() []string {
+	var out []string
+	for k := range a.P.TFVars() {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Expect is what the unit's descriptor says of its plans.
+func (o *Opened) Expect() plan.Expect {
+	var sealed []string
+	for _, s := range o.Descriptor.Sealed {
+		sealed = append(sealed, s.Resource)
+	}
+	return plan.Expect{Boxes: o.Descriptor.Boxes(), Exact: !o.Several, Sealed: sealed}
+}
+
+// ── Variables ───────────────────────────────────────────────────────────────────────────────────
+
+// Inputs is what the unit is given (contract rule 3): its recorded settings, the contract's
+// variables, the cloud's account variables and its location, the descriptor's .env keys, and its
+// wiring; its `later` variables left out until given. Only those the root declares reach it.
+func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs, error) {
+	dep, inst := o.Deployment, o.Instance
+	in := unit.Inputs{}
+	for k, v := range inst.Settings {
+		in[k] = unit.Value{V: v}
+	}
+	set := func(k string, v any) { in[k] = unit.Value{V: v} }
+	set("slug", dep.Slug)
+	if o.Ref.Name != "" {
+		set("unit_name", o.Ref.Name)
+	}
+	if _, ok := inst.Settings["power"]; !ok {
+		set("power", "on")
+	}
+	// .env's SSH sources, else those last given (a power change gives those back: 2b).
+	if src := env.List(a.Env.Get("SSH_SOURCES")); len(src) > 0 {
+		set("ssh_sources", toAny(src))
+	}
+	set("ssh_key_file", a.SSHKey())
+	set("user", a.Env.Or("SSH_USER", "ops"))
+	set("deletion_protection", true)
+	installers := map[string]any{}
+	for b, i := range inst.Pin.Installers {
+		installers[b] = i
+	}
+	set("installers", installers)
+	set("release_version", inst.Pin.Version)
+	if _, ok := inst.Settings["secret_inputs_version"]; !ok {
+		set("secret_inputs_version", 1)
+	}
+	if u := a.Env.Get("REGISTRY_PULL_USER"); u != "" {
+		set("registry_pull_user", u)
+	}
+	if p := a.Env.Get("REGISTRY_PULL_PASSWORD"); p != "" {
+		in["registry_pull_password"] = unit.Value{V: p, Secret: true}
+	}
+	if keys := env.List(a.Env.Get("RELEASE_PUBLIC_KEY_FILES")); len(keys) > 0 {
+		var files []any
+		for _, k := range keys {
+			files = append(files, a.path(k))
+		}
+		set("release_public_key_files", files)
+	}
+	set("disk_dir", filepath.Join(a.Cache, "disks"))
+	for k, v := range a.P.TFVars() {
+		set(k, v)
+	}
+	set(o.Descriptor.LocationVar.For(dep.Cloud), dep.Location)
+	// What the tool gives is never given again by the product's .env keys or a wiring.
+	ours := map[string]bool{o.Descriptor.LocationVar.For(dep.Cloud): true}
+	for k := range model.ContractVariables {
+		ours[k] = true
+	}
+	for k := range a.P.TFVars() {
+		ours[k] = true
+	}
+	ev, err := a.envInputs(o.Descriptor)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range ev {
+		if ours[k] {
+			return nil, fmt.Errorf("%s: the .env of %s gives %s, a variable stowage-deploy gives itself", o.Name(), o.Descriptor.Product, k)
+		}
+		in[k] = v
+	}
+	for k, v := range wired {
+		if ours[k] {
+			return nil, fmt.Errorf("%s: %s is wired, and stowage-deploy gives it itself", o.Name(), k)
+		}
+		in[k] = unit.Value{V: v.V, Secret: v.Secret, Required: true}
+	}
+	given, err := a.laterInputs(o, in)
+	if err != nil {
+		return nil, err
+	}
+	for k := range o.Stack.LeftOut(o.Ref.Unit, given) {
+		delete(in, k)
+	}
+	return in, nil
+}
+
+// laterInputs gives the unit its later variables given so far (the record's marker): a secret one
+// read from its option's operator file, a plain one from the settings. It returns which are given.
+func (a *App) laterInputs(o *Opened, in unit.Inputs) (map[string]bool, error) {
+	inst := o.Instance
+	marked := map[string]bool{}
+	for _, g := range inst.Given {
+		marked[g] = true
+	}
+	given := map[string]bool{}
+	for v, l := range o.Stack.Later[o.Ref.Unit] {
+		opt := o.Descriptor.CreateOptions[l.Option]
+		if opt.Secret {
+			if _, kept := inst.Settings[v]; kept {
+				return nil, fmt.Errorf("%s: the record's settings hold %s, a secret: it is kept in %s alone", o.Name(), v, opt.OperatorFile)
+			}
+		}
+		if !marked[v] {
+			continue
+		}
+		given[v] = true
+		if !opt.Secret {
+			if _, ok := inst.Settings[v]; !ok {
+				return nil, fmt.Errorf("%s: %s is given (the record says so), and its settings lack it", o.Name(), v)
+			}
+			continue
+		}
+		file := a.path(strings.ReplaceAll(opt.OperatorFile, "{slug}", o.Deployment.Slug))
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %s is given, kept in %s: %w (stowage-deploy bootstrap brings the operator's files back)", o.Name(), v, file, err)
+		}
+		val := strings.TrimRight(string(b), "\r\n")
+		if val == "" {
+			return nil, fmt.Errorf("%s: %s is given, and %s is empty", o.Name(), v, file)
+		}
+		in[v] = unit.Value{V: val, Secret: true, Required: true}
+	}
+	return given, nil
+}
+
+// envInputs is the descriptor's .env keys as the variables they map to: a file's content base64,
+// a secret by the environment; an optional key left out when empty; keys `with` one another given
+// together or not at all.
+func (a *App) envInputs(d *model.Descriptor) (unit.Inputs, error) {
+	in := unit.Inputs{}
+	var keys []string
+	for k := range d.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var missing []string
+	for _, k := range keys {
+		e := d.Env[k]
+		v := a.Env.Get(k)
+		for _, w := range e.With {
+			if (v == "") != (a.Env.Get(w) == "") {
+				return nil, fmt.Errorf(".env: %s and %s go together, or neither (product %s)", k, w, d.Product)
+			}
+		}
+		if v == "" {
+			if !e.Optional {
+				missing = append(missing, k)
+			}
+			continue
+		}
+		if e.File == "base64" {
+			b, err := os.ReadFile(a.path(v))
+			if err != nil {
+				return nil, fmt.Errorf(".env %s: %w", k, err)
+			}
+			if len(b) == 0 {
+				return nil, fmt.Errorf(".env %s: %s is empty", k, a.path(v))
+			}
+			v = base64.StdEncoding.EncodeToString(b)
+		}
+		in[e.Var] = unit.Value{V: v, Secret: e.Secret}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf(".env lacks %s (product %s)", strings.Join(missing, " "), d.Product)
+	}
+	return in, nil
+}
+
+// SSHKey is the operator's SSH key file.
+func (a *App) SSHKey() string {
+	return a.path(a.Env.Or("SSH_KEY_FILE", filepath.Join(os.Getenv("HOME"), ".ssh", "id_ed25519")))
+}
+
+func toAny(l []string) []any {
+	out := make([]any, len(l))
+	for i, s := range l {
+		out[i] = s
+	}
+	return out
+}
+
+// Wired is the unit's wired variables, its producers' outputs read from their states.
+func (a *App) Wired(ctx context.Context, o *Opened) (map[string]model.WiredValue, error) {
+	present := map[string]bool{}
+	for u := range o.Deployment.Units {
+		present[u] = true
+	}
+	outputs := map[string]map[string]any{}
+	sensitive := map[string]map[string]bool{}
+	for _, w := range o.Stack.Wiring[o.Ref.Unit] {
+		if !present[w.From] || outputs[w.From] != nil {
+			continue
+		}
+		inst, err := o.Deployment.Get(model.Ref{Unit: w.From})
+		if err != nil {
+			return nil, err
+		}
+		if !inst.Applied {
+			continue // not applied: Wired says so
+		}
+		p, err := a.Open(ctx, o.Deployment, o.Stack, model.Ref{Unit: w.From})
+		if err != nil {
+			return nil, err
+		}
+		out, err := p.Outputs()
+		if err != nil {
+			return nil, err
+		}
+		outputs[w.From], sensitive[w.From] = out.Values, out.Sensitive
+	}
+	return o.Stack.Wired(o.Ref.Unit, present, outputs, sensitive)
+}
+
+var refRe = regexp.MustCompile(`^[a-z]`)
+
+// ParseRef is a unit named on a command line: <unit> [<name>] (a repeated unit's instance), the
+// rest of args returned.
+func ParseRef(dep *model.Deployment, args []string) (model.Ref, []string, error) {
+	if len(args) == 0 || !refRe.MatchString(args[0]) {
+		return model.Ref{}, nil, fmt.Errorf("name a unit of %s", dep.Slug)
+	}
+	u, ok := dep.Units[args[0]]
+	if !ok {
+		var names []string
+		for n := range dep.Units {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		return model.Ref{}, nil, fmt.Errorf("%s has no unit %s (%s)", dep.Slug, args[0], strings.Join(names, ", "))
+	}
+	if u.Instances == nil {
+		return model.Ref{Unit: args[0]}, args[1:], nil
+	}
+	if len(args) < 2 {
+		return model.Ref{}, nil, fmt.Errorf("%s: unit %s is repeated: name one of its instances", dep.Slug, args[0])
+	}
+	if _, ok := u.Instances[args[1]]; !ok {
+		return model.Ref{}, nil, fmt.Errorf("%s: unit %s has no instance %s", dep.Slug, args[0], args[1])
+	}
+	return model.Ref{Unit: args[0], Name: args[1]}, args[2:], nil
+}
+
+// Tofu runs OpenTofu itself on a unit's state (stowage-deploy tf <slug> <unit> [<name>] …), with
+// the unit's variables for a command that reads them.
+func (a *App) Tofu(ctx context.Context, slug string, args []string) error {
+	d, err := a.Deployment(ctx, slug)
+	if err != nil {
+		return err
+	}
+	s, err := a.Stack(d.Stack)
+	if err != nil {
+		return err
+	}
+	ref, rest, err := ParseRef(d, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) == 0 {
+		return fmt.Errorf("usage: stowage-deploy tf <slug> <unit> [<name>] <tofu command> [args…]")
+	}
+	// OpenTofu given any command may write to its root (init -upgrade, providers lock, fmt): it
+	// runs in a working copy of its own, never the one deployments share.
+	o, err := a.open(ctx, d, s, ref, true)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(o.private)
+	return o.Tofu(func() (unit.Inputs, error) {
+		wired, err := a.Wired(ctx, o)
+		if err != nil {
+			return nil, err
+		}
+		return a.Inputs(o, wired)
+	}, rest...)
+}
