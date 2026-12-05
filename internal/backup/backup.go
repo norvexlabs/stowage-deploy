@@ -11,6 +11,7 @@ import (
 	"io"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -192,4 +193,90 @@ func KeyValues(out string) map[string]string {
 		}
 	}
 	return kv
+}
+
+// Release is the release a backup was taken from, as Stowage names its last object (the dump, or a
+// volumes backup's manifest): <name>-<profile>-<UTC time>-<version>-r<revision>.pgdump.age or
+// .manifest.age, the time 20261010T030000Z. The version is read as written, never ordered.
+func Release(object string) (version string, revision int, ok bool) {
+	base, found := strings.CutSuffix(object, ".pgdump.age")
+	if !found {
+		if base, found = strings.CutSuffix(object, ".manifest.age"); !found {
+			return "", 0, false
+		}
+	}
+	i := strings.LastIndex(base, "-r")
+	if i < 0 {
+		return "", 0, false
+	}
+	rev, err := strconv.Atoi(base[i+2:])
+	if err != nil || rev < 1 || strconv.Itoa(rev) != base[i+2:] {
+		return "", 0, false
+	}
+	// The version follows the time, the first in the name: a project's or a profile's name holds none.
+	t := objectTime.FindStringIndex(base[:i])
+	if t == nil {
+		return "", 0, false
+	}
+	version = base[:i][t[1]:]
+	if version == "" {
+		return "", 0, false
+	}
+	return version, rev, true
+}
+
+var objectTime = regexp.MustCompile(`-[0-9]{8}T[0-9]{6}Z-`)
+
+// Reencrypt is a streamed backup whose every object is opened with ids and encrypted again to
+// recipients, in the same order under the same names: what a backup taken elsewhere, for other
+// keys, becomes to be one of this operator's. Its last object's name is returned (the release's).
+// Anything but a whole tar of age objects is refused.
+func Reencrypt(archive []byte, ids []age.Identity, to []age.Recipient) ([]byte, string, error) {
+	tr := tar.NewReader(bytes.NewReader(archive))
+	var out bytes.Buffer
+	tw := tar.NewWriter(&out)
+	last := ""
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, "", fmt.Errorf("not a whole archive: %w", err)
+		}
+		if h.Typeflag != tar.TypeReg {
+			return nil, "", fmt.Errorf("%s is not an object (a tar entry of type %q)", h.Name, h.Typeflag)
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s cut short: %w", h.Name, err)
+		}
+		if !operator.IsAge(body) {
+			return nil, "", fmt.Errorf("%s is no age file", h.Name)
+		}
+		plain, err := operator.Open(body, ids)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s does not open with the identity given: %w", h.Name, err)
+		}
+		sealed, err := operator.Seal(plain, to)
+		if err != nil {
+			return nil, "", err
+		}
+		nh := *h // the entry as it was, its size the new object's
+		nh.Size = int64(len(sealed))
+		if err := tw.WriteHeader(&nh); err != nil {
+			return nil, "", err
+		}
+		if _, err := tw.Write(sealed); err != nil {
+			return nil, "", err
+		}
+		last = h.Name
+	}
+	if last == "" {
+		return nil, "", fmt.Errorf("no object in it")
+	}
+	if err := tw.Close(); err != nil {
+		return nil, "", err
+	}
+	return out.Bytes(), last, nil
 }

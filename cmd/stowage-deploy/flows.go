@@ -121,6 +121,9 @@ func createOpts(a *args) (app.CreateOpts, error) {
 	}
 	o.With = a.flags["with"]
 	delete(a.flags, "with")
+	if o.FromSet, err = a.take("from-set"); err != nil {
+		return o, err
+	}
 	rootDir, err := a.take("root-dir")
 	if err != nil {
 		return o, err
@@ -147,16 +150,18 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 	short := map[string]string{"t": "template"}
 	return []*cobra.Command{
 		{
-			Use: "create <slug> [--stack S] [-t T] [--with U] [options]", Short: "the deployment's units in order, handoffs between them", DisableFlagParsing: true,
+			Use: "create <slug> [--stack S] [-t T] [--with U] [--from-set TIME] [options]", Short: "the deployment's units in order, handoffs between them", DisableFlagParsing: true,
 			Long: "Options: a product's create options (stowage-deploy templates), --location, and for development\n" +
-				"--product P with --root-dir DIR (a package directory). Run again, it takes a stopped create up.",
+				"--product P with --root-dir DIR (a package directory). Run again, it takes a stopped create up.\n" +
+				"--from-set TIME makes a deployment that does not exist from its set (backup import makes one):\n" +
+				"the set's boxes made from their exports, then given their backups.",
 			RunE: func(_ *cobra.Command, in []string) error {
 				p, err := parseArgs(in, nil, short)
 				if err != nil {
 					return err
 				}
 				if len(p.pos) != 1 {
-					return fmt.Errorf("usage: stowage-deploy create <slug> [--stack S] [-t T] [--with U] [options]")
+					return fmt.Errorf("usage: stowage-deploy create <slug> [--stack S] [-t T] [--with U] [--from-set TIME] [options]")
 				}
 				o, err := createOpts(p)
 				if err != nil {

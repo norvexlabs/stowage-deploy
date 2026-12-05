@@ -28,17 +28,20 @@ var (
 	rootDirRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
 )
 
-// ReservedSlugs is the names the store's layout takes under the state prefix beside the
-// deployments' (<prefix>/operator/…): no deployment is named so.
-var ReservedSlugs = map[string]bool{"operator": true}
+// ReservedSlugs is the names no deployment takes, and why: the store's layout takes operator under
+// the state prefix beside the deployments' (<prefix>/operator/…); import is a word of backup's.
+var ReservedSlugs = map[string]string{
+	"operator": "the store keeps the operator's objects under it",
+	"import":   "backup import is a command",
+}
 
 // ValidSlug refuses a slug the names it makes could not carry, or one the store reserves.
 func ValidSlug(s string) error {
 	if !slugRe.MatchString(s) {
 		return fmt.Errorf("slug %q: 1 to 32 lower-case letters, digits and dashes, beginning with a letter, not ending with a dash", s)
 	}
-	if ReservedSlugs[s] {
-		return fmt.Errorf("slug %q: reserved (the store keeps the operator's objects under it)", s)
+	if why, ok := ReservedSlugs[s]; ok {
+		return fmt.Errorf("slug %q: reserved (%s)", s, why)
 	}
 	return nil
 }

@@ -15,7 +15,7 @@ import (
 // operator file, sealed with the operator's files; a plain one in the settings); then every unit
 // is applied, in order.
 func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
-	dep, err := a.Deployment(ctx, slug)
+	dep, err := a.Settled(ctx, slug)
 	if err != nil {
 		return err
 	}
@@ -40,7 +40,7 @@ func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
 		if err != nil {
 			return err
 		}
-		res, err := a.resolveOptions(slug, ref.Unit, stack, o.Descriptor, given, nil, used, forReconfigure, true)
+		res, err := a.resolveOptions(o, given, nil, used, forReconfigure, true)
 		if err != nil {
 			return err
 		}
@@ -98,40 +98,65 @@ func addOnce(l []string, v string) []string {
 	return l
 }
 
-// Targets is slugs, or every deployment with all.
+// Targets is the deployments a command runs on: the slugs given, or with --all every deployment
+// but those carried from another tool and those a restore holds (each skipped, named in a warning).
 func (a *App) Targets(ctx context.Context, slugs []string, all bool) ([]string, error) {
-	if all && len(slugs) > 0 {
-		return nil, fmt.Errorf("--all, or slugs: not both")
-	}
-	if all {
-		every, err := a.Slugs(ctx)
-		if err != nil {
-			return nil, err
-		}
-		// A deployment carried from another tool waits for its adopt: --all leaves it, named.
-		for _, s := range every {
-			d, err := a.Record(ctx, s)
-			if err == nil {
-				if c := d.Carried(); len(c) > 0 {
-					ui.Warn("%s: skipped, %s carried from another tool (stowage-deploy adopt %s)", s, refList(c), s)
-					continue
-				}
-			}
-			slugs = append(slugs, s) // a record that does not read fails its own run, named
-		}
-		if len(slugs) == 0 && len(every) > 0 {
-			return nil, fmt.Errorf("no deployment but carried ones: adopt them first")
-		}
-	}
-	if len(slugs) == 0 {
-		return nil, fmt.Errorf("no deployment")
+	out, _, err := a.targets(ctx, slugs, all)
+	return out, err
+}
+
+// targetArgs refuses what no command runs on: --all and slugs together, or neither.
+func targetArgs(slugs []string, all bool) error {
+	switch {
+	case all && len(slugs) > 0:
+		return fmt.Errorf("--all, or slugs: not both")
+	case !all && len(slugs) == 0:
+		return fmt.Errorf("no deployment")
 	}
 	for _, s := range slugs {
 		if err := model.ValidSlug(s); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return slugs, nil
+	return nil
+}
+
+// targets is Targets, and with --all the deployments a restore holds (skipped), from one read of
+// each record.
+func (a *App) targets(ctx context.Context, slugs []string, all bool) ([]string, []string, error) {
+	if err := targetArgs(slugs, all); err != nil {
+		return nil, nil, err
+	}
+	if !all {
+		return slugs, nil, nil
+	}
+	every, err := a.Slugs(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var held []string
+	for _, s := range every {
+		d, err := a.Record(ctx, s)
+		if err == nil {
+			if c := d.Carried(); len(c) > 0 {
+				ui.Warn("%s: skipped, %s carried from another tool (stowage-deploy adopt %s)", s, refList(c), s)
+				continue
+			}
+			if _, err := settled(d); err != nil {
+				ui.Warn("skipped: %v", err)
+				held = append(held, s)
+				continue
+			}
+		}
+		slugs = append(slugs, s) // a record that does not read fails its own run, named
+	}
+	if len(slugs) == 0 {
+		if len(every) > 0 {
+			return nil, held, fmt.Errorf("no deployment but carried ones (adopt them first) or ones a restore holds (the warnings above)")
+		}
+		return nil, held, fmt.Errorf("no deployment")
+	}
+	return slugs, held, nil
 }
 
 // each runs fn on every slug in turn, stopping at the first failure and naming those not done.
@@ -163,7 +188,7 @@ func (a *App) Credentials(ctx context.Context, slugs []string, all bool) error {
 		return err
 	}
 	return each(slugs, "credentials given again", func(slug string) error {
-		dep, err := a.Deployment(ctx, slug)
+		dep, err := a.Settled(ctx, slug)
 		if err != nil {
 			return err
 		}

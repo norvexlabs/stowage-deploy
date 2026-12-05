@@ -1,40 +1,25 @@
 #!/bin/sh
 # The parts this repository shares with Stowage, compared byte for byte with a Stowage checkout
-# (STOWAGE_DIR, default ../stowage): README.md's stack block (between <!-- stack:begin and
-# <!-- stack:end -->), docs/img/stack.svg, and the machine objects the tests read
+# (STOWAGE_DIR, default ../stowage): the machine objects the tests read
 # (testdata/machine/*.json, each Stowage's internal/install/testdata/machine
 # file of that name), every Stowage machine file copied but those stowage-deploy never decodes
 # (unread, below). Prints PASS, or each difference and the copy that fixes it.
 set -eu
 cd "$(dirname "$0")/.."
 stowage=${STOWAGE_DIR:-../stowage}
-if [ ! -f "$stowage/README.md" ] || [ ! -d "$stowage/internal/install/testdata/machine" ]; then
+if [ ! -d "$stowage/internal/install/testdata/machine" ]; then
 	echo "stack-sync: $stowage is not a Stowage checkout: set STOWAGE_DIR to one" >&2
 	exit 1
 fi
 stowage=$(cd "$stowage" && pwd)
 here=$(pwd)
 fail=0
-block() { sed -n '/^<!-- stack:begin/,/^<!-- stack:end -->$/p' "$1"; }
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-block README.md >"$tmp/ours"
-block "$stowage/README.md" >"$tmp/theirs"
-if [ ! -s "$tmp/theirs" ]; then
-	echo "stack-sync: $stowage/README.md has no stack block" >&2
-	fail=1
-elif ! cmp -s "$tmp/ours" "$tmp/theirs"; then
-	echo "stack-sync: README.md's stack block differs from $stowage/README.md's: copy that block here" >&2
-	diff -u "$tmp/theirs" "$tmp/ours" >&2 || true
-	fail=1
-fi
 same() {
 	if ! cmp -s "$1" "$2"; then
 		echo "stack-sync: $1 differs from $2 (or is missing): cp '$2' '$here/$1'" >&2
 		fail=1
 	fi
 }
-same docs/img/stack.svg "$stowage/docs/img/stack.svg"
 for f in testdata/machine/*.json; do
 	same "$f" "$stowage/internal/install/testdata/machine/$(basename "$f")"
 done

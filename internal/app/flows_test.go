@@ -342,6 +342,9 @@ func TestACreatesOptionsAndPreflight(t *testing.T) {
 	if _, err := fl.a.Deployment(ctx, "acme"); err == nil {
 		t.Fatal("recorded before its preflight")
 	}
+	if _, err := os.Stat(filepath.Join(fl.home, "secrets", "acme.join")); err == nil {
+		t.Fatal("an operator file written by a create its preflight refused")
+	}
 	fl.a.Here = func(context.Context) string { return "192.0.2.7" }
 	if err := fl.a.Create(ctx, "acme", CreateOpts{Stack: "staged", Template: "big", Options: Given{"join-key": {"jk-1234"}}}); err != nil {
 		t.Fatal(err)
@@ -397,7 +400,7 @@ func TestAddAndRemove(t *testing.T) {
 			}
 		}
 	}
-	export := fl.a.Layout.Export("acme", "base", "hub")
+	export := fl.a.Layout.Export("acme", "20261205-000000", "base", "hub")
 	if err := fl.a.Store.Put(ctx, export, []byte("age-encryption.org/v1\n")); err != nil {
 		t.Fatal(err)
 	}

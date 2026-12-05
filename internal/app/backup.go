@@ -64,17 +64,27 @@ type BackupOpts struct {
 // unit backed up over SSH (`backup run --output - --json`, its sha256 checked, encrypted to the
 // backup identity and the operators), its secrets export stored, its identity recorded; set.json
 // written last. A deployment that fails is named and the others backed up all the same; with
-// --all, one with a unit powered off is skipped and named (a daily run backs up what runs).
+// --all, one with a unit powered off is skipped and named (a daily run backs up what runs), and one
+// a restore holds under way is skipped and counted failed (it goes without its backups).
 func (a *App) Backup(ctx context.Context, slugs []string, o BackupOpts) error {
-	slugs, err := a.Targets(ctx, slugs, o.All)
-	if err != nil {
+	if err := targetArgs(slugs, o.All); err != nil {
 		return err
 	}
-	var done, failed []string
+	var failed []string
 	if err := a.SealOperator(ctx); err != nil {
 		ui.Fail("%v", err)
 		failed = append(failed, "the operator's files")
 	}
+	// A deployment a restore holds goes without its backups: --all skips it, and fails for it.
+	slugs, held, err := a.targets(ctx, slugs, o.All)
+	failed = append(failed, held...)
+	if err != nil {
+		if len(failed) > 0 {
+			return fmt.Errorf("%w; not backed up: %s", err, strings.Join(failed, ", "))
+		}
+		return err
+	}
+	var done []string
 	for _, slug := range slugs {
 		t, skipped, err := a.backupOne(ctx, slug, o)
 		switch {
@@ -98,7 +108,7 @@ func (a *App) Backup(ctx context.Context, slugs []string, o BackupOpts) error {
 
 // backupOne takes one deployment's set: its time, or why it was skipped.
 func (a *App) backupOne(ctx context.Context, slug string, o BackupOpts) (_ string, _ string, err error) {
-	dep, err := a.Deployment(ctx, slug)
+	dep, err := a.Settled(ctx, slug)
 	if err != nil {
 		return "", "", err
 	}
@@ -239,9 +249,9 @@ func (r *run) backupBox(ref model.Ref, name string, b plan.Box, recips []string,
 		return nil, err
 	}
 	if ex.Code != 0 || !operator.IsAge(ex.Stdout) {
-		return nil, fmt.Errorf("box %s: its secrets export is no age file (exit %d): the stored one kept", name, ex.Code)
+		return nil, fmt.Errorf("box %s: its secrets export is no age file (exit %d)", name, ex.Code)
 	}
-	if err := r.a.Store.Put(r.ctx, r.a.Layout.Export(r.dep.Slug, ref.String(), name), ex.Stdout); err != nil {
+	if err := r.a.Store.Put(r.ctx, r.a.Layout.Export(r.dep.Slug, t, ref.String(), name), ex.Stdout); err != nil {
 		return nil, err
 	}
 	return &backup.Box{Object: info.Object, SHA256: info.SHA256, Release: info.Release.Version}, nil
@@ -318,6 +328,20 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 	if err != nil {
 		return err
 	}
+	mustHold := "" // the unit a set that was not its boxes' own left pending
+	if p := dep.Restore; p != nil {
+		switch {
+		case p.NotItself != "" && !p.Create && o.Set != "" && o.Set != p.Set:
+			mustHold = p.NotItself
+			// Another set, in place of the one that was not the boxes' own: begun afresh.
+			dep.Restore = nil
+		case p.Create || p.NotItself != "" || (o.Set != "" && o.Set != p.Set):
+			_, err := settled(dep)
+			return err
+		default:
+			o.Set = p.Set // the restore under way
+		}
+	}
 	var set *backup.Set
 	switch {
 	case o.Set != "":
@@ -331,18 +355,35 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 	if err != nil {
 		return err
 	}
-	if p := dep.Restore; p != nil && p.Set != set.Time {
-		return fmt.Errorf("%s: a restore from set %s is under way (%s done): restore %s --set %s takes it up", slug, p.Set, strings.Join(p.Done, ", "), slug, p.Set)
-	}
+	partial := o.Partial || (dep.Restore != nil && dep.Restore.Partial)
 	r := a.newRun(ctx, dep, stack)
+	r.again = takeUp(slug, &model.Restore{Set: set.Time, Partial: partial})
 	defer r.close()
 	refs, err := r.refs(false)
 	if err != nil {
 		return err
 	}
+	if mustHold != "" {
+		// That unit is pending its restore: the set holds its every made box, --partial or not.
+		ref, err := model.ParseRef(mustHold)
+		if err != nil {
+			return err
+		}
+		cur, _, err := r.boxes(ref)
+		if err != nil {
+			return err
+		}
+		su := set.Units[mustHold]
+		for _, b := range sortedBoxes(cur) {
+			if cur[b].Made && (su == nil || su.Boxes[b] == nil) {
+				return fmt.Errorf("%s: set %s holds no backup of %s's box %s, which is pending its restore: name a set holding it", slug, set.Time, mustHold, b)
+			}
+		}
+	}
 	// The set against the deployment, before anything changes.
 	var missing []string
-	for ref, u := range set.Units {
+	for _, ref := range sortedNames(set.Units) {
+		u := set.Units[ref]
 		found := false
 		for _, dr := range refs {
 			if dr.String() == ref {
@@ -361,7 +402,7 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 				if !uo.Declares("secrets_export") || !uo.Declares("restore_pending") {
 					return fmt.Errorf("%s: unit %s's root takes no secrets_export or restore_pending: it cannot be made again from its exports (contract rules 3 and 7)", slug, ref)
 				}
-				for name := range u.Boxes {
+				for _, name := range sortedNames(u.Boxes) {
 					if _, ok := cur[name]; !ok {
 						return fmt.Errorf("%s: set %s holds box %s of %s, which the unit has no more", slug, set.Time, name, ref)
 					}
@@ -386,50 +427,12 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 			}
 		}
 	}
-	if len(missing) > 0 && !o.Partial {
+	if len(missing) > 0 && !partial {
 		return fmt.Errorf("%s: set %s holds no backup of %s: a restore would leave them as they are (--partial restores the rest alone)", slug, set.Time, strings.Join(missing, ", "))
 	}
-	keys := a.keys()
-	bid, err := keys.BackupIdentity(ctx)
+	boxes, bid, err := a.setBoxes(ctx, slug, set)
 	if err != nil {
 		return err
-	}
-	ids, err := keys.Identities()
-	if err != nil {
-		return err
-	}
-	type box struct {
-		archive []byte
-		export  string
-	}
-	boxes := map[string]map[string]*box{}
-	for ref, u := range set.Units {
-		boxes[ref] = map[string]*box{}
-		for name, b := range u.Boxes {
-			k := a.Layout.Backup(slug, set.Time, ref, name)
-			archive, err := a.Store.Get(ctx, k)
-			if err != nil {
-				return fmt.Errorf("%s: %w", k, err)
-			}
-			if sum := sha256.Sum256(archive); hex.EncodeToString(sum[:]) != b.SHA256 {
-				return fmt.Errorf("%s differs from its set's description (sha256)", k)
-			}
-			if _, err := backup.Objects(archive, bid); err != nil {
-				return fmt.Errorf("%s: %w", k, err)
-			}
-			sealed, err := a.Store.Get(ctx, a.Layout.Export(slug, ref, name))
-			if err != nil {
-				return fmt.Errorf("%s/%s: box %s's secrets export: %w", slug, ref, name, err)
-			}
-			plain, err := operator.Open(sealed, ids)
-			if err != nil {
-				return fmt.Errorf("%s/%s: box %s's secrets export is not for this operator's key: %w", slug, ref, name, err)
-			}
-			if !backup.IsExport(plain) {
-				return fmt.Errorf("%s/%s: box %s's secrets export carries no export: true: restore it by hand", slug, ref, name)
-			}
-			boxes[ref][name] = &box{archive: archive, export: string(plain)}
-		}
 	}
 	if err := a.preflight(ctx); err != nil {
 		return err
@@ -438,19 +441,15 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 	// a plan that would destroy outside its replace list stops the restore with nothing changed.
 	for _, ref := range refs {
 		su, ok := set.Units[ref.String()]
-		if !ok || (dep.Restore != nil && containsStr(dep.Restore.Done, ref.String())) {
+		if !ok || (dep.Restore != nil && (containsStr(dep.Restore.Done, ref.String()) || containsStr(dep.Restore.Restored, ref.String()))) {
 			continue
 		}
-		exports := map[string]any{}
-		for name, b := range boxes[ref.String()] {
-			exports[name] = b.export
-		}
-		if err := r.checkRestore(ref, su, exports); err != nil {
+		if err := r.checkRestore(ref, su, exportsOf(boxes[ref.String()])); err != nil {
 			return err
 		}
 	}
 	if dep.Restore == nil {
-		dep.Restore = &model.Restore{Set: set.Time}
+		dep.Restore = &model.Restore{Set: set.Time, Partial: partial}
 		if err := r.put(); err != nil {
 			return err
 		}
@@ -464,84 +463,14 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 			ui.Say("%s/%s: restored from set %s already", slug, ref, set.Time)
 			continue
 		}
-		inst, _ := dep.Get(ref)
-		o, err := r.open(ref)
-		if err != nil {
-			return err
-		}
-		cur, _, err := r.boxes(ref)
-		if err != nil {
-			return err
-		}
-		if !(inst.Settings["restore_pending"] == true) {
-			// Protection lifted: an apply of the whole unit, unrefreshed (a lost box answers
-			// nothing), that changes the protection and nothing else.
-			in, err := r.inputs(o)
-			if err != nil {
-				return err
-			}
-			in["deletion_protection"] = unit.Value{V: false}
-			lift := func(p *unit.Planned) error { return p.Plan.LiftOnly() }
-			if _, err := o.Change(in, unit.PlanOpts{Expect: o.Expect(), NoRefresh: true, Before: lift}, "its protection lifted"); err != nil {
+		if !containsStr(dep.Restore.Restored, ref.String()) {
+			if err := r.remakeFromExports(ref, su, boxes[ref.String()]); err != nil {
 				return err
 			}
 		}
-		var replace []string
-		exports := map[string]any{}
-		for _, name := range sortedNames(su.Boxes) {
-			replace = append(replace, cur[name].Remake...)
-			exports[name] = boxes[ref.String()][name].export
-		}
-		// At the set's release, from the exports, pending its restore: recorded first, so a run
-		// taken up keeps it so.
-		inst.Pin = su.Pin
-		inst.Settings["restore_pending"] = true
-		if err := r.put(); err != nil {
+		if err := r.finishRestore(ref, su, boxes[ref.String()], bid); err != nil {
 			return err
 		}
-		if o, err = r.reopen(ref); err != nil {
-			return err
-		}
-		in, err := r.inputs(o)
-		if err != nil {
-			return err
-		}
-		in["deletion_protection"] = unit.Value{V: false}
-		in["secrets_export"] = unit.Value{V: exports, Secret: true, Required: true}
-		in["restore_pending"] = unit.Value{V: true, Required: true}
-		if _, err := o.Change(in, unit.PlanOpts{Kind: plan.Restore, Expect: o.Expect(), Replace: replace}, "made again from its exports"); err != nil {
-			return fmt.Errorf("%w — run the same restore again", err)
-		}
-		delete(r.state, ref.String())
-		made, _, err := r.boxes(ref)
-		if err != nil {
-			return err
-		}
-		for _, name := range sortedNames(su.Boxes) {
-			b := made[name]
-			if err := r.restoreBox(ref, name, b, bid, boxes[ref.String()][name].archive); err != nil {
-				return err
-			}
-			got, err := r.identity(o, name, b)
-			if err != nil {
-				return err
-			}
-			if want := su.Boxes[name].Identity; want != nil && !sameIdentity(want, got) {
-				return fmt.Errorf("%s/%s: box %s restored, but not as itself: its identity is not the set's", slug, ref, name)
-			}
-		}
-		inst.Settings["restore_pending"] = false
-		if err := r.put(); err != nil {
-			return err
-		}
-		if err := r.apply(ref, "restored"); err != nil {
-			return fmt.Errorf("%w — the backups are restored: run the same restore again", err)
-		}
-		dep.Restore.Done = addOnce(dep.Restore.Done, ref.String())
-		if err := r.put(); err != nil {
-			return err
-		}
-		ui.Ok("%s/%s: restored as itself from set %s", slug, ref, set.Time)
 	}
 	dep.Restore = nil
 	return r.put()
@@ -554,6 +483,190 @@ func containsStr(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// errNotItself is a box restored that is not the box its set is of.
+var errNotItself = errors.New("not as itself")
+
+// setBox is one box of a set, checked: its backup, and its secrets export opened.
+type setBox struct {
+	archive []byte
+	export  string
+}
+
+// setBoxes is every box of a set, checked before anything changes: each backup's sha256 and
+// objects opened with the backup identity, each export opened with the operator's key and marked an
+// export. The backup identity is returned with them.
+func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (map[string]map[string]*setBox, *age.X25519Identity, error) {
+	keys := a.keys()
+	bid, err := keys.BackupIdentity(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids, err := keys.Identities()
+	if err != nil {
+		return nil, nil, err
+	}
+	boxes := map[string]map[string]*setBox{}
+	for _, ref := range sortedNames(set.Units) {
+		u := set.Units[ref]
+		boxes[ref] = map[string]*setBox{}
+		for _, name := range sortedNames(u.Boxes) {
+			b := u.Boxes[name]
+			k := a.Layout.Backup(slug, set.Time, ref, name)
+			archive, err := a.Store.Get(ctx, k)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", k, err)
+			}
+			if sum := sha256.Sum256(archive); hex.EncodeToString(sum[:]) != b.SHA256 {
+				return nil, nil, fmt.Errorf("%s differs from its set's description (sha256)", k)
+			}
+			if _, err := backup.Objects(archive, bid); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", k, err)
+			}
+			sealed, err := a.Store.Get(ctx, a.Layout.Export(slug, set.Time, ref, name))
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s/%s: box %s's secrets export: %w", slug, ref, name, err)
+			}
+			plain, err := operator.Open(sealed, ids)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s/%s: box %s's secrets export is not for this operator's key: %w", slug, ref, name, err)
+			}
+			if !backup.IsExport(plain) {
+				return nil, nil, fmt.Errorf("%s/%s: box %s's secrets export carries no export: true: restore it by hand", slug, ref, name)
+			}
+			boxes[ref][name] = &setBox{archive: archive, export: string(plain)}
+		}
+	}
+	return boxes, bid, nil
+}
+
+// exportsOf is a unit's secrets_export: each box's export by name.
+func exportsOf(boxes map[string]*setBox) map[string]any {
+	out := map[string]any{}
+	for name, b := range boxes {
+		out[name] = b.export
+	}
+	return out
+}
+
+// remakeFromExports is a made unit's boxes made again: its protection lifted (an apply of the
+// whole unit, unrefreshed, that changes the protection and nothing else), then every remake
+// address of the set's boxes replaced at the set's release from their exports, pending the
+// restore (recorded first, so a run taken up keeps it so).
+func (r *run) remakeFromExports(ref model.Ref, su *backup.Unit, boxes map[string]*setBox) error {
+	inst, _ := r.dep.Get(ref)
+	o, err := r.open(ref)
+	if err != nil {
+		return err
+	}
+	cur, _, err := r.boxes(ref)
+	if err != nil {
+		return err
+	}
+	if !(inst.Settings["restore_pending"] == true) {
+		// A lost box answers nothing: unrefreshed.
+		in, err := r.inputs(o)
+		if err != nil {
+			return err
+		}
+		in["deletion_protection"] = unit.Value{V: false}
+		lift := func(p *unit.Planned) error { return p.Plan.LiftOnly() }
+		if _, err := o.Change(in, unit.PlanOpts{Expect: o.Expect(), NoRefresh: true, Before: lift}, "its protection lifted"); err != nil {
+			return err
+		}
+	}
+	var replace []string
+	for _, name := range sortedNames(su.Boxes) {
+		replace = append(replace, cur[name].Remake...)
+	}
+	inst.Pin = su.Pin
+	inst.Settings["restore_pending"] = true
+	// Made again running, a stopped unit's too: its backups reach its boxes over SSH.
+	inst.Settings["power"] = "on"
+	if err := r.put(); err != nil {
+		return err
+	}
+	if o, err = r.reopen(ref); err != nil {
+		return err
+	}
+	in, err := r.inputs(o)
+	if err != nil {
+		return err
+	}
+	in["deletion_protection"] = unit.Value{V: false}
+	in["secrets_export"] = unit.Value{V: exportsOf(boxes), Secret: true, Required: true}
+	in["restore_pending"] = unit.Value{V: true, Required: true}
+	if _, err := o.Change(in, unit.PlanOpts{Kind: plan.Restore, Expect: o.Expect(), Replace: replace}, "made again from its exports"); err != nil {
+		return fmt.Errorf("%w — run %s again", err, r.again)
+	}
+	delete(r.state, ref.String())
+	return nil
+}
+
+// finishRestore ends a unit's restore once its boxes are made from their exports: each box given
+// its backup and its identity compared with the set's, the unit recorded restored and no longer
+// pending, then applied as usual (the run's exports given no more). Taken up after its boxes were
+// restored, it runs the last apply alone.
+func (r *run) finishRestore(ref model.Ref, su *backup.Unit, boxes map[string]*setBox, bid *age.X25519Identity) error {
+	p := r.dep.Restore
+	inst, _ := r.dep.Get(ref)
+	if !containsStr(p.Restored, ref.String()) {
+		o, err := r.open(ref)
+		if err != nil {
+			return err
+		}
+		made, _, err := r.boxes(ref)
+		if err != nil {
+			return err
+		}
+		for _, name := range sortedNames(su.Boxes) {
+			b := made[name]
+			if err := r.restoreBox(ref, name, b, bid, boxes[name].archive); err != nil {
+				return err
+			}
+			got, err := r.identity(o, name, b)
+			if err != nil {
+				return err
+			}
+			if want := su.Boxes[name].Identity; want != nil && !sameIdentity(want, got) {
+				// A run again would restore it the same: the set is another box's.
+				p.NotItself = ref.String() // the set is never restored again: another one is
+				if err := r.put(); err != nil {
+					return err
+				}
+				return fmt.Errorf("%s/%s: box %s restored, but %w: its identity is not the set's %s: %s", r.dep.Slug, ref, name, errNotItself, p.Set, takeUp(r.dep.Slug, p))
+			}
+		}
+		p.Restored = addOnce(p.Restored, ref.String())
+	}
+	inst.Settings["restore_pending"] = false
+	if x := r.extra[ref.String()]; x != nil {
+		delete(x, "secrets_export")
+	}
+	if err := r.put(); err != nil {
+		return err
+	}
+	if err := r.apply(ref, "restored"); err != nil {
+		return fmt.Errorf("%w — the backups are restored: run %s again", err, r.again)
+	}
+	p.Done = addOnce(p.Done, ref.String())
+	p.Restored = without(p.Restored, ref.String())
+	if err := r.put(); err != nil {
+		return err
+	}
+	ui.Ok("%s/%s: restored as itself from set %s", r.dep.Slug, ref, p.Set)
+	return nil
+}
+
+func without(l []string, s string) []string {
+	var out []string
+	for _, x := range l {
+		if x != s {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // checkRestore plans ref's restore as the restore will (at the set's release, from the exports,
@@ -588,6 +701,7 @@ func (r *run) checkRestore(ref model.Ref, su *backup.Unit, exports map[string]an
 		return fmt.Errorf("%w — nothing was changed", err)
 	}
 	in["deletion_protection"] = unit.Value{V: false}
+	in["power"] = unit.Value{V: "on"} // as the restore applies it (remakeFromExports)
 	in["secrets_export"] = unit.Value{V: exports, Secret: true, Required: true}
 	in["restore_pending"] = unit.Value{V: true, Required: true}
 	p, err := o.Plan(in, unit.PlanOpts{Kind: plan.Restore, Expect: o.Expect(), Replace: replace})
@@ -617,7 +731,7 @@ func (r *run) restoreBox(ref model.Ref, name string, b plan.Box, id *age.X25519I
 	ui.Say("%s/%s: restoring box %s", r.dep.Slug, ref, name)
 	res, err := r.a.Remote.Run(ctx, r.a.target(b), script, payload)
 	if err != nil {
-		return fmt.Errorf("%w — it is made, pending its restore: run the same restore again once the box answers", err)
+		return fmt.Errorf("%w — it is made, pending its restore: run %s again once the box answers", err, r.again)
 	}
 	if res.Code != 0 {
 		return fmt.Errorf("%s/%s: box %s: restore exited %d: %s", r.dep.Slug, ref, name, res.Code, strings.TrimSpace(res.Stderr))

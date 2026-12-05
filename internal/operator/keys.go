@@ -63,6 +63,12 @@ func (k *Keys) Identities() ([]age.Identity, error) {
 	return ids, nil
 }
 
+// Operators is AGE_RECIPIENTS' keys: what an export and the operator's files are sealed for.
+func (k *Keys) Operators() ([]age.Recipient, error) {
+	rs, _, err := k.recipients()
+	return rs, err
+}
+
 func (k *Keys) recipients() ([]age.Recipient, []string, error) {
 	var rs []age.Recipient
 	names := env.List(k.Recipients)

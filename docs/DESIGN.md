@@ -47,6 +47,7 @@ own names only where neither has one.
 | Secrets reach OpenTofu only as `TF_VAR_*` or a 0600 var-file | `-var` shows in the process list |
 | Names are read from each box's release, never derived | the release serves them |
 | Restore keeps addresses and replays no step | a restore is `-replace` of each `remake` address from the box's export; an address's destroy is never planned |
+| A deployment is made again from a set, never from another tool's states | `backup import` turns another operator's archives and exports into a set (re-encrypted, at the product's pin); `create --from-set` makes the boxes from their exports and restores them, so no carried state, input or moved block is kept |
 | SSH trusts the pinned host key alone, with the provider's options | never trust on first use; no other source of trust can stand in for the state's key |
 | The checks run on each plan's JSON, before anything is applied | they hold before the first state exists |
 | The descriptor stays data, plus one KEY=VALUE command per box | anything more is a Stowage verb or Go in the tool |

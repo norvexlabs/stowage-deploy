@@ -192,6 +192,45 @@ func (a *App) Deployment(ctx context.Context, slug string) (*model.Deployment, e
 	return d, nil
 }
 
+// Settled is a deployment no restore and no create from a set leaves under way: what every command
+// that applies or backs it up needs (the one under way takes it up; remove removes it whatever it is).
+func (a *App) Settled(ctx context.Context, slug string) (*model.Deployment, error) {
+	d, err := a.Deployment(ctx, slug)
+	if err != nil {
+		return nil, err
+	}
+	return settled(d)
+}
+
+// settled is d, unless a restore or a create from a set is under way on it, or stopped at a box
+// that was not its set's own (Restore.NotItself): the refusal names the way on.
+func settled(d *model.Deployment) (*model.Deployment, error) {
+	if p := d.Restore; p != nil {
+		what := map[bool]string{true: "create", false: "restore"}[p.Create]
+		if p.NotItself != "" {
+			return nil, fmt.Errorf("%s: a %s from set %s stopped: %s's box restored was not the set's own: %s", d.Slug, what, p.Set, p.NotItself, takeUp(d.Slug, p))
+		}
+		return nil, fmt.Errorf("%s: a %s from set %s is under way: %s takes it up", d.Slug, what, p.Set, takeUp(d.Slug, p))
+	}
+	return d, nil
+}
+
+// takeUp is the command that takes a restore under way up (the way on, once its set is known not
+// to be the boxes' own).
+func takeUp(slug string, p *model.Restore) string {
+	switch {
+	case p.NotItself != "" && p.Create:
+		return "remove " + slug + " (the set is not of these boxes)"
+	case p.NotItself != "":
+		return "restore " + slug + " --set <another set holding " + p.NotItself + "> (or remove " + slug + ")"
+	case p.Create:
+		return "create " + slug + " --from-set " + p.Set
+	case p.Partial:
+		return "restore " + slug + " --set " + p.Set + " --partial"
+	}
+	return "restore " + slug + " --set " + p.Set
+}
+
 // refList is refs as a message names them.
 func refList(refs []model.Ref) string {
 	var l []string

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/norvexlabs/stowage-deploy/internal/backup"
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
@@ -46,6 +47,12 @@ type run struct {
 	names map[string]map[[2]string]string
 	// resume is a run on a deployment that exists: its operator files are its own.
 	resume bool
+	// fromSet is the set a create makes the deployment from (none: an ordinary run).
+	fromSet *backup.Set
+	// restoring, set by a create from set, restores a unit made from its exports.
+	restoring func(model.Ref) error
+	// again is the command that takes a restore under way up (restore --set, create --from-set).
+	again string
 }
 
 // issued is one kit held in memory between its issue and its take.
@@ -298,7 +305,17 @@ func (r *run) applyReplacing(ref model.Ref, label string, replace []string) erro
 	if err != nil {
 		return err
 	}
-	if _, err := o.Change(in, unit.PlanOpts{Expect: o.Expect(), Before: r.disjoint(ref), Replace: replace}, label); err != nil {
+	before := r.disjoint(ref)
+	if r.fromSet != nil {
+		disjoint, made := before, r.madeAsTheSet(ref)
+		before = func(p *unit.Planned) error {
+			if err := made(p); err != nil {
+				return err
+			}
+			return disjoint(p)
+		}
+	}
+	if _, err := o.Change(in, unit.PlanOpts{Expect: o.Expect(), Before: before, Replace: replace}, label); err != nil {
 		return err
 	}
 	o.Instance.Applied = true
@@ -425,6 +442,11 @@ func (r *run) converge() error {
 				return err
 			}
 			if err := r.apply(ref, "make it"); err != nil {
+				return err
+			}
+		}
+		if r.restoring != nil {
+			if err := r.restoring(ref); err != nil {
 				return err
 			}
 		}

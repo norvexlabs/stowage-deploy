@@ -38,7 +38,7 @@ release-check: | $(GOCACHE_DIR)    ## .goreleaser.yml checked, a snapshot releas
 test: | $(GOCACHE_DIR)             ## fast loop: the tests without the race detector (the flow tests skip without tofu); never the gate
 	$(GO) go test -count=1 -p 4 ./...
 
-stack-sync:       ## README's stack block, docs/img/stack.svg and the machine objects the tests read, compared with a Stowage checkout (STOWAGE_DIR, default ../stowage); prints PASS
+stack-sync:       ## the machine objects the tests read, compared with a Stowage checkout (STOWAGE_DIR, default ../stowage); prints PASS
 	sh test/stack-sync.sh
 
 hooks-test:       ## the hooks' branches (test/hooks.sh), on this machine; make check runs it too

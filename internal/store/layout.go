@@ -20,9 +20,9 @@ func (l Layout) State(slug, ref string) string { return l.dir(slug) + ref + ".tf
 // Sealed is a root's sealed file, kept for its unit's state (a repeated unit's instance its own).
 func (l Layout) Sealed(slug, ref, file string) string { return l.dir(slug) + ref + "." + file }
 
-// Export is a box's secrets export.
-func (l Layout) Export(slug, ref, box string) string {
-	return l.dir(slug) + "secrets/" + ref + "." + box + ".age"
+// Export is a box's secrets export in the set taken at time: the one its backup is restored into.
+func (l Layout) Export(slug, time, ref, box string) string {
+	return l.Backups(slug) + time + "/" + ref + "." + box + ".export.age"
 }
 
 // Backups is where a deployment's backup sets are, each under its time.

@@ -23,7 +23,7 @@ func (a *App) Power(ctx context.Context, slug, want string) error {
 	if want != "on" && want != "off" {
 		return fmt.Errorf("power %q: on or off", want)
 	}
-	dep, err := a.Deployment(ctx, slug)
+	dep, err := a.Settled(ctx, slug)
 	if err != nil {
 		return err
 	}

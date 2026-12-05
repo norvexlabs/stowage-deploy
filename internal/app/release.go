@@ -127,7 +127,7 @@ func (a *App) Upgrade(ctx context.Context, slugs []string, o UpgradeOpts) error 
 
 // upgradeOne is Upgrade of one deployment.
 func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error {
-	dep, err := a.Deployment(ctx, slug)
+	dep, err := a.Settled(ctx, slug)
 	if err != nil {
 		return err
 	}

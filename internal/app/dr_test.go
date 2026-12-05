@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -86,7 +87,7 @@ func TestABackupSetAndItsRestore(t *testing.T) {
 		if _, err := fl.a.Store.Get(ctx, fl.a.Layout.Backup("acme", set.Time, "base", box)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := fl.a.Store.Get(ctx, fl.a.Layout.Export("acme", "base", box)); err != nil {
+		if _, err := fl.a.Store.Get(ctx, fl.a.Layout.Export("acme", set.Time, "base", box)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -122,12 +123,58 @@ func TestABackupSetAndItsRestore(t *testing.T) {
 	}
 	// The identity a box comes back with is the set's, or the restore says so.
 	fl.f.Box("192.0.2.50").Commands["sudo sh -c 'gammactl identity'"] = remote.Result{Stdout: []byte("ca_sha256=bb22\nnode=hub-1\n")}
-	if err := fl.a.Restore(ctx, "acme", RestoreOpts{Set: set.Time}); err == nil || !strings.Contains(err.Error(), "not as itself") {
+	if err := fl.a.Restore(ctx, "acme", RestoreOpts{Set: set.Time}); err == nil || !strings.Contains(err.Error(), "not as itself") || !strings.Contains(err.Error(), "restore acme --set <another set holding base> (or remove acme)") {
 		t.Fatalf("got %v", err)
 	}
-	// Left pending its restore: no backup over the sets it is to be restored from.
-	if err := fl.a.Backup(ctx, []string{"acme"}, BackupOpts{}); err == nil {
-		t.Fatal("backed up while pending its restore")
+	if p := fl.dep("acme").Restore; p == nil || p.NotItself != "base" {
+		t.Fatalf("recorded %+v", p)
+	}
+	// Nothing else applies it, and that set is never restored again; another set (of this box)
+	// takes its place.
+	for what, run := range map[string]func() error{
+		"stop":         func() error { return fl.a.Power(ctx, "acme", "off") },
+		"backup":       func() error { _, _, err := fl.a.backupOne(ctx, "acme", BackupOpts{}); return err },
+		"the same set": func() error { return fl.a.Restore(ctx, "acme", RestoreOpts{Set: set.Time}) },
+		"no set named": func() error { return fl.a.Restore(ctx, "acme", RestoreOpts{}) },
+	} {
+		if err := run(); err == nil || !strings.Contains(err.Error(), "was not the set's own") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	// A set without the pending unit's every box cannot take its place, --partial or not.
+	lacking := "20991230-000000"
+	part := *set
+	part.Time = lacking
+	part.Units = map[string]*backup.Unit{"base": {Product: set.Units["base"].Product, Pin: set.Units["base"].Pin, Boxes: map[string]*backup.Box{"edge": set.Units["base"].Boxes["edge"]}}}
+	js, _ := json.Marshal(&part)
+	if err := fl.a.Store.Put(ctx, fl.a.Layout.Set("acme", lacking), js); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Restore(ctx, "acme", RestoreOpts{Set: lacking, Partial: true}); err == nil || !strings.Contains(err.Error(), "no backup of base's box hub, which is pending its restore") {
+		t.Fatalf("a set lacking it: %v", err)
+	}
+	if err := fl.a.Store.Delete(ctx, fl.a.Layout.Set("acme", lacking)); err != nil {
+		t.Fatal(err)
+	}
+	other := "20991231-000000"
+	keys, _ := fl.a.Store.List(ctx, fl.a.Layout.Backups("acme")+set.Time+"/")
+	for _, k := range keys {
+		b, _ := fl.a.Store.Get(ctx, k)
+		if strings.HasSuffix(k, "/set.json") {
+			b = []byte(strings.Replace(strings.Replace(string(b), set.Time, other, 1), "aa11", "bb22", 1))
+		}
+		if err := fl.a.Store.Put(ctx, strings.Replace(k, set.Time, other, 1), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fl.a.Restore(ctx, "acme", RestoreOpts{Set: other}); err != nil {
+		t.Fatalf("another set: %v", err)
+	}
+	if fl.dep("acme").Restore != nil {
+		t.Fatal("still under way")
+	}
+	if err := fl.a.Store.Delete(ctx, fl.a.Layout.Set("acme", other)); err != nil {
+		t.Fatal(err)
 	}
 	fl.f.Box("192.0.2.50").Commands["sudo sh -c 'gammactl identity'"] = remote.Result{Stdout: []byte("ca_sha256=aa11\nnode=hub-1\n")}
 	if err := fl.a.Restore(ctx, "acme", RestoreOpts{Set: set.Time}); err != nil {

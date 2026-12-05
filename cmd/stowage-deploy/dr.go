@@ -13,6 +13,62 @@ import (
 )
 
 func drCmds(ctx context.Context) []*cobra.Command {
+	backup := &cobra.Command{
+		Use: "backup <slug>… | --all [--new-identity]", Short: "one set: every made box of every unit", DisableFlagParsing: true,
+		Long: "The operator's files sealed in the store; then, per deployment, one set: every made box of every unit\n" +
+			"backed up over SSH and pulled into the store, its secrets export stored, its identity recorded.\n" +
+			"--all skips a deployment with a unit powered off: run it daily from cron (stowage-deploy -y backup --all).",
+		RunE: func(_ *cobra.Command, in []string) error {
+			p, err := parseArgs(in, map[string]bool{"all": true, "new-identity": true}, nil)
+			if err != nil {
+				return err
+			}
+			if len(p.flags) > 0 {
+				return fmt.Errorf("usage: stowage-deploy backup <slug>… | --all [--new-identity]")
+			}
+			a, err := loadFlows()
+			if err != nil {
+				return err
+			}
+			return a.Backup(ctx, p.pos, app.BackupOpts{All: p.bools["all"], NewIdentity: p.bools["new-identity"]})
+		},
+	}
+	backup.AddCommand(&cobra.Command{
+		Use: "import <slug> [--stack S] --identity FILE --box <unit>[.<name>]/<box>=<archive>,<export>…", Short: "a set of a deployment to make, from backups taken elsewhere", DisableFlagParsing: true,
+		Long: "Each archive (backup run --output -) opened with --identity and encrypted again to the backup\n" +
+			"identity and AGE_RECIPIENTS, its release its product's pin; each secrets export opened with it\n" +
+			"and sealed for AGE_RECIPIENTS. Then: stowage-deploy create <slug> --from-set <time>.",
+		RunE: func(_ *cobra.Command, in []string) error {
+			p, err := parseArgs(in, nil, nil)
+			if err != nil {
+				return err
+			}
+			var o app.ImportOpts
+			if o.Stack, err = p.take("stack"); err != nil {
+				return err
+			}
+			if o.Identity, err = p.take("identity"); err != nil {
+				return err
+			}
+			for _, b := range p.flags["box"] {
+				ib, err := app.ParseImportBox(b)
+				if err != nil {
+					return err
+				}
+				o.Boxes = append(o.Boxes, ib)
+			}
+			delete(p.flags, "box")
+			if len(p.pos) != 1 || len(p.flags) > 0 || o.Identity == "" || len(o.Boxes) == 0 {
+				return fmt.Errorf("usage: stowage-deploy backup import <slug> [--stack S] --identity FILE --box <unit>[.<name>]/<box>=<archive>,<export>…")
+			}
+			a, err := loadFlows()
+			if err != nil {
+				return err
+			}
+			_, err = a.Import(ctx, p.pos[0], o)
+			return err
+		},
+	})
 	return []*cobra.Command{
 		{
 			Use: "check <slug>", Short: "per box: status, the descriptor's check, closed ports, kits", Args: cobra.ExactArgs(1),
@@ -29,26 +85,7 @@ func drCmds(ctx context.Context) []*cobra.Command {
 				return err
 			},
 		},
-		{
-			Use: "backup <slug>… | --all [--new-identity]", Short: "one set: every made box of every unit", DisableFlagParsing: true,
-			Long: "The operator's files sealed in the store; then, per deployment, one set: every made box of every unit\n" +
-				"backed up over SSH and pulled into the store, its secrets export stored, its identity recorded.\n" +
-				"--all skips a deployment with a unit powered off: run it daily from cron (stowage-deploy -y backup --all).",
-			RunE: func(_ *cobra.Command, in []string) error {
-				p, err := parseArgs(in, map[string]bool{"all": true, "new-identity": true}, nil)
-				if err != nil {
-					return err
-				}
-				if len(p.flags) > 0 {
-					return fmt.Errorf("usage: stowage-deploy backup <slug>… | --all [--new-identity]")
-				}
-				a, err := loadFlows()
-				if err != nil {
-					return err
-				}
-				return a.Backup(ctx, p.pos, app.BackupOpts{All: p.bools["all"], NewIdentity: p.bools["new-identity"]})
-			},
-		},
+		backup,
 		{
 			Use: "restore <slug> [--set TIME] [--partial]", Short: "from the latest set: remake addresses replaced, backups restored", DisableFlagParsing: true,
 			RunE: func(_ *cobra.Command, in []string) error {

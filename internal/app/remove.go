@@ -66,6 +66,10 @@ func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error
 			}
 		}
 	}
+	if unitName != "" && dep.Restore != nil {
+		_, err := settled(dep)
+		return fmt.Errorf("%w (a unit or an instance is removed once it is done; remove %s removes the whole deployment)", err, slug)
+	}
 	var files []string
 	if unitName == "" {
 		if files, err = r.operatorFiles(); err != nil {
@@ -92,7 +96,7 @@ func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error
 		if len(files) > 0 {
 			a.sealAfter(ctx)
 		}
-		ui.Ok("%s: removed (its secrets exports and backups kept)", slug)
+		ui.Ok("%s: removed (its backup sets kept)", slug)
 		return nil
 	}
 	ui.Ok("%s: %s removed", slug, gone[0])

@@ -32,7 +32,8 @@ create_options:                  # create's options (and reconfigure's) → root
   <option>:
     var: <variable>
     secret: false
-    ask: false                   # asked on a terminal when not given
+    ask: false                   # asked on a terminal when not given, of a unit that takes the option
+                                 # (its root on the cloud declares var, or a handoff answers with it)
     file_ok: false               # @FILE and - are accepted
     prefix: <text>               # optional: the value must start with it
     one_of: [<value>]            # optional

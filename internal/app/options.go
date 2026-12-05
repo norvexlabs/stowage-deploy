@@ -59,9 +59,11 @@ func (a *App) operatorFile(o model.Option, slug string) string {
 	return a.path(strings.ReplaceAll(o.OperatorFile, "{slug}", slug))
 }
 
-// resolveOptions is unit u's options (its product's descriptor d) from what the operator gave and
-// a template. used collects the options taken, so one no unit takes is refused by the caller.
-func (a *App) resolveOptions(slug, u string, stack *model.Stack, d *model.Descriptor, given Given, tpl model.Template, used map[string]bool, mode optMode, resume bool) (*resolved, error) {
+// resolveOptions is a unit's options from what the operator gave and a template: those of its
+// product's descriptor whose variable its root on this cloud declares. used collects the options
+// taken, so one no unit takes is refused by the caller.
+func (a *App) resolveOptions(un *Opened, given Given, tpl model.Template, used map[string]bool, mode optMode, resume bool) (*resolved, error) {
+	slug, u, stack, d := un.Deployment.Slug, un.Ref.Unit, un.Stack, un.Descriptor
 	r := &resolved{settings: map[string]any{}, secret: unit.Inputs{}, later: map[string]bool{}, values: map[string]any{}, files: map[string]string{}}
 	laterOf := map[string]string{} // option → later variable
 	for v, l := range stack.Later[u] {
@@ -74,7 +76,7 @@ func (a *App) resolveOptions(slug, u string, stack *model.Stack, d *model.Descri
 	sort.Strings(names)
 	for _, name := range names {
 		o := d.CreateOptions[name]
-		if o.Unit != "" && o.Unit != stack.Units[u].Root {
+		if !takes(un, name, o) {
 			continue
 		}
 		raw, isGiven := given[name]
@@ -182,6 +184,25 @@ func (a *App) resolveOptions(slug, u string, stack *model.Stack, d *model.Descri
 	return r, nil
 }
 
+// takes is whether a unit takes option name: the option is for its root (or any), and its root on
+// this cloud declares the option's variable or one of its product's handoffs answers with it.
+func takes(un *Opened, name string, o model.Option) bool {
+	if o.Unit != "" && o.Unit != un.Stack.Units[un.Ref.Unit].Root {
+		return false
+	}
+	if un.Declares(o.Var) {
+		return true
+	}
+	for _, h := range un.Descriptor.Handoffs {
+		for _, a := range h.Answers {
+			if a.Option == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // optionValue is one value as typed: @FILE read (from here, then the operator's directory), -
 // asked on the terminal, where the option takes them; else the text itself.
 func (a *App) optionValue(name string, o model.Option, g string) (string, error) {
@@ -192,15 +213,7 @@ func (a *App) optionValue(name string, o model.Option, g string) (string, error)
 		}
 		return a.Ask(name, o.Secret)
 	case o.FileOK && strings.HasPrefix(g, "@"):
-		f := g[1:]
-		if h, err := os.UserHomeDir(); err == nil && strings.HasPrefix(f, "~/") {
-			f = filepath.Join(h, f[2:])
-		}
-		if !filepath.IsAbs(f) {
-			if _, err := os.Stat(f); err != nil {
-				f = filepath.Join(a.Home, f)
-			}
-		}
+		f := a.argPath(g[1:])
 		b, err := os.ReadFile(f)
 		if err != nil {
 			return "", fmt.Errorf("--%s @FILE: %v", name, err)
@@ -212,6 +225,22 @@ func (a *App) optionValue(name string, o model.Option, g string) (string, error)
 		return v, nil
 	}
 	return g, nil
+}
+
+// argPath is a file a command line names: ~/ is the user's home; a relative path is from here, else
+// from the operator's directory when it is there (and as typed when it is in neither).
+func (a *App) argPath(f string) string {
+	if h, err := os.UserHomeDir(); err == nil && strings.HasPrefix(f, "~/") {
+		f = filepath.Join(h, f[2:])
+	}
+	if !filepath.IsAbs(f) {
+		if _, err := os.Stat(f); err != nil {
+			if _, err := os.Stat(filepath.Join(a.Home, f)); err == nil {
+				f = filepath.Join(a.Home, f)
+			}
+		}
+	}
+	return f
 }
 
 // unknownOptions refuses options given that no unit took.

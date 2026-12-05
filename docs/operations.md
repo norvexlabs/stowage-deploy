@@ -15,7 +15,7 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 
 | Command | What it does |
 |---|---|
-| `create <slug> [--stack S] [--location L] [-t\|--template T] [--with <unit>] [--product P --root-dir D] [options]` | units in order; `repeated` units and optional units not named are left out. Handoffs run between applies (below). `later` values are left out |
+| `create <slug> [--stack S] [--location L] [-t\|--template T] [--with <unit>] [--from-set <time>] [--product P --root-dir D] [options]` | units in order; `repeated` units and optional units not named are left out. Handoffs run between applies (below). `later` values are left out. A unit takes the options its root on the cloud declares the variable of, and those a handoff of its product answers with: an option given that no unit takes is refused, and an `ask: true` option is asked only of a unit that takes it. `--from-set` ([A deployment made from a set](#a-deployment-made-from-a-set)) |
 | `add <slug> <unit> [<name>] [options]` | an optional unit, or one instance of a repeated unit |
 | `remove <slug> [<unit> [<name>]]` | the deployment, a unit or an instance: protection lifted, destroyed in reverse order; asks for the slug typed back |
 | `reconfigure <slug> [options]` | `later` values (a secret one into its option's operator file, sealed; the variable added to `given`) and changed options; SSH sources from `.env`; every unit applied, powered-off units left off |
@@ -25,7 +25,8 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 | `stop`, `start <slug>` | power per unit, in reverse order for off and in order for on; a start is done when every box is ready. Planned without a refresh; the plan changes each box's server and its install's `power` alone (contract rule 5). A stop that fails between the server and the install is run again: the unit's record still holds the power it had |
 | `check <slug>` | per box: `status --json`, the descriptor's check, `closed_ports`, `kit check` for every checkable handoff |
 | `backup <slug>… \| --all [--new-identity]` | one set: every made box of every unit. The set's time (to the second) is taken first, by a conditional create of `backups/<time>/claimed`: a backup of the deployment started in a second another took is refused ("run it again"), and one that fails gives its second back |
-| `restore <slug> [--set <time>]` | everything checked before anything changes (sha256, objects opened with the backup identity, exports marked `export: true`, each unit's restore plan planned and refused if it destroys anything outside its `remake`: contract rule 7, a wired unit planned with its upstream units' values as they are now, so a set older than an upgrade that changed those values may still be refused at a later unit's plan); then from the set: per unit in order, protection lifted, `-replace` of every `remake` address at the set's release with the exports, `restore --input -` per box, identities compared |
+| `backup import <slug> [--stack S] --identity <file> --box <unit>[.<name>]/<box>=<archive>,<export>…` | a set of a deployment that does not exist yet, from backups taken elsewhere ([A deployment made from a set](#a-deployment-made-from-a-set)); the slug `import` is reserved |
+| `restore <slug> [--set <time>] [--partial]` | everything checked before anything changes (sha256, objects opened with the backup identity, exports marked `export: true`, each unit's restore plan planned and refused if it destroys anything outside its `remake`: contract rule 7, a wired unit planned with its upstream units' values as they are now, so a set older than an upgrade that changed those values may still be refused at a later unit's plan); then from the set: per unit in order, protection lifted, `-replace` of every `remake` address at the set's release with the exports, `restore --input -` per box, identities compared |
 | `adopt <slug> [--drop '<unit>: <address>: <KEY>']…` | the units carried from another tool ([A deployment carried from another tool](#a-deployment-carried-from-another-tool)), in order: each planned at its product's pin, once the made boxes of every carried unit say the pin comes after what they run, asked before any unit is planned as `upgrade` asks them (a carried unit whose `settings.power` is `off`, or whose state has no `boxes` output, is warned of, not asked: stowage-deploy cannot start it; a box that does not answer is refused, naming its start by the tool that made it); refused (nothing recorded) when the record holds no carried unit, and, in one refusal, for a plan that destroys or replaces anything, or that, for an install it updates, takes away (or gives empty) an input the state gives a value (the provider would give it empty) or gives it another value; an input given empty or null counts as never given, and a new input passes. Each input is named `'<unit>: <address>: <KEY>'`, quoted as `--drop` takes it (the unit `<unit>[.<name>]`; never a value). The carried record's unit settings (its `deployment.json`, written by hand for an adopt) give the root variables that keep them, until the plan keeps every one. An input known only at the apply cannot be checked at plan: it is warned of, by name, before that unit's plan is shown and asked. `--drop`, an input taken away named as the refusal names it, lets that one go (one the root now gives in `secret_inputs_wo`, which the provider does not give empty); a malformed one is refused, one no plan of the run took away is warned of. An install the state holds by an import, whose inputs the state does not hold, is compared by the provider: its `plan_dry_run` (a root variable the unit's settings may give) says what taking it over changes. A unit applied records its product's pin and is no longer carried; a run that stops is run again, and takes up the units still carried |
 | `version` | this stowage-deploy's version (the top CHANGELOG.md entry it was built from; `dev` from `go build`) |
 | `list`, `show <slug>` | deployments (`↑` a unit at another release than its product's pin: `upgrade`; `⇢` a unit carried from another tool: `adopt`); a deployment's units, boxes, names, power, releases |
@@ -87,10 +88,27 @@ Details:
 Other rules:
 
 - The protection lift of a restore runs with `-refresh=false` (a lost box answers nothing).
-- A restore whose identity check fails stays pending, and `backup` refuses until a restore
-  succeeds.
-- A restore under way is recorded (`restore: {set, done}`). Running the same restore again skips
-  the units done. Another set is refused while one is under way, unless `--set` names it.
+- A restore whose identity check fails (the box restored is not the set's: a run again would
+  restore it the same) stops, recording that unit (`not_itself`): that set is never restored
+  again (`restore` without `--set`, or with `--set` naming that set, is refused, as is `create`).
+  `restore <slug> --set <another set>` takes its place, begun afresh (every unit of the new set
+  made again from it, those done from the first included), when it holds every made box of that
+  unit (`--partial` or not);
+  `remove <slug>` is the other way. Meanwhile every command that applies or backs the deployment
+  up refuses it, naming both. In a create from a set, it names `remove <slug>`: the set is not of
+  these boxes.
+- A restore under way is recorded (`restore: {set, partial, restored, done, not_itself}`; a
+  create from a set's `{set, create: true, restored, done, not_itself}`). Running the same restore again (with `--partial` when it
+  began so; recorded, so `--set` alone takes it up too) skips the units done, and a unit whose
+  backups are restored (`restored`) runs its last apply alone. Another set is refused while one is
+  under way. Meanwhile every command that applies or backs the deployment up (`create` without
+  `--from-set` or with another set, `add`, `reconfigure`, `credentials`, `stop`, `start`,
+  `upgrade`, `backup`, and `remove` of a unit or an instance) is refused, naming the command that
+  takes it up; with `--all` the deployment is skipped, named in a warning, and `backup --all`
+  fails for it (it goes without its backups). `remove <slug>` removes the whole deployment
+  whatever it is. `restore <slug>` without `--set` takes up the set under way.
+- A restore makes a stopped unit's boxes again running (`settings.power` becomes `on`): their
+  backups reach them over SSH.
 - Before any change, restore checks that each set unit exists with the same product and that each
   set box is still in its unit. A made box missing from the set is refused unless `--partial`. A
   unit whose root does not declare `secrets_export` and `restore_pending` is refused.
@@ -133,12 +151,12 @@ Everything is under `STATE_PREFIX` in the cloud's state bucket (`STATE_BUCKET`, 
 or, with `STATE_STORE=local`, in a directory of this machine (below):
 
 ```
-<prefix>/<slug>/deployment.json                         {format, slug, stack, cloud, location, units: {<unit>: {product, pin, settings, given, applied, dev, carried} | {product, instances: {<name>: {…}}}}}; never a secret
+<prefix>/<slug>/deployment.json                         {format, slug, stack, cloud, location, units: {<unit>: {product, pin, settings, given, applied, dev, carried} | {product, instances: {<name>: {…}}}}, taken, unproven, restore}; never a secret
 <prefix>/<slug>/<unit>[.<name>].tfstate                  OpenTofu's state (encrypted by OpenTofu)
 <prefix>/<slug>/<unit>[.<name>].<sealed file>           a root's sealed file
-<prefix>/<slug>/secrets/<unit>[.<name>].<box>.age        each box's secrets export
 <prefix>/<slug>/backups/<time>/<unit>[.<name>].<box>.age each box's backup
-<prefix>/<slug>/backups/<time>/claimed                   the set's time, taken by its backup before anything else (a conditional create)
+<prefix>/<slug>/backups/<time>/<unit>[.<name>].<box>.export.age  each box's secrets export, taken with its backup
+<prefix>/<slug>/backups/<time>/claimed                   the set's time, taken by its backup (or its import) before anything else (a conditional create)
 <prefix>/<slug>/backups/<time>/set.json                  {format, time, units: {<ref>: {product, pin, boxes: {<box>: {object, sha256, release, identity}}}}}, written last
 <prefix>/operator/files.tar.age                          the operator's files, sealed for AGE_RECIPIENTS
 <prefix>/operator/backup-identity.age, .pub              the backup identity
@@ -162,6 +180,51 @@ root still declares its cloud's empty backend block (contract rule 1), and stowa
 `backend_override.tf` (`terraform { backend "local" {} }`) into the unit's working copy, the
 state's file given by `-backend-config`. Nothing kept there survives this machine: no other
 operator sees the deployments, and `bootstrap` has nothing to read elsewhere.
+
+### A deployment made from a set
+
+A deployment lost, or made by another tool and taken up from its backups rather than its states,
+is made again from a set of its slug: one a backup took before a `remove`, or one `backup import`
+makes from what the old boxes left.
+
+`backup import <slug> [--stack S] --identity <file> --box <unit>[.<name>]/<box>=<archive>,<export>…`
+is refused for a slug that has a deployment. A `--box` is split at its last comma: the archive's
+path may hold one, the export's may not. Each `--box` names a box of a unit of the stack and
+two files: the box's archive, as `<short>-stow backup run --output -` writes it (a tar of age
+objects, the dump or a volumes backup's manifest last), and its secrets export, as `<short>-stow
+secrets export -o - --recipient …` writes it (an age file holding `export: true`). `--identity` is
+an age identity file opening both (the keys the old boxes encrypted to). A relative path is read
+from the current directory, else from the operator's directory when it is there, as an option's
+`@FILE` is. Before anything is written:
+each object is opened with it and encrypted again to the backup identity and `AGE_RECIPIENTS`, in
+order under its name (anything but a whole tar of age objects is refused); the archive's release is
+read from its last object's name (`<name>-<profile>-<UTC time>-<version>-r<revision>.pgdump.age` or
+`.manifest.age`, as Stowage names a backup) and must be the product's pin (otherwise refused,
+naming `stowage-deploy release <product> <version>`); each export must open and be an export, and
+is sealed for `AGE_RECIPIENTS`. The set's time is then claimed as a backup claims it, the archives
+and exports stored, `set.json` last (the product's pin, each box's object, sha256 and release; no
+identity). It prints the `create` that takes it.
+
+`create <slug> --from-set <time>` makes a deployment that does not exist from its set (refused for
+one that exists: `restore` restores that one; refused with `--root-dir`). The stack's units are
+made, and the set's (an optional unit or a repeated unit's instance among them), each unit of the
+set at the set's release, its root required to take `secrets_export` and `restore_pending`. The set
+is checked first as `restore` checks it (sha256, objects opened with the backup identity, exports
+marked). Every handoff whose target box is in the set is recorded taken and never run: the box's
+export holds what its kit gave (contract rule 8). Each unit of the set is applied with its boxes'
+exports and `restore_pending = true`, its plan refused before it is applied when the boxes it makes
+are not the set's (a box of the set left reserved, a box made that the set has no backup of); then
+each box is given its backup (`restore --input -`), its identity compared with the set's when the
+set holds one, and the unit applied with `restore_pending = false`, without the exports. The create
+from a set is recorded (`restore: {set, create: true, restored, done}`): run again, `create <slug> --from-set
+<time>` takes it up (a unit whose backups are restored runs its last apply alone), and `create` or
+`restore` without it is refused, naming it.
+
+A box made from its export takes no first-install value: an optional `.env` key that gives one (a
+VPN's join key, say) is to be left unset in `.env` for a create from a set. stowage-deploy gives
+`.env`'s keys as usual, and a root that takes such a value refuses it beside an export (contract
+rule 8), naming it, at that unit's plan: the units before it in the stack's order are made by
+then, and the same create, the key unset, takes it up.
 
 ### A deployment carried from another tool
 

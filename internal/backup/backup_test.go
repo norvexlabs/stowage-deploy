@@ -3,7 +3,9 @@ package backup
 import (
 	"archive/tar"
 	"bytes"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -105,4 +107,114 @@ func TestAKeyValueOutputIsReadLineByLine(t *testing.T) {
 	if len(kv) != 2 || kv["ca_sha256"] != "ab" || kv["node_ok"] != "yes" {
 		t.Fatalf("%v", kv)
 	}
+}
+
+func TestABackupsReleaseIsReadFromItsLastObjectsName(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{
+		"notes-full-20261010T030000Z-1.0.0-r1.pgdump.age":                    "1.0.0 1",
+		"gw-volumes-20261010T030000Z-2026.12.3-r12.manifest.age":             "2026.12.3 12",
+		"a-b-20261010T030000Z-1.0.0-rc1-r2.pgdump.age":                       "1.0.0-rc1 2",
+		"a-b-20261010T030000Z-v-20261010T030000Z-x-r3.pgdump.age":            "v-20261010T030000Z-x 3",
+		"notes-full-20261010T030000Z-1.0.0-r1.tar.zst.age":                   "",
+		"notes-full-20261010T030000Z-1.0.0-r0.pgdump.age":                    "",
+		"notes-full-20261010T030000Z-1.0.0-r01.pgdump.age":                   "",
+		"notes-full-20261010T030000Z-1.0.0-rx.pgdump.age":                    "",
+		"notes-full-20261010T030000Z-1.0.0.pgdump.age":                       "",
+		"notes-full-20261010T030000Z--r1.pgdump.age":                         "",
+		"notes-full-1.0.0-r1.pgdump.age":                                     "",
+		"notes-full-20261010T030000Z-1.0.0-r+1.pgdump.age":                   "",
+		"notes-full-20261010T030000Z-1.0.0-r99999999999999999999.pgdump.age": "",
+	} {
+		v, r, ok := Release(name)
+		got := ""
+		if ok {
+			got = v + " " + strconv.Itoa(r)
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+}
+
+// Every name Stowage gives a backup reads back as its release; no name makes the reader fail.
+func FuzzRelease(f *testing.F) {
+	f.Add("notes", "full", "1.0.0", 1, true)
+	f.Add("a-b", "volumes", "2026.12.3-rc.1", 40, false)
+	f.Fuzz(func(t *testing.T, project, profile, version string, rev int, dump bool) {
+		suffix := ".manifest.age"
+		if dump {
+			suffix = ".pgdump.age"
+		}
+		if !versionRe.MatchString(version) || rev < 1 || objectTime.MatchString(project+"-"+profile+"-") {
+			_, _, _ = Release(project + profile + version + suffix)
+			return
+		}
+		name := project + "-" + profile + "-20261010T030000Z-" + version + "-r" + strconv.Itoa(rev) + suffix
+		v, r, ok := Release(name)
+		if !ok || v != version || r != rev {
+			t.Fatalf("%s: %q %d %v", name, v, r, ok)
+		}
+	})
+}
+
+// versionRe is a version as a release names one (model.ValidVersion's words).
+var versionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$`)
+
+// An archive made for other keys becomes the operator's: each object opened with the identity
+// given and encrypted again to the recipients, in order under its name; its last object named.
+func TestAnArchiveIsEncryptedAgainForTheOperator(t *testing.T) {
+	t.Parallel()
+	old, _ := age.GenerateX25519Identity()
+	mine, _ := age.GenerateX25519Identity()
+	in := Archive(t, old.Recipient(), map[string]string{"a.tar.zst.age": "volume", "b-20261010T030000Z-1.0.0-r1.pgdump.age": "dump"})
+	out, last, err := Reencrypt(in, []age.Identity{old}, []age.Recipient{mine.Recipient()})
+	if err != nil || last != "b-20261010T030000Z-1.0.0-r1.pgdump.age" {
+		t.Fatalf("%q %v", last, err)
+	}
+	if n, err := Objects(out, mine); err != nil || n != 2 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if _, err := Objects(out, old); err == nil {
+		t.Fatal("still open with the old identity")
+	}
+	tr := tar.NewReader(bytes.NewReader(out))
+	var names []string
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		names = append(names, h.Name)
+	}
+	if strings.Join(names, ",") != "a.tar.zst.age,b-20261010T030000Z-1.0.0-r1.pgdump.age" {
+		t.Fatalf("order %v", names)
+	}
+	other, _ := age.GenerateX25519Identity()
+	for what, c := range map[string]struct {
+		archive []byte
+		want    string
+	}{
+		"another identity": {in, "does not open"},
+		"a plain object":   {Archive(t, old.Recipient(), map[string]string{"a.age": "a"}, "b"), "no age file"},
+		"cut short":        {in[:len(in)/2], ""},
+		"empty":            {Archive(t, old.Recipient(), nil), "no object"},
+		"a directory":      {dirArchive(t), "not an object"},
+	} {
+		ids := []age.Identity{old}
+		if what == "another identity" {
+			ids = []age.Identity{other}
+		}
+		if _, _, err := Reencrypt(c.archive, ids, []age.Recipient{mine.Recipient()}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+func dirArchive(t *testing.T) []byte {
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	tw.WriteHeader(&tar.Header{Name: "d/", Mode: 0o700, Typeflag: tar.TypeDir})
+	tw.Close()
+	return b.Bytes()
 }

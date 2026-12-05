@@ -63,8 +63,8 @@ then):
 | `release_version` | string | the release the boxes run |
 | `secret_inputs_version` | number | raised to give the secret inputs again (`credentials`) |
 | `backup` | object | where and how the boxes back up (the product's backup settings) |
-| `secrets_export` | map(string) | box name → its secrets export, at a restore only; null otherwise |
-| `restore_pending` | bool | true from a restore's apply until its backup is restored |
+| `secrets_export` | map(string) | box name → its secrets export, at a restore or a create from a set only; null otherwise |
+| `restore_pending` | bool | true from a restore's apply (or a create from a set's first apply) until its backup is restored |
 | `registry_pull_user`, `registry_pull_password` | string | the release registry's pull account (the root's `stowage` provider block) |
 | `release_public_key_files` | list(string) | the keys a release is checked against (the root's `stowage` provider block) |
 | `disk_dir` | string | where a release's disk is written before its image is registered |
@@ -141,6 +141,10 @@ whole.
 
 The root uses neither `prevent_destroy` (it would block `remove`) nor `lifecycle { destroy =
 false }` (it would make `tofu destroy` forget the resource).
+
+A create from a set (`create --from-set`) makes each unit of the set the same way, by its first
+apply rather than a `-replace`: with `secrets_export` and `restore_pending = true`, its boxes made
+from their exports, the handoffs to them never run (rule 8).
 
 A restore ends with an ordinary apply of the unit with `restore_pending = false`, once every box's
 backup is restored: it settles what the restore's apply set aside (the kit's version), so the next

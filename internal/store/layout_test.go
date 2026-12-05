@@ -9,17 +9,17 @@ import (
 func TestTheKeysAreTheDocumentedLayout(t *testing.T) {
 	l := Layout{Prefix: "p"}
 	for got, want := range map[string]string{
-		l.Deployment("acme"):                            "p/acme/deployment.json",
-		l.State("acme", "gateway"):                      "p/acme/gateway.tfstate",
-		l.State("acme", "relay.r1"):                     "p/acme/relay.r1.tfstate",
-		l.Sealed("acme", "gateway", "acme.admin.sops"):  "p/acme/gateway.acme.admin.sops",
-		l.Sealed("acme", "relay.r1", "acme.admin.sops"): "p/acme/relay.r1.acme.admin.sops",
-		l.Export("acme", "relay.r1", "relay"):           "p/acme/secrets/relay.r1.relay.age",
-		l.Backup("acme", "20261204-120000", "ai", "ai"): "p/acme/backups/20261204-120000/ai.ai.age",
-		l.Set("acme", "20261204-120000"):                "p/acme/backups/20261204-120000/set.json",
-		l.OperatorFiles():                               "p/operator/files.tar.age",
-		l.BackupIdentity():                              "p/operator/backup-identity.age",
-		l.BackupRecipient():                             "p/operator/backup-identity.pub",
+		l.Deployment("acme"):                                     "p/acme/deployment.json",
+		l.State("acme", "gateway"):                               "p/acme/gateway.tfstate",
+		l.State("acme", "relay.r1"):                              "p/acme/relay.r1.tfstate",
+		l.Sealed("acme", "gateway", "acme.admin.sops"):           "p/acme/gateway.acme.admin.sops",
+		l.Sealed("acme", "relay.r1", "acme.admin.sops"):          "p/acme/relay.r1.acme.admin.sops",
+		l.Export("acme", "20261204-120000", "relay.r1", "relay"): "p/acme/backups/20261204-120000/relay.r1.relay.export.age",
+		l.Backup("acme", "20261204-120000", "ai", "ai"):          "p/acme/backups/20261204-120000/ai.ai.age",
+		l.Set("acme", "20261204-120000"):                         "p/acme/backups/20261204-120000/set.json",
+		l.OperatorFiles():                                        "p/operator/files.tar.age",
+		l.BackupIdentity():                                       "p/operator/backup-identity.age",
+		l.BackupRecipient():                                      "p/operator/backup-identity.pub",
 	} {
 		if got != want {
 			t.Errorf("got %s, want %s", got, want)

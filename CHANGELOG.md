@@ -8,6 +8,9 @@ released (a pushed `v*` tag publishes it).
 - First release: stacks of Stowage releases on Scaleway and TrueNAS SCALE, each unit a product's
   OpenTofu root module from its signed release in the registry, pinned by digest: `create`, `add`,
   `remove`, `reconfigure`, `credentials`, `release`, `upgrade`, `stop`, `start`, `check`,
-  `backup`, `restore`, `adopt`, `list`, `show`, `logs`, `tf`, `templates`, `bootstrap`, `version`.
+  `backup`, `backup import`, `restore`, `adopt`, `list`, `show`, `logs`, `tf`, `templates`, `bootstrap`, `version`.
+  A deployment is made from a backup set (`create --from-set`), one taken before it was removed
+  or one imported from another operator's archives and exports. A create option is taken by a
+  unit whose root declares its variable or whose handoffs answer with it.
   States and records in the cloud's bucket or in a directory of the operator's machine. Not yet
   proven on a cloud.

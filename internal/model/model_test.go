@@ -516,7 +516,7 @@ func TestAVersionIsAnySchemesWordButNoPathOrShellText(t *testing.T) {
 
 func TestASlugIsWhatItsNamesCanCarryAndNoneTheStoreReserves(t *testing.T) {
 	for s, ok := range map[string]bool{"acme": true, "acme-eu": true, "a": true, "Acme": false, "1acme": false, "acme-": false,
-		strings.Repeat("a", 33): false, "operator": false, "operators": true} {
+		strings.Repeat("a", 33): false, "operator": false, "operators": true, "import": false, "imports": true} {
 		if (ValidSlug(s) == nil) != ok {
 			t.Errorf("%q", s)
 		}

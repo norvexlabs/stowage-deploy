@@ -28,10 +28,19 @@ type Deployment struct {
 	Restore *Restore `json:"restore,omitempty"`
 }
 
-// Restore is a restore under way.
+// Restore is a restore under way: from its set, by restore or by a create from the set.
 type Restore struct {
-	Set  string   `json:"set"`
-	Done []string `json:"done,omitempty"`
+	Set string `json:"set"`
+	// Create is a create from the set (create --from-set takes it up, never restore).
+	Create bool `json:"create,omitempty"`
+	// Partial is a restore begun with --partial (taken up as one).
+	Partial bool `json:"partial,omitempty"`
+	// NotItself is the unit whose box, restored from Set, was not the set's own: Set is never
+	// restored again (a restore takes up another set holding that unit whole; a create is removed).
+	NotItself string `json:"not_itself,omitempty"`
+	// Restored is the units whose boxes have their backups back, their last apply still to run.
+	Restored []string `json:"restored,omitempty"`
+	Done     []string `json:"done,omitempty"`
 }
 
 // IsUnproven is whether a handoff of ref's is taken and not proven.
@@ -236,6 +245,20 @@ func (r Ref) String() string {
 		return r.Unit
 	}
 	return r.Unit + "." + r.Name
+}
+
+// ParseRef reads <unit>[.<name>], each a valid name.
+func ParseRef(s string) (Ref, error) {
+	u, n, dotted := strings.Cut(s, ".")
+	if err := ValidName("unit", u); err != nil {
+		return Ref{}, err
+	}
+	if dotted {
+		if err := ValidName("instance", n); err != nil {
+			return Ref{}, err
+		}
+	}
+	return Ref{Unit: u, Name: n}, nil
 }
 
 // Refs is every state of the deployment, by unit then name.
