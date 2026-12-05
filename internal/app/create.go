@@ -9,8 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	"filippo.io/age"
-
 	"github.com/norvexlabs/stowage-deploy/internal/backup"
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
@@ -144,7 +142,7 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 	}
 	defer r.close()
 	var boxes map[string]map[string]*setBox
-	var bid *age.X25519Identity
+	var bid *operator.BackupKey
 	if set != nil {
 		// The set checked whole before any option is asked.
 		if boxes, bid, err = a.setBoxes(ctx, slug, set); err != nil {
@@ -229,7 +227,7 @@ func setRefs(set *backup.Set, stack *model.Stack, refs []model.Ref, pins map[str
 // its boxes' exports and pending its restore; the handoffs to the set's boxes marked taken; the create from
 // set recorded; and each unit's first plan checked to make the set's boxes, then each unit
 // restored once it is made.
-func (a *App) fromSet(r *run, set *backup.Set, refs []model.Ref, boxes map[string]map[string]*setBox, bid *age.X25519Identity) error {
+func (a *App) fromSet(r *run, set *backup.Set, refs []model.Ref, boxes map[string]map[string]*setBox, bid *operator.BackupKey) error {
 	dep := r.dep
 	if dep.Restore == nil {
 		dep.Restore = &model.Restore{Set: set.Time, Create: true}

@@ -162,6 +162,16 @@ or, with `STATE_STORE=local`, in a directory of this machine (below):
 <prefix>/operator/backup-identity.age, .pub              the backup identity
 ```
 
+**The backup identity** is made by the store's first create, reconfigure, backup or import: an
+age identity of `AGE_RECIPIENTS`' kind, post-quantum (ML-KEM-768 + X25519, `age1pq1…`) when they
+are post-quantum, classic (X25519, `age1…`) otherwise. Its private key is sealed for
+`AGE_RECIPIENTS`, its public key in clear beside. Every box's backup is encrypted to it and to
+`AGE_RECIPIENTS`, which are therefore of its kind: `AGE_RECIPIENTS` of the other kind is refused by
+create, reconfigure, backup and import (`the backup identity (…) is classic (age1…) and
+AGE_RECIPIENTS post-quantum …`). To move a store's deployments to keys of the other kind, give
+them to a new store (another `STATE_PREFIX`), and make each deployment there from a set of this
+one: `backup import` of its archives and exports, then `create --from-set`.
+
 A `pin` in `deployment.json` and in `set.json` is the release a unit runs: `{from, version,
 revision, channel, opentofu, signed_by, installers}` (the pin file's keys, [Releases and
 pins](#releases-and-pins)), so a unit and a backup set name their OpenTofu package by digest.
@@ -170,9 +180,10 @@ pins](#releases-and-pins)), so a unit and a backup set name their OpenTofu packa
 what it is; one of a newer format is refused with "upgrade stowage-deploy". A set of format 1 is
 restored by the stowage-deploy that wrote it; upgrade, then back up.
 
-**Local state** (`STATE_STORE=local`, for tests and trials): every key above is a file under
+**Local state** (`STATE_STORE=local`: tests, trials, or a deployment this machine alone runs): every key above is a file under
 `STATE_DIR` (default `.state` in the operator's directory; a relative one is the operator
-directory's), 0600 in 0700 directories, written whole (a temporary file renamed); a state is
+directory's), 0600 in 0700 directories, backups included (on this machine alone: a copy of them
+elsewhere is the operator's to make), written whole (a temporary file renamed); a state is
 OpenTofu's local backend's, still encrypted. The cloud's state keys (Scaleway's `STATE_BUCKET`,
 TrueNAS's `STATE_S3_*`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY`, both clouds'
 `STATE_LOCK`) are then neither needed nor read. Each unit runs on OpenTofu's local backend: the
@@ -316,7 +327,7 @@ The tool's `.env` keys:
 | `REGISTRY_PULL_USER`, `REGISTRY_PULL_PASSWORD` | the registry's pull account (given to `stowage` in a Docker configuration of its own, never an argument; unset: the operator's own Docker login) and to the boxes |
 | `REGISTRY_CA_FILE` | a PEM file the registry's certificate is checked against besides the system's (a mirror's) |
 | `STOWAGE` | the `stowage` binary: a name is looked up on `PATH` (default `stowage`); a path with a `/`, the operator directory's when relative |
-| `AGE_RECIPIENTS` | the age recipients the operator's files and the backup identity are sealed for (comma-separated) |
+| `AGE_RECIPIENTS` | the age recipients the operator's files and the backup identity are sealed for (comma-separated, 1 to 15): post-quantum keys (`age1pq1…`, `age-keygen -pq` makes one) or classic ones (`age1…`), never both kinds (refused, naming the classic keys to replace), of the backup identity's kind ([Store](#store)) |
 | `AGE_IDENTITY_FILE` | the age identity that opens them (default `~/.config/sops/age/keys.txt`) |
 
 The binary reads, besides `.env`: `STOWAGE_DEPLOY_HOME`, the operator's directory (default: the

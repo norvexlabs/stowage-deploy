@@ -48,6 +48,7 @@ own names only where neither has one.
 | Names are read from each box's release, never derived | the release serves them |
 | Restore keeps addresses and replays no step | a restore is `-replace` of each `remake` address from the box's export; an address's destroy is never planned |
 | A deployment is made again from a set, never from another tool's states | `backup import` turns another operator's archives and exports into a set (re-encrypted, at the product's pin); `create --from-set` makes the boxes from their exports and restores them, so no carried state, input or moved block is kept |
+| A store's age keys are of one kind, post-quantum or classic, and its backup identity keeps the kind it was made with | age encrypts a file to one kind alone (a classic key would open a post-quantum file to a quantum computer), as Stowage refuses the mix; the identity opens every set the store holds, so it is never replaced: a store of the other kind takes the deployments over by import |
 | SSH trusts the pinned host key alone, with the provider's options | never trust on first use; no other source of trust can stand in for the state's key |
 | The checks run on each plan's JSON, before anything is applied | they hold before the first state exists |
 | The descriptor stays data, plus one KEY=VALUE command per box | anything more is a Stowage verb or Go in the tool |

@@ -25,7 +25,7 @@ whole stack, Stowage to stowage-deploy, is drawn in [Stowage's README](https://g
 On the operator's machine:
 
 - [OpenTofu](https://opentofu.org) 1.13 or later (`tofu` on the path);
-- Stowage's `stowage` 0.58.0 or later, for `stowage resolve` and `stowage fetch` (`STOWAGE` in
+- Stowage's `stowage` 0.58.1 or later, for `stowage resolve` and `stowage fetch` (`STOWAGE` in
   `.env` names another binary);
 - `ssh` (OpenSSH), and `gpgv` for the OpenTofu providers a root needs from GitHub
   ([The provider mirror](docs/operations.md#the-provider-mirror));

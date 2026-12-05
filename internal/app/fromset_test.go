@@ -164,7 +164,7 @@ func TestACreateFromAnImportedSet(t *testing.T) {
 	}
 	for _, addr := range []string{"192.0.2.50", "192.0.2.51"} {
 		b := fl.f.Box(addr)
-		if len(b.Restored) != 1 || !bytes.HasPrefix(b.Restored[0], []byte(bid.String()+"\n")) {
+		if len(b.Restored) != 1 || !bytes.HasPrefix(b.Restored[0], []byte(bid.Secret+"\n")) {
 			t.Fatalf("%s: restored %d", addr, len(b.Restored))
 		}
 		if len(b.Kits) != 0 {

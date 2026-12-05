@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"filippo.io/age"
-
 	"github.com/norvexlabs/stowage-deploy/internal/backup"
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
@@ -137,13 +135,10 @@ func (a *App) backupOne(ctx context.Context, slug string, o BackupOpts) (_ strin
 			return "", "", fmt.Errorf("%s is pending its restore: restore %s first", ref, slug)
 		}
 	}
-	keys := a.keys()
-	bid, err := keys.BackupRecipient(ctx)
+	_, recips, err := a.keys().BackupRecipients(ctx)
 	if err != nil {
 		return "", "", err
 	}
-	recips := []string{bid}
-	recips = append(recips, env.List(a.Env.Get("AGE_RECIPIENTS"))...)
 	prev, err := a.latestSet(ctx, slug)
 	if err != nil {
 		return "", "", fmt.Errorf("its latest set, to compare its boxes' identities: %w", err)
@@ -497,7 +492,7 @@ type setBox struct {
 // setBoxes is every box of a set, checked before anything changes: each backup's sha256 and
 // objects opened with the backup identity, each export opened with the operator's key and marked an
 // export. The backup identity is returned with them.
-func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (map[string]map[string]*setBox, *age.X25519Identity, error) {
+func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (map[string]map[string]*setBox, *operator.BackupKey, error) {
 	keys := a.keys()
 	bid, err := keys.BackupIdentity(ctx)
 	if err != nil {
@@ -608,7 +603,7 @@ func (r *run) remakeFromExports(ref model.Ref, su *backup.Unit, boxes map[string
 // its backup and its identity compared with the set's, the unit recorded restored and no longer
 // pending, then applied as usual (the run's exports given no more). Taken up after its boxes were
 // restored, it runs the last apply alone.
-func (r *run) finishRestore(ref model.Ref, su *backup.Unit, boxes map[string]*setBox, bid *age.X25519Identity) error {
+func (r *run) finishRestore(ref model.Ref, su *backup.Unit, boxes map[string]*setBox, bid *operator.BackupKey) error {
 	p := r.dep.Restore
 	inst, _ := r.dep.Get(ref)
 	if !containsStr(p.Restored, ref.String()) {
@@ -722,10 +717,10 @@ func (r *run) reopen(ref model.Ref) (*Opened, error) {
 // restoreBox gives a box its backup: the backup identity on the box for that command alone
 // (root-only, removed when it ends however it ends, never on a command line), identity and archive
 // in one stream, the key's line first.
-func (r *run) restoreBox(ref model.Ref, name string, b plan.Box, id *age.X25519Identity, archive []byte) error {
+func (r *run) restoreBox(ref model.Ref, name string, b plan.Box, id *operator.BackupKey, archive []byte) error {
 	const keyFile = "/run/stowage-deploy-restore.key"
 	script := fmt.Sprintf(`sudo sh -c 'umask 077; trap "rm -f %[1]s" EXIT HUP INT TERM; IFS= read -r k && printf "%%s\n" "$k" > %[1]s && unset k && %[2]s-stow restore --input - --identity %[1]s --yes --unrecorded'`, keyFile, b.ShortName)
-	payload := append([]byte(id.String()+"\n"), archive...)
+	payload := append([]byte(id.Secret+"\n"), archive...)
 	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Minute)
 	defer cancel()
 	ui.Say("%s/%s: restoring box %s", r.dep.Slug, ref, name)

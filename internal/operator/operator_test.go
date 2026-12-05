@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
@@ -77,7 +78,7 @@ func TestARestoreNeverMakesABackupIdentity(t *testing.T) {
 	writeFile(t, f, op.String()+"\n")
 	k.IdentityFile = f
 	id, err := k.BackupIdentity(ctx)
-	if err != nil || id.Recipient().String() != r {
+	if err != nil || id.Public != r {
 		t.Fatalf("opened %v %v, want the identity of %s", id, err, r)
 	}
 }
@@ -320,5 +321,147 @@ func TestTheDefaultSSHKeyComesBack(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(b.UserHome, ".ssh", "id_ed25519.pub")); string(got) != "public" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A post-quantum operator's key (age1pq1…) makes a post-quantum backup identity: a backup is
+// encrypted to both, and age encrypts one file to one kind alone.
+func TestPostQuantumOperatorsMakeAPostQuantumBackupIdentity(t *testing.T) {
+	t.Parallel()
+	op, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &Keys{Store: store.NewMemory(), Layout: store.Layout{Prefix: "p"}, Recipients: op.Recipient().String()}
+	ctx := context.Background()
+	to, names, err := k.BackupRecipients(ctx)
+	if err != nil || len(to) != 2 || !strings.HasPrefix(names[0], "age1pq1") || names[1] != op.Recipient().String() {
+		t.Fatalf("got %v %v", names, err)
+	}
+	f := filepath.Join(t.TempDir(), "keys.txt")
+	writeFile(t, f, op.String()+"\n")
+	k.IdentityFile = f
+	id, err := k.BackupIdentity(ctx)
+	if err != nil || id.Public != names[0] || !strings.HasPrefix(id.Secret, "AGE-SECRET-KEY-PQ-1") {
+		t.Fatalf("opened %v %v, want the identity of %s", id, err, names[0])
+	}
+	sealed, err := Seal([]byte("archive"), to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := Open(sealed, []age.Identity{id}); err != nil || string(plain) != "archive" {
+		t.Fatalf("the backup identity opens %q %v", plain, err)
+	}
+}
+
+// Classic and post-quantum keys together are refused, naming the classic ones to replace.
+func TestAGERecipientsOfBothKindsAreRefused(t *testing.T) {
+	t.Parallel()
+	pq, _ := age.GenerateHybridIdentity()
+	cl, _ := age.GenerateX25519Identity()
+	k := &Keys{Store: store.NewMemory(), Layout: store.Layout{Prefix: "p"}, Recipients: pq.Recipient().String() + "," + cl.Recipient().String()}
+	_, err := k.Operators()
+	if err == nil || !strings.Contains(err.Error(), "cannot encrypt one file together") || !strings.Contains(err.Error(), "replace "+cl.Recipient().String()+" with") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := k.BackupRecipient(context.Background()); err == nil {
+		t.Fatal("a backup identity was made for keys of both kinds")
+	}
+	if _, err := k.Store.Get(context.Background(), k.Layout.BackupIdentity()); err == nil {
+		t.Fatal("a backup identity is in the store")
+	}
+}
+
+// A store's backup identity keeps the kind it was made with: operators of the other kind are
+// refused before anything is encrypted, naming both.
+func TestABackupIdentityOfTheOtherKindIsRefused(t *testing.T) {
+	t.Parallel()
+	k, _ := keys(t)
+	ctx := context.Background()
+	bid, err := k.BackupRecipient(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pq, _ := age.GenerateHybridIdentity()
+	k.Recipients = pq.Recipient().String()
+	if _, err := k.BackupSettings(ctx); err == nil || !strings.Contains(err.Error(), "the backup identity ("+bid+") is classic (age1…) and AGE_RECIPIENTS post-quantum") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// Each kind is read back: a classic key and a post-quantum one, and what is neither refused.
+func TestParseRecipientReadsBothKinds(t *testing.T) {
+	t.Parallel()
+	pq, _ := age.GenerateHybridIdentity()
+	cl, _ := age.GenerateX25519Identity()
+	for _, s := range []string{pq.Recipient().String(), cl.Recipient().String()} {
+		r, err := ParseRecipient(s)
+		if err != nil || r.(interface{ String() string }).String() != s {
+			t.Fatalf("%s: %v %v", s, r, err)
+		}
+	}
+	for _, s := range []string{"", "age1pq1", "age1x", pq.String()} {
+		if _, err := ParseRecipient(s); err == nil {
+			t.Fatalf("%q was taken", s)
+		}
+	}
+}
+
+// The other way: a post-quantum backup identity refuses classic operators too.
+func TestAPostQuantumBackupIdentityRefusesClassicOperators(t *testing.T) {
+	t.Parallel()
+	op, _ := age.GenerateHybridIdentity()
+	k := &Keys{Store: store.NewMemory(), Layout: store.Layout{Prefix: "p"}, Recipients: op.Recipient().String()}
+	ctx := context.Background()
+	bid, err := k.BackupRecipient(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, _ := age.GenerateX25519Identity()
+	k.Recipients = cl.Recipient().String()
+	if _, _, err := k.BackupRecipients(ctx); err == nil || !strings.Contains(err.Error(), "the backup identity ("+bid+") is post-quantum (age1pq1…) and AGE_RECIPIENTS classic") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A post-quantum identity whose public key was never written beside it (a run cut off between the
+// two writes) has it derived from the identity.
+func TestAPostQuantumBackupIdentitysPublicKeyIsDerivedWhenMissing(t *testing.T) {
+	defer func(w time.Duration) { publicKeyWait = w }(publicKeyWait)
+	publicKeyWait = time.Millisecond
+	op, _ := age.GenerateHybridIdentity()
+	k := &Keys{Store: store.NewMemory(), Layout: store.Layout{Prefix: "p"}, Recipients: op.Recipient().String()}
+	f := filepath.Join(t.TempDir(), "keys.txt")
+	writeFile(t, f, op.String()+"\n")
+	k.IdentityFile = f
+	ctx := context.Background()
+	bid, err := k.BackupRecipient(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Store.Delete(ctx, k.Layout.BackupRecipient()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := k.BackupRecipient(ctx); err != nil || got != bid {
+		t.Fatalf("derived %q %v, want %s", got, err, bid)
+	}
+}
+
+// AGE_RECIPIENTS takes 15 keys, the box's 16 with the backup identity's, and refuses a 16th.
+func TestAGERecipientsTakeFifteenKeys(t *testing.T) {
+	t.Parallel()
+	var names []string
+	for range MaxRecipients {
+		id, _ := age.GenerateX25519Identity()
+		names = append(names, id.Recipient().String())
+	}
+	k := &Keys{Store: store.NewMemory(), Layout: store.Layout{Prefix: "p"}, Recipients: strings.Join(names[:MaxRecipients-1], ",")}
+	ctx := context.Background()
+	if _, names, err := k.BackupRecipients(ctx); err != nil || len(names) != MaxRecipients {
+		t.Fatalf("15 keys: %d %v", len(names), err)
+	}
+	k.Recipients = strings.Join(names, ",")
+	if _, err := k.Operators(); err == nil || !strings.Contains(err.Error(), "names 16 keys: at most 15") {
+		t.Fatalf("16 keys: %v", err)
 	}
 }

@@ -39,15 +39,56 @@ const KeepLocal = 7
 // BackupSettings is the root's `backup` variable: kept on the box, encrypted to the backup identity
 // and the operators' keys — never a destination, so no box holds a storage credential.
 func (k *Keys) BackupSettings(ctx context.Context) (map[string]any, error) {
+	_, names, err := k.BackupRecipients(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"keep_local": KeepLocal, "recipients": names}, nil
+}
+
+// BackupRecipients is what a backup is encrypted to: the backup identity's public key, then
+// AGE_RECIPIENTS', all of one kind.
+func (k *Keys) BackupRecipients(ctx context.Context) ([]age.Recipient, []string, error) {
 	bid, err := k.BackupRecipient(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	_, names, err := k.recipients()
+	rs, names, err := k.recipients()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return map[string]any{"keep_local": KeepLocal, "recipients": append([]string{bid}, names...)}, nil
+	if pq(bid) != pq(names[0]) {
+		return nil, nil, fmt.Errorf("the backup identity (%s) is %s and AGE_RECIPIENTS %s: a file is encrypted to one kind alone, and a store's backup identity keeps the kind it was made with, as its backups need it: give AGE_RECIPIENTS of its kind, or keys of the new kind to a new store (another STATE_PREFIX, its deployments made from sets this store imports: backup import, create --from-set)", bid, kind(bid), kind(names[0]))
+	}
+	br, err := ParseRecipient(bid)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", k.Layout.BackupRecipient(), err)
+	}
+	return append([]age.Recipient{br}, rs...), append([]string{bid}, names...), nil
+}
+
+// MaxRecipients is how many age keys a box's backup, secrets export and backup settings take
+// (Stowage's limit).
+const MaxRecipients = 16
+
+// pqPrefix starts a post-quantum (ML-KEM-768 + X25519) age public key; a classic one is age1….
+const pqPrefix = "age1pq1"
+
+func pq(recipient string) bool { return strings.HasPrefix(recipient, pqPrefix) }
+
+func kind(recipient string) string {
+	if pq(recipient) {
+		return "post-quantum (age1pq1…)"
+	}
+	return "classic (age1…)"
+}
+
+// ParseRecipient is one age public key: classic X25519 (age1…) or post-quantum (age1pq1…).
+func ParseRecipient(s string) (age.Recipient, error) {
+	if pq(s) {
+		return age.ParseHybridRecipient(s)
+	}
+	return age.ParseX25519Recipient(s)
 }
 
 // Identities is the operator's age identities.
@@ -72,15 +113,28 @@ func (k *Keys) Operators() ([]age.Recipient, error) {
 func (k *Keys) recipients() ([]age.Recipient, []string, error) {
 	var rs []age.Recipient
 	names := env.List(k.Recipients)
+	var classic []string
 	for _, n := range names {
-		r, err := age.ParseX25519Recipient(n)
+		r, err := ParseRecipient(n)
 		if err != nil {
-			return nil, nil, fmt.Errorf("AGE_RECIPIENTS: %q: %w", n, err)
+			return nil, nil, fmt.Errorf("AGE_RECIPIENTS: %q is not an age public key (age1…, or post-quantum age1pq1…): %w", n, err)
 		}
 		rs = append(rs, r)
+		if !pq(n) {
+			classic = append(classic, n)
+		}
 	}
 	if len(rs) == 0 {
 		return nil, nil, fmt.Errorf("AGE_RECIPIENTS names no recipient")
+	}
+	// A box's backup takes at most MaxRecipients keys, the backup identity's among them.
+	if len(rs) > MaxRecipients-1 {
+		return nil, nil, fmt.Errorf("AGE_RECIPIENTS names %d keys: at most %d (a box encrypts its backup to at most %d, the backup identity's included)", len(rs), MaxRecipients-1, MaxRecipients)
+	}
+	// age refuses to encrypt one file to both kinds: the classic keys would open it to a quantum
+	// computer.
+	if len(classic) > 0 && len(classic) < len(names) {
+		return nil, nil, fmt.Errorf("AGE_RECIPIENTS: post-quantum keys (age1pq1…) and classic ones cannot encrypt one file together, or it would be open to a quantum computer: replace %s with post-quantum keys (age-keygen -pq makes one), or give classic keys alone", strings.Join(classic, ", "))
 	}
 	return rs, names, nil
 }
@@ -126,6 +180,10 @@ func IsAge(data []byte) bool {
 	return bytes.HasPrefix(data, []byte("age-encryption.org/v1\n")) || bytes.HasPrefix(data, []byte("-----BEGIN AGE ENCRYPTED FILE-----"))
 }
 
+// publicKeyWait is how long a run waits for the public key another run is writing beside the
+// identity it made; tests shorten it.
+var publicKeyWait = time.Second
+
 // BackupRecipient is the backup identity's public key (what backups are encrypted to), made with
 // the identity the first time: the private key created conditionally (one writer wins two first
 // backups racing), its public key in clear beside.
@@ -134,7 +192,7 @@ func (k *Keys) BackupRecipient(ctx context.Context) (string, error) {
 		b, err := k.Store.Get(ctx, k.Layout.BackupRecipient())
 		if err == nil {
 			r := strings.TrimSpace(string(b))
-			if _, err := age.ParseX25519Recipient(r); err != nil {
+			if _, err := ParseRecipient(r); err != nil {
 				return "", fmt.Errorf("%s: %w", k.Layout.BackupRecipient(), err)
 			}
 			return r, nil
@@ -144,20 +202,21 @@ func (k *Keys) BackupRecipient(ctx context.Context) (string, error) {
 		}
 		if _, err := k.Store.Get(ctx, k.Layout.BackupIdentity()); err == nil {
 			// Its identity was just made by another run, its public key not yet written.
-			time.Sleep(time.Second)
+			time.Sleep(publicKeyWait)
 			continue
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return "", err
 		}
-		id, err := age.GenerateX25519Identity()
+		to, names, err := k.recipients()
 		if err != nil {
 			return "", err
 		}
-		to, _, err := k.recipients()
+		// Of the operators' kind: a backup is encrypted to the identity and to them together.
+		id, err := newBackupKey(pq(names[0]))
 		if err != nil {
 			return "", err
 		}
-		sealed, err := Seal([]byte(id.String()+"\n"), to)
+		sealed, err := Seal([]byte(id.Secret+"\n"), to)
 		if err != nil {
 			return "", err
 		}
@@ -166,11 +225,11 @@ func (k *Keys) BackupRecipient(ctx context.Context) (string, error) {
 		} else if err != nil {
 			return "", err
 		}
-		if err := k.Store.Put(ctx, k.Layout.BackupRecipient(), []byte(id.Recipient().String()+"\n")); err != nil {
+		if err := k.Store.Put(ctx, k.Layout.BackupRecipient(), []byte(id.Public+"\n")); err != nil {
 			return "", err
 		}
-		ui.Ok("a backup identity made (%s), sealed for AGE_RECIPIENTS in the store", id.Recipient())
-		return id.Recipient().String(), nil
+		ui.Ok("a backup identity made (%s), sealed for AGE_RECIPIENTS in the store", id.Public)
+		return id.Public, nil
 	}
 	// The identity is there, its public key not (a run cut off between the two writes): derived once
 	// from the identity, with the operator's key, and written.
@@ -178,15 +237,53 @@ func (k *Keys) BackupRecipient(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the backup identity's public key is not beside it (%s), and the identity could not be opened to derive it: %w", k.Layout.BackupRecipient(), err)
 	}
-	if err := k.Store.Put(ctx, k.Layout.BackupRecipient(), []byte(id.Recipient().String()+"\n")); err != nil {
+	if err := k.Store.Put(ctx, k.Layout.BackupRecipient(), []byte(id.Public+"\n")); err != nil {
 		return "", err
 	}
-	return id.Recipient().String(), nil
+	return id.Public, nil
+}
+
+// BackupKey is the backup identity: what opens a backup, its private key's text (what a restore
+// gives a box) and its public key.
+type BackupKey struct {
+	age.Identity
+	Secret, Public string
+}
+
+func newBackupKey(postQuantum bool) (*BackupKey, error) {
+	if postQuantum {
+		id, err := age.GenerateHybridIdentity()
+		if err != nil {
+			return nil, err
+		}
+		return &BackupKey{Identity: id, Secret: id.String(), Public: id.Recipient().String()}, nil
+	}
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		return nil, err
+	}
+	return &BackupKey{Identity: id, Secret: id.String(), Public: id.Recipient().String()}, nil
+}
+
+// parseBackupKey reads a backup identity of either kind.
+func parseBackupKey(s string) (*BackupKey, error) {
+	if strings.HasPrefix(s, "AGE-SECRET-KEY-PQ-1") {
+		id, err := age.ParseHybridIdentity(s)
+		if err != nil {
+			return nil, err
+		}
+		return &BackupKey{Identity: id, Secret: id.String(), Public: id.Recipient().String()}, nil
+	}
+	id, err := age.ParseX25519Identity(s)
+	if err != nil {
+		return nil, err
+	}
+	return &BackupKey{Identity: id, Secret: id.String(), Public: id.Recipient().String()}, nil
 }
 
 // BackupIdentity is the backup identity's private key, opened with the operator's: a restore's
 // alone, and never made here (a restore with no identity has nothing its backups open with).
-func (k *Keys) BackupIdentity(ctx context.Context) (*age.X25519Identity, error) {
+func (k *Keys) BackupIdentity(ctx context.Context) (*BackupKey, error) {
 	b, err := k.Store.Get(ctx, k.Layout.BackupIdentity())
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, fmt.Errorf("no backup identity in the store (%s): no backup can be opened", k.Layout.BackupIdentity())
@@ -202,5 +299,5 @@ func (k *Keys) BackupIdentity(ctx context.Context) (*age.X25519Identity, error) 
 	if err != nil {
 		return nil, fmt.Errorf("the backup identity (%s): not for this operator's key: %w", k.Layout.BackupIdentity(), err)
 	}
-	return age.ParseX25519Identity(strings.TrimSpace(string(plain)))
+	return parseBackupKey(strings.TrimSpace(string(plain)))
 }

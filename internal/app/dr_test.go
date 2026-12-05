@@ -34,8 +34,8 @@ func (fl *flows) armBackups() {
 	if err != nil {
 		fl.t.Fatal(err)
 	}
-	br, _ := age.ParseX25519Recipient(bid)
-	op, _ := age.ParseX25519Recipient(fl.a.Env.Get("AGE_RECIPIENTS"))
+	br, _ := operator.ParseRecipient(bid)
+	op, _ := operator.ParseRecipient(fl.a.Env.Get("AGE_RECIPIENTS"))
 	for addr, b := range fl.f.Boxes {
 		var buf bytes.Buffer
 		tw := tar.NewWriter(&buf)
@@ -105,7 +105,7 @@ func TestABackupSetAndItsRestore(t *testing.T) {
 	bid, _ := fl.a.keys().BackupIdentity(ctx)
 	for _, addr := range []string{"192.0.2.50", "192.0.2.51"} {
 		b := fl.f.Box(addr)
-		if len(b.Restored) != 1 || !bytes.HasPrefix(b.Restored[0], []byte(bid.String()+"\n")) || !bytes.HasSuffix(b.Restored[0], b.Archive) {
+		if len(b.Restored) != 1 || !bytes.HasPrefix(b.Restored[0], []byte(bid.Secret+"\n")) || !bytes.HasSuffix(b.Restored[0], b.Archive) {
 			t.Fatalf("%s: restored %d", addr, len(b.Restored))
 		}
 		for _, c := range fl.f.Commands(addr) {

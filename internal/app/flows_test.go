@@ -39,7 +39,9 @@ type flows struct {
 func newFlows(t *testing.T) *flows {
 	t.Helper()
 	home, rel := operatorDir(t)
-	op, err := age.GenerateX25519Identity()
+	// Post-quantum, as an operator's key should be: every flow runs with one (the classic kind is
+	// the operator package's tests').
+	op, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

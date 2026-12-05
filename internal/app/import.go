@@ -92,20 +92,11 @@ func (a *App) Import(ctx context.Context, slug string, o ImportOpts) (_ string, 
 	if err != nil {
 		return "", fmt.Errorf("--identity %s: %w", o.Identity, err)
 	}
-	keys := a.keys()
-	ops, err := keys.Operators()
+	to, _, err := a.keys().BackupRecipients(ctx)
 	if err != nil {
 		return "", err
 	}
-	bid, err := keys.BackupRecipient(ctx)
-	if err != nil {
-		return "", err
-	}
-	br, err := age.ParseX25519Recipient(bid)
-	if err != nil {
-		return "", fmt.Errorf("the backup identity's public key: %w", err)
-	}
-	to := append([]age.Recipient{br}, ops...)
+	ops := to[1:] // AGE_RECIPIENTS': what an export is sealed for
 	type imported struct {
 		archive, export []byte
 	}
