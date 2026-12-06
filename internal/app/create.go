@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -49,6 +50,11 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 	if err := model.ValidSlug(slug); err != nil {
 		return err
 	}
+	release, err := a.lock(ctx, slug, "create")
+	if err != nil {
+		return err
+	}
+	defer release()
 	dep, err := a.Deployment(ctx, slug)
 	resume := err == nil
 	if err != nil && !strings.Contains(err.Error(), "no deployment") {
@@ -148,6 +154,7 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 		if boxes, bid, err = a.setBoxes(ctx, slug, set); err != nil {
 			return err
 		}
+		r.setExports = boxes
 	}
 	resolved, err := a.prepare(r, refs, pins, o, check)
 	if err != nil {
@@ -319,6 +326,11 @@ func (r *run) madeAsTheSet(ref model.Ref) func(*unit.Planned) error {
 // Add adds an optional unit, or an instance of a repeated one, to a deployment that exists; the
 // units wired from it are applied again.
 func (a *App) Add(ctx context.Context, slug, unitName, instance string, o CreateOpts) error {
+	release, err := a.lock(ctx, slug, "add")
+	if err != nil {
+		return err
+	}
+	defer release()
 	dep, err := a.Settled(ctx, slug)
 	if err != nil {
 		return err
@@ -396,8 +408,15 @@ func (a *App) Add(ctx context.Context, slug, unitName, instance string, o Create
 // resolves the options given for each, and keeps this run's secret values.
 func (a *App) prepare(r *run, refs []model.Ref, pins map[string]*model.Pin, o CreateOpts, check func(*Opened) error) ([]*resolved, error) {
 	dep, stack := r.dep, r.stack
+	given, inArgs, err := splitInputs(o.Options)
+	if err != nil {
+		return nil, err
+	}
 	used := map[string]bool{}
 	var all []*resolved
+	var units []*Opened
+	made := map[string]bool{}
+	tpls := map[*Opened]model.Template{}
 	tplFound := o.Template == ""
 	for _, ref := range refs {
 		u := ref.Unit
@@ -438,27 +457,35 @@ func (a *App) prepare(r *run, refs []model.Ref, pins map[string]*model.Pin, o Cr
 				return nil, err
 			}
 		}
-		if inst.Applied {
-			// Made already: its options are what it was made with; a change is reconfigure's.
-			if err := a.sameOptions(un, o.Options, used); err != nil {
-				return nil, err
-			}
-			continue
-		}
+		units = append(units, un)
 		var tpl model.Template
 		if o.Template != "" {
 			if t, ok := un.Descriptor.Templates[o.Template]; ok {
 				tpl, tplFound = t, true
-				ui.Say("%s: from template %s (%s)", ref, o.Template, t.Description())
+				if !inst.Applied {
+					ui.Say("%s: from template %s (%s)", ref, o.Template, t.Description())
+				}
 			}
 		}
-		res, err := a.resolveOptions(un, o.Options, tpl, used, forCreate, r.resume)
+		tpls[un] = tpl
+		if inst.Applied {
+			// Made already: its options are what it was made with; a change is reconfigure's.
+			if err := a.sameOptions(un, given, tpl, used); err != nil {
+				return nil, err
+			}
+			made[ref.String()] = true
+			continue
+		}
+		res, err := a.resolveOptions(un, given, tpl, used, forCreate, r.resume, r.setExports[ref.String()])
 		if err != nil {
 			return nil, err
 		}
 		all = append(all, res)
 		for k, v := range res.settings {
 			inst.Settings[k] = v
+		}
+		for _, v := range res.kept {
+			inst.Kept = addOnce(inst.Kept, v)
 		}
 		for k, v := range res.values {
 			r.options[k] = v
@@ -477,15 +504,19 @@ func (a *App) prepare(r *run, refs []model.Ref, pins map[string]*model.Pin, o Cr
 	if !tplFound {
 		return nil, fmt.Errorf("-t %s: no template of that name in the units' descriptors (stowage-deploy templates)", o.Template)
 	}
-	if err := unknownOptions(o.Options, used); err != nil {
+	if err := unknownOptions(given, used); err != nil {
+		return nil, err
+	}
+	if err := giveInputs(dep.Slug, units, made, inArgs, func(un *Opened) model.Template { return tpls[un] }); err != nil {
 		return nil, err
 	}
 	return all, nil
 }
 
 // sameOptions refuses an option given again for a unit made already, with another value than it
-// was made with.
-func (a *App) sameOptions(un *Opened, given Given, used map[string]bool) error {
+// was made with: the value the same create would record, a template's (tpl) list added to and map
+// merged under.
+func (a *App) sameOptions(un *Opened, given Given, tpl model.Template, used map[string]bool) error {
 	slug, ref, inst := un.Deployment.Slug, un.Ref, un.Instance
 	for name, raw := range given {
 		o, ok := un.Descriptor.CreateOptions[name]
@@ -493,41 +524,64 @@ func (a *App) sameOptions(un *Opened, given Given, used map[string]bool) error {
 			continue
 		}
 		used[name] = true
-		var items []string
-		for _, g := range raw {
-			v, err := a.optionValue(name, o, g)
-			if err != nil {
-				return err
-			}
-			if o.List {
-				items = append(items, env.List(v)...)
-			} else {
-				items = append(items, v)
-			}
+		items, err := a.givenItems(name, o, raw)
+		if err != nil {
+			return err
 		}
-		var was []string
-		if o.Secret {
+		var base []string
+		switch x := tpl[name].(type) {
+		case []any:
+			for _, e := range x {
+				base = append(base, fmt.Sprint(e))
+			}
+		case model.Template, map[string]any:
+			base = model.TemplateEntries(x)
+		case string:
+			base = []string{x}
+		}
+		if o.List {
+			items = append(base, items...)
+		}
+		var now, was any = items, nil
+		switch {
+		case o.Secret:
 			b, err := os.ReadFile(a.operatorFile(o, slug))
 			if err != nil {
 				return fmt.Errorf("--%s: %s/%s is made already, and keeps no value of it to compare: stowage-deploy reconfigure %s --%s …", name, slug, ref, slug, name)
 			}
 			was = []string{strings.TrimRight(string(b), "\r\n")}
-		} else {
-			switch v := inst.Settings[o.Var].(type) {
-			case []any:
-				for _, x := range v {
-					was = append(was, fmt.Sprint(x))
-				}
-			case nil:
-			default:
-				was = []string{fmt.Sprint(v)}
+		case o.Map:
+			if now, err = o.MapValue(base, items); err != nil {
+				return fmt.Errorf("--%s: %v", name, err)
+			}
+			was = inst.Settings[o.Var]
+		default:
+			was = inst.Settings[o.Var]
+			if s, ok := was.(string); ok {
+				was = []string{s}
 			}
 		}
-		if strings.Join(items, "\x00") != strings.Join(was, "\x00") {
+		if !sameJSON(now, was) {
 			return fmt.Errorf("--%s: %s/%s is made already with another value: a change is stowage-deploy reconfigure %s --%s …", name, slug, ref, slug, name)
 		}
 	}
 	return nil
+}
+
+// sameJSON is whether a and b are the same as JSON (a list of text and a []any of it alike; nil and
+// an empty list too).
+func sameJSON(a, b any) bool {
+	norm := func(v any) string {
+		if l, ok := v.([]string); ok && len(l) == 0 {
+			v = nil
+		}
+		if l, ok := v.([]any); ok && len(l) == 0 {
+			v = nil
+		}
+		j, _ := json.Marshal(v)
+		return string(j)
+	}
+	return norm(a) == norm(b)
 }
 
 // onlyStack is the operator's one stack, when there is one.

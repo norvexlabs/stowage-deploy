@@ -183,7 +183,13 @@ func (a *App) Templates(ctx context.Context) ([]TemplateRow, error) {
 					}
 					v = strings.Join(s, ",")
 				}
+				if e := model.TemplateEntries(v); e != nil {
+					v = strings.Join(e, ",")
+				}
 				opts = append(opts, fmt.Sprintf("--%s %v", k, v))
+			}
+			for _, e := range model.TemplateEntries(t["inputs"]) {
+				opts = append(opts, "--input "+e)
 			}
 			sort.Strings(opts)
 			rows = append(rows, TemplateRow{Product: product, Version: pin.Version, Name: n, Description: t.Description(), Options: strings.Join(opts, " ")})

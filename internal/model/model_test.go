@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // A fake product: two roots per cloud (a base and a repeated unit), two boxes, a handoff of each
@@ -30,13 +32,15 @@ create_options:
   join-key: { var: join_key, secret: true, ask: true, file_ok: true, prefix: jk-, operator_file: "secrets/{slug}.jk" }
   sources: { var: sources, list: true }
   enroll: { var: enroll_token, secret: true, file_ok: true, unit: edge }
+  labels: { var: labels, map: true, prefix: l- }
+  admin: { var: admin_password, secret: true, generate: { length: 24, min_upper: 2 }, operator_file: "secrets/{slug}.admin", from_export: ADMIN }
 templates:
-  big:
+  big: &big
     description: a large one
     size: large
     sources: [10.0.0.0/8]
-sealed:
-  - { file: "{slug}.admin.sops.env", var: admin_password_file, resource: terraform_data.admin_password }
+    labels: { tier: l-gold }
+    inputs: { MODE: fast, PG: 18.10 }
 checks:
   hub: hubctl check
 identity:
@@ -75,7 +79,7 @@ func TestAFullDescriptorIsRead(t *testing.T) {
 	if _, err := d.Root("testcloud", ""); err == nil || !strings.Contains(err.Error(), "testcloud/base") {
 		t.Fatalf("a root not named: %v", err)
 	}
-	if d.Templates["big"].Description() != "a large one" || len(d.Templates["big"].Options()) != 2 {
+	if d.Templates["big"].Description() != "a large one" || len(d.Templates["big"].Options()) != 3 || !reflect.DeepEqual(TemplateEntries(d.Templates["big"]["labels"]), []string{"tier=l-gold"}) || !reflect.DeepEqual(TemplateEntries(d.Templates["big"]["inputs"]), []string{"MODE=fast", "PG=18.10"}) {
 		t.Fatalf("%v", d.Templates["big"])
 	}
 	if d.LocationVar.For("testcloud") != "zone" || d.LocationVar.For("other") != "zone" {
@@ -158,12 +162,30 @@ func TestAnInconsistentDescriptorIsRefusedNamingWhy(t *testing.T) {
 		"not a root module of the":  {"testcloud/edge: edge", "testcloud/edge: ../edge"},
 		"the package: a directory":  {"testcloud/edge: edge", "testcloud/edge: roots/edge"},
 		"directly under it, not":    {"testcloud/edge: edge", "testcloud/edge: modules"},
-		"holding {slug}":            {`file: "{slug}.admin.sops.env"`, `file: "admin.sops.env"`},
+		"field sealed not found":    {"checks:\n", "sealed: []\nchecks:\n"},
 		"is not a port":             {"[8443]", "[0]"},
 		"location_var: power":       {"location_var: zone", "location_var: power"},
 		"kit_var: installers is":    {"kit_var: spoke_kits", "kit_var: installers"},
-		"zone is the location":      {"var: admin_password_file", "var: zone"},
+		"zone is the location":      {"{ var: size, one_of", "{ var: zone, one_of"},
 		"all give alpha_token":      {"var: alpha_optional", "var: alpha_token"},
+		"a list or a map, not both": {"list: true }", "list: true, map: true }"},
+		"inputs is a name stowage":  {"  email: { var: admin_email", "  inputs: { var: admin_email"},
+		"input is a name stowage":   {"  email: { var: admin_email", "  input: { var: admin_email"},
+		"big.inputs: a mapping":     {"inputs: { MODE: fast, PG: 18.10 }", "inputs: fast"},
+		`"tls" is not an input's`:   {"inputs: { MODE: fast, PG: 18.10 }", "inputs: { tls: fast }"},
+		"big.inputs.MODE: text":     {"inputs: { MODE: fast, PG: 18.10 }", "inputs: { MODE: [fast] }"},
+		"generate: on a secret":     {`, operator_file: "secrets/{slug}.admin", from_export: ADMIN }`, " }"},
+		"from_export: on a secret":  {`, operator_file: "secrets/{slug}.admin", from_export: ADMIN }`, ", from_export: ADMIN }"},
+		`"admin" is not a secret's`: {"from_export: ADMIN", "from_export: admin"},
+		"generate: neither ask":     {"admin_password, secret: true,", "admin_password, secret: true, ask: true,"},
+		"length 11: from 12 to":     {"length: 24", "length: 11"},
+		"generate: its minimums":    {"min_upper: 2", "min_upper: 25"},
+		"a secret is not a map":     {"secret: true, file_ok: true, unit", "secret: true, map: true, file_ok: true, unit"},
+		"a mapping, for an option":  {"sources: [10.0.0.0/8]", "sources: { a: b }"},
+		"a mapping of text, for a":  {"labels: { tier: l-gold }", "labels: l-gold"},
+		"tier: text, for a map":     {"labels: { tier: l-gold }", "labels: { tier: [l-gold] }"},
+		"tier: it starts with l-":   {"labels: { tier: l-gold }", "labels: { tier: gold }"},
+		`"a,b=l-x" is not <key>=`:   {"labels: { tier: l-gold }", `labels: { "a,b": l-x }`},
 	} {
 		doc := strings.Replace(alpha, edit[0], edit[1], 1)
 		if doc == alpha {
@@ -666,5 +688,89 @@ func TestACarriedUnitHasNoPinAndNothingAdoptRecords(t *testing.T) {
 	}
 	if c := d.Carried(); len(c) != 1 || c[0].String() != "relay.r1" {
 		t.Fatalf("%v", c)
+	}
+}
+
+// A map option's entries: whatever they are, a value MapValue takes has keys and values neither
+// empty nor holding , or =; its entries given again make the same map; a key given twice is refused.
+func FuzzMapValue(f *testing.F) {
+	for _, s := range []string{"a=b", "a=b\x00c=d", "a=b\x00a=c", "=b", "a=", "a=b=c", "a,b=c", "a"} {
+		f.Add(s)
+	}
+	o := Option{Map: true}
+	f.Fuzz(func(t *testing.T, s string) {
+		given := strings.Split(s, "\x00")
+		m, err := o.MapValue(nil, given)
+		if err != nil {
+			return
+		}
+		if len(m) != len(given) {
+			t.Fatalf("%q: %d keys of %d entries", s, len(m), len(given))
+		}
+		var again []string
+		for k, v := range m {
+			if k == "" || v == "" || strings.ContainsAny(k+v.(string), ",=") {
+				t.Fatalf("%q: taken %q=%q", s, k, v)
+			}
+			again = append(again, k+"="+v.(string))
+		}
+		if m2, err := o.MapValue(again, nil); err != nil || !reflect.DeepEqual(m, m2) {
+			t.Fatalf("%q: given again: %v %v", s, m2, err)
+		}
+	})
+}
+
+// A template's merge key (<<) takes another's options, its own keys winning; a merge of anything
+// but mappings is refused.
+func TestATemplateMergesAnother(t *testing.T) {
+	t.Parallel()
+	doc := strings.Replace(alpha, "checks:\n", "  huge:\n    <<: *big\n    description: a huge one\n    sources: [10.1.0.0/16]\ncheck"+"s:\n", 1)
+	d, err := ParseDescriptor("alpha.yaml", []byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := d.Templates["huge"]
+	if h.Description() != "a huge one" || h["size"] != "large" || !reflect.DeepEqual(h["sources"], []any{"10.1.0.0/16"}) || len(h.Options()) != 3 {
+		t.Fatalf("%v", h)
+	}
+	bad := strings.Replace(doc, "<<: *big", "<<: [x]", 1)
+	if _, err := ParseDescriptor("alpha.yaml", []byte(bad)); err == nil || !strings.Contains(err.Error(), "<<: a mapping or a list of mappings") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// An alias inside what it names, and aliases expanding past the bound, are refused: never a stack
+// overflow or a template without end.
+func TestATemplatesAliasesAreBounded(t *testing.T) {
+	t.Parallel()
+	var self map[string]Template
+	if err := yaml.Unmarshal([]byte("a: &x\n  description: d\n  k: [*x]\n"), &self); err == nil || !strings.Contains(err.Error(), "*x is inside &x itself") {
+		t.Fatalf("got %v", err)
+	}
+	laughs := "a: &a [x, x, x, x, x, x, x, x, x, x]\n"
+	prev := "a"
+	for _, n := range []string{"b", "c", "d", "e"} {
+		laughs += n + ": &" + n + " [*" + prev + ", *" + prev + ", *" + prev + ", *" + prev + ", *" + prev + ", *" + prev + ", *" + prev + ", *" + prev + ", *" + prev + ", *" + prev + "]\n"
+		prev = n
+	}
+	var tpl Template
+	if err := yaml.Unmarshal([]byte(laughs), &tpl); err == nil || !strings.Contains(err.Error(), "more than 10000 values") {
+		t.Fatalf("got %v", err)
+	}
+	// The bound, both sides: the mapping, its description, its list and the list's items.
+	for items, ok := range map[int]bool{maxTemplateNodes - 3: true, maxTemplateNodes - 2: false} {
+		doc := "description: d\nk: [" + strings.TrimSuffix(strings.Repeat("x,", items), ",") + "]\n"
+		var tp Template
+		if err := yaml.Unmarshal([]byte(doc), &tp); (err == nil) != ok {
+			t.Errorf("%d items: %v", items, err)
+		}
+	}
+	// A key is text, an alias of text taken as that text.
+	var keyed map[string]Template
+	if err := yaml.Unmarshal([]byte("a: { description: &n size }\nt: { description: d, *n: big }\n"), &keyed); err != nil || keyed["t"]["size"] != "big" {
+		t.Fatalf("%v %v", keyed, err)
+	}
+	if err := yaml.Unmarshal([]byte("t: { description: d, ? [x] : y }\n"), &keyed); err == nil || !strings.Contains(err.Error(), "a key is text") {
+		t.Fatalf("got %v", err)
 	}
 }

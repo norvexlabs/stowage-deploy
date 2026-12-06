@@ -66,6 +66,13 @@ func ValidVersion(v string) error {
 	return nil
 }
 
+// inputKeyRe is a release input's key, as Stowage's provider takes it.
+var inputKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ValidInputKey is whether k is a release input's key: a letter or _, then letters, digits or _;
+// not tls (the answers file's reserved section).
+func ValidInputKey(k string) bool { return inputKeyRe.MatchString(k) && k != "tls" }
+
 // ContractVariables is the variables stowage-deploy gives by these names (contract rule 3), beside
 // the cloud's account variables and the descriptor's location variable.
 var ContractVariables = map[string]bool{
@@ -73,7 +80,7 @@ var ContractVariables = map[string]bool{
 	"user": true, "deletion_protection": true, "installers": true, "release_version": true,
 	"secret_inputs_version": true, "backup": true, "secrets_export": true, "restore_pending": true,
 	"registry_pull_user": true, "registry_pull_password": true, "release_public_key_files": true,
-	"disk_dir": true,
+	"disk_dir": true, "inputs": true,
 }
 
 // BoxFields is the fields of each box of the `boxes` output (contract rule 4).

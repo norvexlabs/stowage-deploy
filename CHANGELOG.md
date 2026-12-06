@@ -8,7 +8,7 @@ released (a pushed `v*` tag publishes it).
 - First release: stacks of Stowage releases on Scaleway and TrueNAS SCALE, each unit a product's
   OpenTofu root module from its signed release in the registry, pinned by digest: `create`, `add`,
   `remove`, `reconfigure`, `credentials`, `release`, `upgrade`, `stop`, `start`, `check`,
-  `backup`, `backup import`, `restore`, `adopt`, `list`, `show`, `logs`, `tf`, `templates`, `bootstrap`, `version`.
+  `backup`, `backup import`, `restore`, `adopt`, `list`, `show`, `logs`, `tf`, `unlock`, `templates`, `bootstrap`, `version`.
   A deployment is made from a backup set (`create --from-set`), one taken before it was removed
   or one imported from another operator's archives and exports. A create option is taken by a
   unit whose root declares its variable or whose handoffs answer with it.
@@ -16,3 +16,13 @@ released (a pushed `v*` tag publishes it).
   operators' age keys (`AGE_RECIPIENTS`, 1 to 15) are post-quantum (`age1pq1…`) or classic,
   never both; the backup identity is made of their kind and keeps it, so keys of the other kind
   are refused for that store. Not yet proven on a cloud.
+- A create option may be a map (`map: true`, `KEY=VALUE` entries, merged over a template's key by
+  key). A secret option kept in an operator file is given to its root on every run; it may be
+  generated at the unit's first create (`generate`: length and minimums of upper-case letters,
+  lower-case letters and digits) and taken from a set's secrets exports by a create from a set and
+  a restore (`from_export`); a lost file is refused, naming `bootstrap`, and a repeated unit taking
+  such an option is refused (its instances would share the file).
+- A release's inputs are given with `--input [<unit>:]KEY=VALUE` (and a template's `inputs`) on
+  create, add and reconfigure, recorded per unit and given to its root's `inputs` variable.
+- One run at a time changes a deployment: each such command takes the deployment's lock in the
+  store, and refuses while another holds it, naming it; `unlock` takes away a lock a run gone left.

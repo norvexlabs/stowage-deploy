@@ -9,11 +9,10 @@ import (
 func TestTheKeysAreTheDocumentedLayout(t *testing.T) {
 	l := Layout{Prefix: "p"}
 	for got, want := range map[string]string{
-		l.Deployment("acme"):                                     "p/acme/deployment.json",
-		l.State("acme", "gateway"):                               "p/acme/gateway.tfstate",
-		l.State("acme", "relay.r1"):                              "p/acme/relay.r1.tfstate",
-		l.Sealed("acme", "gateway", "acme.admin.sops"):           "p/acme/gateway.acme.admin.sops",
-		l.Sealed("acme", "relay.r1", "acme.admin.sops"):          "p/acme/relay.r1.acme.admin.sops",
+		l.Deployment("acme"):        "p/acme/deployment.json",
+		l.Lock("acme"):              "p/acme/lock",
+		l.State("acme", "gateway"):  "p/acme/gateway.tfstate",
+		l.State("acme", "relay.r1"): "p/acme/relay.r1.tfstate",
 		l.Export("acme", "20261204-120000", "relay.r1", "relay"): "p/acme/backups/20261204-120000/relay.r1.relay.export.age",
 		l.Backup("acme", "20261204-120000", "ai", "ai"):          "p/acme/backups/20261204-120000/ai.ai.age",
 		l.Set("acme", "20261204-120000"):                         "p/acme/backups/20261204-120000/set.json",

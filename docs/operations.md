@@ -15,11 +15,12 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 
 | Command | What it does |
 |---|---|
-| `create <slug> [--stack S] [--location L] [-t\|--template T] [--with <unit>] [--from-set <time>] [--product P --root-dir D] [options]` | units in order; `repeated` units and optional units not named are left out. Handoffs run between applies (below). `later` values are left out. A unit takes the options its root on the cloud declares the variable of, and those a handoff of its product answers with: an option given that no unit takes is refused, and an `ask: true` option is asked only of a unit that takes it. `--from-set` ([A deployment made from a set](#a-deployment-made-from-a-set)) |
-| `add <slug> <unit> [<name>] [options]` | an optional unit, or one instance of a repeated unit |
+| `create <slug> [--stack S] [--location L] [-t\|--template T] [--with <unit>] [--from-set <time>] [--product P --root-dir D] [--input [<unit>:]KEY=VALUE]… [options]` | units in order; `repeated` units and optional units not named are left out. Handoffs run between applies (below). `later` values are left out. A unit takes the options its root on the cloud declares the variable of, and those a handoff of its product answers with: an option given that no unit takes is refused, and an `ask: true` option is asked only of a unit that takes it. `--input`: [Release inputs](#release-inputs). `--from-set` ([A deployment made from a set](#a-deployment-made-from-a-set)) |
+| `add <slug> <unit> [<name>] [--input [<unit>:]KEY=VALUE]… [options]` | an optional unit, or one instance of a repeated unit |
 | `remove <slug> [<unit> [<name>]]` | the deployment, a unit or an instance: protection lifted, destroyed in reverse order; asks for the slug typed back |
-| `reconfigure <slug> [options]` | `later` values (a secret one into its option's operator file, sealed; the variable added to `given`) and changed options; SSH sources from `.env`; every unit applied, powered-off units left off |
-| `credentials <slug>… \| --all` | the `.env` credentials given again: `secret_inputs_version` raised, `sealed` resources replaced |
+| `reconfigure <slug> [--input [<unit>:]KEY=VALUE]… [options]` | `later` values (a secret one into its option's operator file, sealed; the variable added to `given`), changed options (a map's or a list's given whole) and release inputs; SSH sources from `.env`; every unit applied, powered-off units left off |
+| `credentials <slug>… \| --all` | the `.env` credentials given again: `secret_inputs_version` raised (a root replaces what depends on it), per unit whose root declares it |
+| `unlock <slug>` | the deployment's lock taken away once the run that held it is gone: its holder said, then asked (`--yes` without a terminal), the lock deleted when it is still the one shown ([One run at a time](#one-run-at-a-time)) |
 | `release <product> <version> [--from <prefix>/<name>-installer] [--channel C]` | the release's OpenTofu package fetched by `stowage fetch` (its signature checked with `RELEASE_PUBLIC_KEY_FILES`) into the cache; its descriptor read there (refused when it is another product's); the version is any word of letters, digits, `.`, `_`, `+` and `-` (up to 128, beginning with a letter or a digit): Stowage's release scheme validates it (`stowage fetch` refuses a version no scheme of the repository's releases takes); each box's installer resolved by `stowage resolve`, `<prefix>/<descriptor's name>` at that version on the package's channel (the `--from` installer at the revision fetched), refused when its release names another OpenTofu package than the one fetched; the roots' providers mirrored; the pin written ([Releases and pins](#releases-and-pins)). `--from` names the installer repository whose release ships the package, on a product's first release; afterwards from the current pin. `--channel`: the channel to take it from (default: the one channel holding the version) |
 | `upgrade <slug>… \| --all [--product P] [--no-backup]` | each unit whose release is not its product's pin (another version, revision, channel, signer, package or installer) moved to it: a backup set first, then each such unit, in order; a deployment at its pins is left as it is, with no backup (`--no-backup`: no backup set first). Never back: before anything is backed up or planned, each made box of a unit that moves runs `<short>-stow updates --version <V> --channel <C> --json` (read from the unit's state at its new pin: the release it leaves is never opened, so `--no-backup` needs the new release alone). A box at the pin's release passes (on a VM, the release its install runs when it is not its OS's); otherwise Stowage's answer decides, as stowage-deploy orders no release: the pin is refused, naming Stowage's reason, when Stowage offers it as no upgrade of the release the box runs (`<V> on <C> is no upgrade of <version> revision <r>, the release it runs`: not after it, yanked, or without what the box needs), its scheme orders versions with its own command (the box is upgraded by hand with `--unordered`), the box follows another channel (`release --channel` that one), the release was published without its installer, the box went back from it by a rollback, or the channel's latest revision of the version is not the pin's (`release` it again). A box whose installer does not answer within 2 minutes, or does not know `updates --json` (an installer too old: upgraded by hand), is refused; a powered-off unit that moves is refused (`start` it first); a unit never applied has no made box to ask |
 | `stop`, `start <slug>` | power per unit, in reverse order for off and in order for on; a start is done when every box is ready. Planned without a refresh; the plan changes each box's server and its install's `power` alone (contract rule 5). A stop that fails between the server and the install is run again: the unit's record still holds the power it had |
@@ -125,6 +126,59 @@ Other rules:
   `--new-identity`. `--all` skips deployments with a unit off.
 - `--stack` defaults to the only stack in `stacks/`.
 
+## Option values
+
+An option is given as `--<option> VALUE` (`--<option>=VALUE` alike); with `file_ok`, `@FILE` (read
+from the current directory, else the operator's directory) or `-` (asked on a terminal). A list
+option takes comma-separated values, repeated or not; a map option (`map: true`) takes
+`KEY=VALUE` entries the same way (`--domains app=a.example,api=b.example`), each key and value not
+empty and holding no `,` or `=`, a key given twice refused; the root gets an object. At a create, a
+template's list is added to, and a template's map merged with, the values given (a key given
+replaces the template's); a single value given replaces the template's. `reconfigure --<option>` gives a list or a map whole. A create run again
+compares an option given for a unit made already with what that create would record, a template's
+included: another value is refused, naming `reconfigure`. A secret option's
+life (kept, generated, taken from a set's exports) is the descriptor's: [Secret
+options](descriptor.md#secret-options).
+
+## Release inputs
+
+`--input [<unit>:]KEY=VALUE`, repeated, on `create`, `add` and `reconfigure`, gives a release's
+inputs to a unit whose root declares the contract variable `inputs` (contract rule 3). It is cut at
+the first `=`: the value is never read, and may hold `=` or `:`. The key is an input's (a letter or
+`_`, then letters, digits or `_`; not `tls`); `KEY=` takes a recorded input away.
+
+- A bare `--input` goes to the one unit of the run whose root takes `inputs`; with several, it is
+  refused, naming them (`--input <unit>:KEY=…`). `--input <unit>[.<name>]:KEY=…` goes to that unit,
+  refused when it is not of the run or its root takes no inputs; a key given twice for one unit (bare
+  and named alike) is refused. At a create, a unit made already is left as it is: an input given
+  it is refused unless it is the one recorded (the same create run again passes), and
+  `reconfigure` changes it.
+- The unit's inputs are recorded in its settings (`inputs`), merged key by key: the recorded ones,
+  a template's (`inputs:`, at a create), then those given, each given key's value winning. Every
+  run gives the root the record's (`{}` when none).
+- stowage-deploy does not read the release's inputs: the root's installs take them, and Stowage's
+  provider refuses, at plan and before anything runs, a key the release declares no input for or
+  one `describe` marks secret. A secret input is a secret create option (`secret: true`) the root
+  gives in its installs' `secret_inputs_wo`, never `--input`, whose value is recorded in clear.
+
+## One run at a time
+
+A command that changes a deployment — `create`, `add`, `remove`, `reconfigure`, `credentials`,
+`upgrade`, `stop`, `start`, `backup`, `backup import`, `restore`, `adopt`, `tf` — takes its lock
+first, a conditional create of `<prefix>/<slug>/lock` holding `{command, host, pid, since}`,
+before it reads the record, and deletes it when it ends, failed or not (if the lock is still
+its own). A second run on the deployment, from this machine or another operator's, is refused
+while one holds it: `<slug> is in use: <command> on <host> (pid <pid>) since <time>; once that run
+is gone (stopped, its machine lost), stowage-deploy unlock <slug>`. A run killed before it
+releases its lock leaves it: `unlock <slug>` takes it away, once that run is gone (refused when the
+lock changed after it was shown: run it again; done when it was released meanwhile). The store
+has no compare-and-delete: `unlock`, and a run's own release, read the lock and then delete it, so
+a lock released and taken by another run in the instant between the two would go too — unlock is
+for a run gone, never one still running. A lock released between a run's
+conditional create and its read of the holder is taken again, once. `--all` takes
+each deployment's lock in turn; `upgrade`'s backup runs under its lock. `list`, `show`, `check`,
+`logs` and `templates` read and take no lock.
+
 ## The provider mirror
 
 Each provider a root's `required_providers` names that is in no registry (`norvexlabs/stowage`)
@@ -151,9 +205,9 @@ Everything is under `STATE_PREFIX` in the cloud's state bucket (`STATE_BUCKET`, 
 or, with `STATE_STORE=local`, in a directory of this machine (below):
 
 ```
-<prefix>/<slug>/deployment.json                         {format, slug, stack, cloud, location, units: {<unit>: {product, pin, settings, given, applied, dev, carried} | {product, instances: {<name>: {…}}}}, taken, unproven, restore}; never a secret
+<prefix>/<slug>/deployment.json                         {format, slug, stack, cloud, location, units: {<unit>: {product, pin, settings, given, kept, applied, dev, carried} | {product, instances: {<name>: {…}}}}, taken, unproven, restore}; never a secret
 <prefix>/<slug>/<unit>[.<name>].tfstate                  OpenTofu's state (encrypted by OpenTofu)
-<prefix>/<slug>/<unit>[.<name>].<sealed file>           a root's sealed file
+<prefix>/<slug>/lock                                     {command, host, pid, since}: the run changing the deployment holds it
 <prefix>/<slug>/backups/<time>/<unit>[.<name>].<box>.age each box's backup
 <prefix>/<slug>/backups/<time>/<unit>[.<name>].<box>.export.age  each box's secrets export, taken with its backup
 <prefix>/<slug>/backups/<time>/claimed                   the set's time, taken by its backup (or its import) before anything else (a conditional create)

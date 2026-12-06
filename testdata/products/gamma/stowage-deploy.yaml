@@ -14,10 +14,21 @@ create_options:
   join-key: { var: join_key, secret: true, ask: true, file_ok: true, operator_file: "secrets/{slug}.join" }
   size: { var: size, one_of: [small, large] }
   hub-record: { var: hub_record }
+  labels: { var: labels, map: true, prefix: l- }
+  tags: { var: tags, list: true }
+  admin-password:
+    var: admin_password
+    secret: true
+    generate: { length: 24, min_upper: 2, min_lower: 2, min_digits: 2 }
+    operator_file: "secrets/{slug}.admin"
+    from_export: ADMIN
 templates:
   big:
     description: the large one
     size: large
+    labels: { tier: l-gold, zone: l-a }
+    inputs: { MODE: fast, SITE: lab }
+    tags: t1
 checks:
   hub: gammactl check
 identity:

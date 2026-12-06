@@ -2,8 +2,10 @@ package model
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -62,7 +64,6 @@ type Descriptor struct {
 	Env           map[string]EnvKey   `yaml:"env"`
 	CreateOptions map[string]Option   `yaml:"create_options"`
 	Templates     map[string]Template `yaml:"templates"`
-	Sealed        []Sealed            `yaml:"sealed"`
 	Checks        map[string]string   `yaml:"checks"`
 	Identity      map[string]string   `yaml:"identity"`
 	ClosedPorts   map[string][]int    `yaml:"closed_ports"`
@@ -81,40 +82,151 @@ type EnvKey struct {
 
 // Option is a create (and reconfigure) option mapped to a root variable.
 type Option struct {
-	Var          string   `yaml:"var"`
-	Secret       bool     `yaml:"secret"`
-	Ask          bool     `yaml:"ask"`
-	FileOK       bool     `yaml:"file_ok"`
-	Prefix       string   `yaml:"prefix"`
-	OneOf        []string `yaml:"one_of"`
-	List         bool     `yaml:"list"`
-	OperatorFile string   `yaml:"operator_file"`
-	Unit         string   `yaml:"unit"`
+	Var          string    `yaml:"var"`
+	Secret       bool      `yaml:"secret"`
+	Ask          bool      `yaml:"ask"`
+	FileOK       bool      `yaml:"file_ok"`
+	Prefix       string    `yaml:"prefix"`
+	OneOf        []string  `yaml:"one_of"`
+	List         bool      `yaml:"list"`
+	Map          bool      `yaml:"map"`
+	Generate     *Generate `yaml:"generate"`
+	FromExport   string    `yaml:"from_export"`
+	OperatorFile string    `yaml:"operator_file"`
+	Unit         string    `yaml:"unit"`
 }
 
 // Template is a preset of create options, with its description.
 type Template map[string]any
 
+// UnmarshalYAML reads a template with every scalar as the text written (`18.10` stays 18.10, never
+// a number printed again), a sequence as a list and a mapping as a Template; a key twice is refused.
+func (t *Template) UnmarshalYAML(n *yaml.Node) error {
+	w := &templateWalk{visiting: map[*yaml.Node]bool{}}
+	v, err := w.node(n)
+	if err != nil {
+		return err
+	}
+	m, ok := v.(Template)
+	if !ok {
+		return fmt.Errorf("line %d: a template is a mapping", n.Line)
+	}
+	*t = m
+	return nil
+}
+
+// maxTemplateNodes bounds a template's nodes, aliases expanded: a few aliases nested in one another
+// would otherwise expand without end.
+const maxTemplateNodes = 10000
+
+// templateWalk reads a template's nodes, refusing an alias inside what it names (a cycle) and a
+// template past maxTemplateNodes.
+type templateWalk struct {
+	visiting map[*yaml.Node]bool
+	count    int
+}
+
+func (w *templateWalk) node(n *yaml.Node) (any, error) {
+	if n.Kind == yaml.AliasNode {
+		if w.visiting[n.Alias] {
+			return nil, fmt.Errorf("line %d: *%s is inside &%s itself", n.Line, n.Value, n.Value)
+		}
+		n = n.Alias
+	}
+	if w.count++; w.count > maxTemplateNodes {
+		return nil, fmt.Errorf("line %d: a template of more than %d values, aliases expanded", n.Line, maxTemplateNodes)
+	}
+	w.visiting[n] = true
+	defer delete(w.visiting, n)
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if n.Tag == "!!null" {
+			return nil, nil
+		}
+		return n.Value, nil
+	case yaml.SequenceNode:
+		out := []any{}
+		for _, c := range n.Content {
+			v, err := w.node(c)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		}
+		return out, nil
+	case yaml.MappingNode:
+		out := Template{}
+		var merged []Template
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			kn, vn := n.Content[i], n.Content[i+1]
+			if kn.Kind == yaml.AliasNode {
+				kn = kn.Alias
+			}
+			if kn.Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("line %d: a key is text", kn.Line)
+			}
+			if kn.Tag == "!!merge" {
+				// <<: a mapping, or a list of them, whose keys this one's own replace.
+				v, err := w.node(vn)
+				if err != nil {
+					return nil, err
+				}
+				switch m := v.(type) {
+				case Template:
+					merged = append(merged, m)
+				case []any:
+					for _, e := range m {
+						t, ok := e.(Template)
+						if !ok {
+							return nil, fmt.Errorf("line %d: <<: a mapping or a list of mappings", kn.Line)
+						}
+						merged = append(merged, t)
+					}
+				default:
+					return nil, fmt.Errorf("line %d: <<: a mapping or a list of mappings", kn.Line)
+				}
+				continue
+			}
+			k := kn.Value
+			if _, dup := out[k]; dup {
+				return nil, fmt.Errorf("line %d: %s given twice", kn.Line, k)
+			}
+			v, err := w.node(vn)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = v
+		}
+		// The first mapping merged wins over the later ones, as YAML's merge key has it.
+		for _, m := range merged {
+			for k, v := range m {
+				if _, ok := out[k]; !ok {
+					out[k] = v
+				}
+			}
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("line %d: not a template's value", n.Line)
+}
+
 // Description is the template's description.
 func (t Template) Description() string { s, _ := t["description"].(string); return s }
 
-// Options is the template's options, each as text or a list of text.
+// Options is the template's options, each as text, a list of text or a mapping (a map option's).
 func (t Template) Options() map[string]any {
 	out := map[string]any{}
 	for k, v := range t {
-		if k != "description" {
+		if !templateKeys[k] {
 			out[k] = v
 		}
 	}
 	return out
 }
 
-// Sealed is a file a root writes sealed beside itself.
-type Sealed struct {
-	File     string `yaml:"file"`
-	Var      string `yaml:"var"`
-	Resource string `yaml:"resource"`
-}
+// templateKeys is a template's keys that are not options: no option is named so (nor input, the
+// flag giving inputs).
+var templateKeys = map[string]bool{"description": true, "inputs": true}
 
 // Handoff is a kit one box issues for another.
 type Handoff struct {
@@ -268,6 +380,9 @@ func (d *Descriptor) Validate() error {
 		if !optionRe.MatchString(name) {
 			bad("create_options: %q is not an option name (lower-case letters, digits, dashes)", name)
 		}
+		if templateKeys[name] || name == "input" {
+			bad("create_options: %s is a name stowage-deploy keeps (description, inputs, input)", name)
+		}
 		if !varRe.MatchString(o.Var) {
 			bad("create_options.%s.var: %q is not a variable name", name, o.Var)
 		}
@@ -282,6 +397,31 @@ func (d *Descriptor) Validate() error {
 		if o.Secret && len(o.OneOf) > 0 {
 			bad("create_options.%s: a secret has no one_of", name)
 		}
+		if o.List && o.Map {
+			bad("create_options.%s: a list or a map, not both", name)
+		}
+		if o.Secret && o.Map {
+			bad("create_options.%s: a secret is not a map", name)
+		}
+		if o.FromExport != "" {
+			if !o.Secret || o.OperatorFile == "" || o.List {
+				bad("create_options.%s.from_export: on a secret option with an operator_file, not a list", name)
+			}
+			if !envKeyRe.MatchString(o.FromExport) {
+				bad("create_options.%s.from_export: %q is not a secret's key", name, o.FromExport)
+			}
+		}
+		if g := o.Generate; g != nil {
+			if !o.Secret || o.OperatorFile == "" || o.List || o.Map {
+				bad("create_options.%s.generate: on a secret option with an operator_file, neither a list nor a map", name)
+			}
+			if o.Ask || o.Prefix != "" {
+				bad("create_options.%s.generate: neither ask nor prefix beside it", name)
+			}
+			if err := g.check(); err != nil {
+				bad("create_options.%s.generate: %v", name, err)
+			}
+		}
 	}
 	for name, t := range d.Templates {
 		if !optionRe.MatchString(name) {
@@ -289,6 +429,20 @@ func (d *Descriptor) Validate() error {
 		}
 		if _, ok := t["description"].(string); !ok {
 			bad("templates.%s.description: none", name)
+		}
+		if in, ok := t["inputs"]; ok {
+			m, isMap := templateMap(in)
+			if !isMap {
+				bad("templates.%s.inputs: a mapping, KEY: value", name)
+			}
+			for k, v := range m {
+				if _, ok := v.(string); !ok {
+					bad("templates.%s.inputs.%s: text", name, k)
+				}
+				if !ValidInputKey(k) {
+					bad("templates.%s.inputs: %q is not an input's key (a letter or _, then letters, digits or _; not tls)", name, k)
+				}
+			}
 		}
 		for k, v := range t.Options() {
 			o, ok := d.CreateOptions[k]
@@ -302,17 +456,6 @@ func (d *Descriptor) Validate() error {
 			if err := templateValue(o, v); err != nil {
 				bad("templates.%s.%s: %v", name, k, err)
 			}
-		}
-	}
-	for i, s := range d.Sealed {
-		if s.File == "" || !strings.Contains(s.File, "{slug}") || strings.ContainsAny(s.File, "/\\") {
-			bad("sealed[%d].file: %q is a file name holding {slug}", i, s.File)
-		}
-		if !varRe.MatchString(s.Var) {
-			bad("sealed[%d].var: %q is not a variable name", i, s.Var)
-		}
-		if s.Resource == "" {
-			bad("sealed[%d].resource: none", i)
 		}
 	}
 	for what, m := range map[string]map[string]string{"checks": d.Checks, "identity": d.Identity} {
@@ -385,8 +528,8 @@ func (d *Descriptor) Validate() error {
 	return nil
 }
 
-// vars is every root variable the descriptor names for the product (env, options, sealed files,
-// handoffs' kits and codes), each with where it is named.
+// vars is every root variable the descriptor names for the product (env, options, handoffs'
+// kits and codes), each with where it is named.
 func (d *Descriptor) vars() [][2]string {
 	var out [][2]string
 	for k, e := range d.Env {
@@ -394,9 +537,6 @@ func (d *Descriptor) vars() [][2]string {
 	}
 	for n, o := range d.CreateOptions {
 		out = append(out, [2]string{"create_options." + n + ".var", o.Var})
-	}
-	for i, s := range d.Sealed {
-		out = append(out, [2]string{fmt.Sprintf("sealed[%d].var", i), s.Var})
 	}
 	for n, h := range d.Handoffs {
 		if h.KitVar != "" {
@@ -477,12 +617,24 @@ func isBoxField(f string) bool {
 
 // templateValue refuses a template's value its option would refuse.
 func templateValue(o Option, v any) error {
+	if m, ok := templateMap(v); ok != o.Map {
+		if o.Map {
+			return fmt.Errorf("a mapping of text, for a map option")
+		}
+		return fmt.Errorf("a mapping, for an option that is not a map")
+	} else if ok {
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			if _, ok := m[k].(string); !ok {
+				return fmt.Errorf("%s: text, for a map option's value", k)
+			}
+		}
+		_, err := o.MapValue(TemplateEntries(v), nil)
+		return err
+	}
 	var items []string
 	switch x := v.(type) {
 	case string:
 		items = []string{x}
-	case int, bool, float64:
-		items = []string{fmt.Sprint(x)}
 	case []any:
 		if !o.List {
 			return fmt.Errorf("a list, for an option that is not one")
@@ -503,6 +655,79 @@ func templateValue(o Option, v any) error {
 		}
 	}
 	return nil
+}
+
+// templateMap is a template's value as a mapping, when it is one (YAML decodes a mapping nested in
+// a Template as one).
+func templateMap(v any) (map[string]any, bool) {
+	switch m := v.(type) {
+	case map[string]any:
+		return m, true
+	case Template:
+		return m, true
+	}
+	return nil, false
+}
+
+// TemplateEntries is a template's value as a map option's entries, <key>=<value>, sorted by key;
+// nil when it is not a mapping.
+func TemplateEntries(v any) []string {
+	m, ok := templateMap(v)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		out = append(out, k+"="+fmt.Sprint(v))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// entry is a map option's entry, <key>=<value>: a key and a value, neither empty, neither holding
+// "," or "=".
+func entry(e string) (string, string, error) {
+	p := strings.Split(e, "=")
+	if len(p) != 2 || p[0] == "" || p[1] == "" || strings.Contains(e, ",") {
+		return "", "", fmt.Errorf("%q is not <key>=<value> (neither empty, neither holding , or =)", e)
+	}
+	return p[0], p[1], nil
+}
+
+// MapValue is a map option's value: base's entries (a template's), then given's, each given key
+// once, a given key's value replacing base's; each value checked as the option checks one.
+func (o Option) MapValue(base, given []string) (map[string]any, error) {
+	out := map[string]any{}
+	for _, e := range base {
+		k, v, err := entry(e)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	seen := map[string]bool{}
+	for _, e := range given {
+		k, v, err := entry(e)
+		if err != nil {
+			return nil, err
+		}
+		if seen[k] {
+			return nil, fmt.Errorf("key %s given twice", k)
+		}
+		seen[k] = true
+		out[k] = v
+	}
+	keys := make([]string, 0, len(out))
+	for k := range out {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := o.Check(out[k].(string)); err != nil {
+			return nil, fmt.Errorf("%s: %v", k, err)
+		}
+	}
+	return out, nil
 }
 
 // Check refuses a value the option does not take (its prefix, its one_of).

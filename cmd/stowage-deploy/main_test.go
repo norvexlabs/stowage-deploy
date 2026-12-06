@@ -77,16 +77,16 @@ func TestTheBinaryHasItsClouds(t *testing.T) {
 // A command line is read by hand: a product's options pass through, the tool's are taken out, -y
 // and -v anywhere.
 func TestACommandLineIsReadWithAProductsOptions(t *testing.T) {
-	p, err := parseArgs([]string{"acme", "--with", "app", "-t", "big", "--analyzer-key=@k", "--with=x", "-y", "--sources", "a,b", "--all"}, map[string]bool{"all": true}, map[string]string{"t": "template"})
+	p, err := parseArgs([]string{"acme", "--with", "app", "-t", "big", "--analyzer-key=@k", "--with=x", "-y", "--sources", "a,b", "--all", "--input", "base:URL=http://x/?a=b", "--input=MODE=fast"}, map[string]bool{"all": true}, map[string]string{"t": "template"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !yes || len(p.pos) != 1 || !p.bools["all"] || strings.Join(p.flags["with"], ",") != "app,x" || p.flags["template"][0] != "big" || p.flags["analyzer-key"][0] != "@k" {
+	if !yes || len(p.pos) != 1 || !p.bools["all"] || strings.Join(p.flags["with"], ",") != "app,x" || p.flags["template"][0] != "big" || p.flags["analyzer-key"][0] != "@k" || strings.Join(p.flags["input"], " ") != "base:URL=http://x/?a=b MODE=fast" {
 		t.Fatalf("%+v", p)
 	}
 	yes = false
 	o, err := createOpts(p)
-	if err != nil || o.Template != "big" || len(o.With) != 2 || len(o.Options) != 2 {
+	if err != nil || o.Template != "big" || len(o.With) != 2 || len(o.Options) != 3 {
 		t.Fatalf("%+v %v", o, err)
 	}
 	for _, h := range []string{"-h", "--help"} {

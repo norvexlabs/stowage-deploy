@@ -122,7 +122,10 @@ type Instance struct {
 	Settings map[string]any `json:"settings,omitempty"`
 	// Given is the stack's later variables given by reconfigure: a marker alone. A non-secret
 	// value is in Settings; a secret one is in its option's operator file, never here.
-	Given   []string `json:"given,omitempty"`
+	Given []string `json:"given,omitempty"`
+	// Kept is the variables of the secret create options (not later) kept in operator files that
+	// the unit was given: a marker alone, so a file lost is refused, never taken for one not given.
+	Kept    []string `json:"kept,omitempty"`
 	Applied bool     `json:"applied,omitempty"`
 	Dev     *Dev     `json:"dev,omitempty"`
 	// Carried marks a unit whose state another tool made, in a record written by hand: it has no
@@ -214,6 +217,11 @@ func (d *Deployment) Validate() error {
 			for _, g := range i.Given {
 				if !varRe.MatchString(g) {
 					bad("%s.given: %q is not a variable name", where, g)
+				}
+			}
+			for _, g := range i.Kept {
+				if !varRe.MatchString(g) {
+					bad("%s.kept: %q is not a variable name", where, g)
 				}
 			}
 		}

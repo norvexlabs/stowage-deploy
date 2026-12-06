@@ -114,8 +114,8 @@ func TestReconfigureGivesALaterSecretAndTheSSHSources(t *testing.T) {
 	}
 }
 
-// credentials raises secret_inputs_version and replaces the sealed resources, on a unit powered
-// off too (started for it, powered off again); a unit whose root takes none is left.
+// credentials raises secret_inputs_version, which the root's credentials depend on, on a unit
+// powered off too (started for it, powered off again); a unit whose root takes none is left.
 func TestCredentialsAreGivenAgain(t *testing.T) {
 	t.Parallel()
 	fl := newFlows(t)
@@ -136,7 +136,7 @@ func TestCredentialsAreGivenAgain(t *testing.T) {
 		t.Fatal("left powered on")
 	}
 	if after := fl.outputs("acme", model.Ref{Unit: "hub"})["credentials_id"]; after == before || after == nil {
-		t.Fatalf("the sealed resource was not replaced: %v %v", before, after)
+		t.Fatalf("the credentials were not replaced: %v %v", before, after)
 	}
 	if _, ok := d.Units["app"].Settings["secret_inputs_version"]; ok {
 		t.Fatal("a unit whose root takes no credential given them")

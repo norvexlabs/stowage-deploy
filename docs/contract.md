@@ -68,6 +68,7 @@ then):
 | `registry_pull_user`, `registry_pull_password` | string | the release registry's pull account (the root's `stowage` provider block) |
 | `release_public_key_files` | list(string) | the keys a release is checked against (the root's `stowage` provider block) |
 | `disk_dir` | string | where a release's disk is written before its image is registered |
+| `inputs` | map(string) | the release's inputs `--input` and a template gave the unit, as recorded; `{}` when none. The root gives them to its installs' `inputs`, whose provider refuses a key the release declares no input for, or a secret one, at plan |
 | the cloud's account variables | | as the cloud's provider in stowage-deploy names them (Scaleway: `project`, `bucket`; TrueNAS: `parent_dataset`, `attach`, `gateway`, `dns`, `insecure`: [operations.md](operations.md#clouds)) |
 | the location variable | string | its name from the product descriptor (`location_var`: one for every cloud, or the cloud's) |
 
@@ -120,7 +121,7 @@ the installer again on a machine whose cache lacks it. stowage-deploy refreshes 
 
 One `power` variable powers every box of the unit. A power change is planned with
 `-refresh=false`, and refused when the plan changes anything other than the unit's `server`
-addresses (and the descriptor's `sealed` resources), with one exception: a box's
+addresses, with one exception: a box's
 `stowage_vm_install` updated in place whose `power` alone changes, to the plan's `power`, nothing
 in it unknown until the apply. The root gives the install (`norvexlabs/stowage` 0.14.0 or later)
 the power its server is given: what the install does with it is
@@ -184,6 +185,6 @@ On the JSON of every plan (`tofu show -json <planfile>`), before applying:
   `stowage_vm_install` the plan deletes is exempt from the remake check;
 - rule 5: a power plan only updates `server` addresses in place (no replace), and each box's
   `stowage_vm_install` in place in its `power` alone, to the plan's `power`, nothing in it
-  unknown; the descriptor's `sealed` resources may change;
+  unknown;
 - rule 7: a restore plan destroys or forgets nothing outside `remake`;
 - rule 10: no two units' `names` overlap, and no two units' resources share a name.

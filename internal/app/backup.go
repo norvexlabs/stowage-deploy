@@ -104,8 +104,18 @@ func (a *App) Backup(ctx context.Context, slugs []string, o BackupOpts) error {
 	return nil
 }
 
-// backupOne takes one deployment's set: its time, or why it was skipped.
-func (a *App) backupOne(ctx context.Context, slug string, o BackupOpts) (_ string, _ string, err error) {
+// backupOne takes one deployment's set, its lock held: its time, or why it was skipped.
+func (a *App) backupOne(ctx context.Context, slug string, o BackupOpts) (string, string, error) {
+	release, err := a.lock(ctx, slug, "backup")
+	if err != nil {
+		return "", "", err
+	}
+	defer release()
+	return a.backupLocked(ctx, slug, o)
+}
+
+// backupLocked is backupOne by a run holding the deployment's lock (upgrade's backup first).
+func (a *App) backupLocked(ctx context.Context, slug string, o BackupOpts) (_ string, _ string, err error) {
 	dep, err := a.Settled(ctx, slug)
 	if err != nil {
 		return "", "", err
@@ -312,6 +322,11 @@ type RestoreOpts struct {
 // (`restore --input -`), its identity compared with the set's, and an ordinary apply with
 // restore_pending false. The restore under way is recorded: run again, it skips the units done.
 func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
+	release, err := a.lock(ctx, slug, "restore")
+	if err != nil {
+		return err
+	}
+	defer release()
 	dep, err := a.Deployment(ctx, slug)
 	if err != nil {
 		return err
@@ -439,7 +454,7 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 		if !ok || (dep.Restore != nil && (containsStr(dep.Restore.Done, ref.String()) || containsStr(dep.Restore.Restored, ref.String()))) {
 			continue
 		}
-		if err := r.checkRestore(ref, su, exportsOf(boxes[ref.String()])); err != nil {
+		if err := r.checkRestore(ref, su, boxes[ref.String()]); err != nil {
 			return err
 		}
 	}
@@ -468,7 +483,11 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 		}
 	}
 	dep.Restore = nil
-	return r.put()
+	if err := r.put(); err != nil {
+		return err
+	}
+	a.sealAfter(ctx)
+	return nil
 }
 
 func containsStr(l []string, s string) bool {
@@ -585,6 +604,27 @@ func (r *run) remakeFromExports(ref model.Ref, su *backup.Unit, boxes map[string
 	if o, err = r.reopen(ref); err != nil {
 		return err
 	}
+	// The secrets its options take from the exports, as the boxes made from them hold them.
+	if err := keptByOne(o); err != nil {
+		return err
+	}
+	files, vars, err := r.a.exportFiles(o, boxes)
+	if err != nil {
+		return err
+	}
+	for p, c := range files {
+		if err := model.WriteFile(p, []byte(c), 0o600); err != nil {
+			return fmt.Errorf("an operator file: %w", err)
+		}
+	}
+	if len(vars) > 0 {
+		for _, v := range vars {
+			o.Instance.Kept = addOnce(o.Instance.Kept, v)
+		}
+		if err := r.put(); err != nil {
+			return err
+		}
+	}
 	in, err := r.inputs(o)
 	if err != nil {
 		return err
@@ -667,7 +707,7 @@ func without(l []string, s string) []string {
 // checkRestore plans ref's restore as the restore will (at the set's release, from the exports,
 // its remake addresses replaced) and checks it, applying nothing and recording nothing: the
 // instance's pin is the set's for this plan alone.
-func (r *run) checkRestore(ref model.Ref, su *backup.Unit, exports map[string]any) error {
+func (r *run) checkRestore(ref model.Ref, su *backup.Unit, boxes map[string]*setBox) error {
 	inst, err := r.dep.Get(ref)
 	if err != nil {
 		return err
@@ -691,13 +731,20 @@ func (r *run) checkRestore(ref model.Ref, su *backup.Unit, exports map[string]an
 	if err != nil {
 		return fmt.Errorf("%w — nothing was changed", err)
 	}
+	// What remakeFromExports refuses at the set's release, refused before anything changes.
+	if err := keptByOne(o); err != nil {
+		return fmt.Errorf("%w — nothing was changed", err)
+	}
+	if _, _, err := r.a.exportFiles(o, boxes); err != nil {
+		return fmt.Errorf("%w — nothing was changed", err)
+	}
 	in, err := r.inputs(o)
 	if err != nil {
 		return fmt.Errorf("%w — nothing was changed", err)
 	}
 	in["deletion_protection"] = unit.Value{V: false}
 	in["power"] = unit.Value{V: "on"} // as the restore applies it (remakeFromExports)
-	in["secrets_export"] = unit.Value{V: exports, Secret: true, Required: true}
+	in["secrets_export"] = unit.Value{V: exportsOf(boxes), Secret: true, Required: true}
 	in["restore_pending"] = unit.Value{V: true, Required: true}
 	p, err := o.Plan(in, unit.PlanOpts{Kind: plan.Restore, Expect: o.Expect(), Replace: replace})
 	if err != nil {

@@ -52,6 +52,9 @@ own names only where neither has one.
 | SSH trusts the pinned host key alone, with the provider's options | never trust on first use; no other source of trust can stand in for the state's key |
 | The checks run on each plan's JSON, before anything is applied | they hold before the first state exists |
 | The descriptor stays data, plus one KEY=VALUE command per box | anything more is a Stowage verb or Go in the tool |
+| A long-lived secret a root needs is a secret option kept in an operator file (generated there, or taken from a set's exports), given as `TF_VAR_*` on every run; a root writes no sealed file of its own | the operator files are sealed for `AGE_RECIPIENTS`, so an operator taken out of them loses it at the next seal, which a credential kept in a state behind the shared `STATE_PASSPHRASE` would not; one place keeps it, and a restore puts back the value the restored boxes hold |
+| `--input` keys are checked for their form alone; the release's inputs are the provider's to check | the release's `describe` is read on a running box, or by the provider at plan, never before a first create; the provider refuses an unknown or secret key before anything runs, so a second list here would be a second rule to keep in step |
+| A deployment's lock is a conditional create in the store, taken before the record is read, its holder named, taken away by hand | the store is the one thing every operator's machine shares; a run killed leaves its lock, and only the operator knows that run is gone: no lease guesses it |
 
 ## Risks
 

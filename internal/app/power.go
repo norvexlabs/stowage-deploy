@@ -23,6 +23,11 @@ func (a *App) Power(ctx context.Context, slug, want string) error {
 	if want != "on" && want != "off" {
 		return fmt.Errorf("power %q: on or off", want)
 	}
+	release, err := a.lock(ctx, slug, map[string]string{"on": "start", "off": "stop"}[want])
+	if err != nil {
+		return err
+	}
+	defer release()
 	dep, err := a.Settled(ctx, slug)
 	if err != nil {
 		return err

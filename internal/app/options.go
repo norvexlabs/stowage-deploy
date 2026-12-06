@@ -8,8 +8,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/norvexlabs/stowage-deploy/internal/backup"
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
+	"github.com/norvexlabs/stowage-deploy/internal/ui"
 	"github.com/norvexlabs/stowage-deploy/internal/unit"
 )
 
@@ -40,6 +42,9 @@ type resolved struct {
 	values map[string]any
 	// files is the operator files to write (path → content), once every option is checked.
 	files map[string]string
+	// kept is the variables of the secret options, not later, kept in operator files this run
+	// gives (the instance's Kept).
+	kept []string
 }
 
 // write writes the operator files of every resolved unit: 0600, whole or not at all.
@@ -54,6 +59,21 @@ func writeFiles(rs []*resolved) error {
 	return nil
 }
 
+// keptByOne refuses a repeated unit whose root takes a secret option kept in an operator file: the
+// file (`{slug}` its one placeholder) holds one value for the deployment, which its instances
+// would share and overwrite.
+func keptByOne(un *Opened) error {
+	if !un.Stack.Units[un.Ref.Unit].Repeated {
+		return nil
+	}
+	for _, name := range sortedNames(un.Descriptor.CreateOptions) {
+		if o := un.Descriptor.CreateOptions[name]; o.Secret && o.OperatorFile != "" && takes(un, name, o) {
+			return fmt.Errorf("%s: unit %s is repeated, and its root takes --%s, a secret kept in one operator file for the deployment, which its instances would share: a repeated unit's root takes no such option", un.Name(), un.Ref.Unit, name)
+		}
+	}
+	return nil
+}
+
 // operatorFile is an option's operator file for a deployment.
 func (a *App) operatorFile(o model.Option, slug string) string {
 	return a.path(strings.ReplaceAll(o.OperatorFile, "{slug}", slug))
@@ -61,8 +81,12 @@ func (a *App) operatorFile(o model.Option, slug string) string {
 
 // resolveOptions is a unit's options from what the operator gave and a template: those of its
 // product's descriptor whose variable its root on this cloud declares. used collects the options
-// taken, so one no unit takes is refused by the caller.
-func (a *App) resolveOptions(un *Opened, given Given, tpl model.Template, used map[string]bool, mode optMode, resume bool) (*resolved, error) {
+// taken, so one no unit takes is refused by the caller. exports is the unit's boxes in the set a
+// create makes it from (nil: none): an option with from_export takes its value from them.
+func (a *App) resolveOptions(un *Opened, given Given, tpl model.Template, used map[string]bool, mode optMode, resume bool, exports map[string]*setBox) (*resolved, error) {
+	if err := keptByOne(un); err != nil {
+		return nil, err
+	}
 	slug, u, stack, d := un.Deployment.Slug, un.Ref.Unit, un.Stack, un.Descriptor
 	r := &resolved{settings: map[string]any{}, secret: unit.Inputs{}, later: map[string]bool{}, values: map[string]any{}, files: map[string]string{}}
 	laterOf := map[string]string{} // option → later variable
@@ -97,23 +121,42 @@ func (a *App) resolveOptions(un *Opened, given Given, tpl model.Template, used m
 				for _, e := range x {
 					items = append(items, fmt.Sprint(e))
 				}
+			case map[string]any, model.Template:
+				items = model.TemplateEntries(x)
 			default:
 				items = append(items, fmt.Sprint(x))
 			}
 		}
+		fromTemplate := len(items)
 		fromFile := false
-		for _, g := range raw {
-			v, err := a.optionValue(name, o, g)
+		typed, err := a.givenItems(name, o, raw)
+		if err != nil {
+			return nil, err
+		}
+		if !o.List && !o.Map && len(typed) > 0 {
+			items, fromTemplate = nil, 0 // a single value given replaces the template's
+		}
+		items = append(items, typed...)
+		if o.FromExport != "" && exports != nil && mode == forCreate {
+			if len(raw) > 0 {
+				return nil, fmt.Errorf("--%s: %s is made from a set, whose export gives it (%s): give it not", name, un.Name(), o.FromExport)
+			}
+			v, err := exportValue(un.Ref.String(), exports, o.FromExport)
 			if err != nil {
+				return nil, fmt.Errorf("--%s: %v", name, err)
+			}
+			f := a.operatorFile(o, slug)
+			b, err := os.ReadFile(f)
+			switch {
+			case err == nil && strings.TrimRight(string(b), "\r\n") != v:
+				return nil, fmt.Errorf("--%s: %s holds another value than the set's export gives: move it away (the export's is written there)", name, f)
+			case err == nil:
+				fromFile = true
+			case !errors.Is(err, os.ErrNotExist):
 				return nil, err
 			}
-			if o.List {
-				items = append(items, env.List(v)...)
-			} else {
-				items = append(items, v)
-			}
-		}
-		if len(raw) == 0 && len(items) == 0 {
+			items = []string{v}
+		} else if len(raw) == 0 && len(items) == 0 {
 			switch {
 			case o.Secret && o.OperatorFile != "" && mode == forCreate:
 				// A create taken up again: what it kept.
@@ -130,7 +173,16 @@ func (a *App) resolveOptions(un *Opened, given Given, tpl model.Template, used m
 					return nil, err
 				}
 				fallthrough
-			case o.Ask && mode == forCreate:
+			case (o.Ask || o.Generate != nil) && mode == forCreate:
+				if o.Generate != nil {
+					v, err := o.Generate.New()
+					if err != nil {
+						return nil, fmt.Errorf("--%s: %v", name, err)
+					}
+					items = []string{v}
+					ui.Say("%s: --%s generated, kept in %s", un.Name(), name, a.operatorFile(o, slug))
+					break
+				}
 				if !o.Ask {
 					continue
 				}
@@ -141,27 +193,36 @@ func (a *App) resolveOptions(un *Opened, given Given, tpl model.Template, used m
 				if err != nil {
 					return nil, err
 				}
-				items = []string{v}
+				items = splitItems(o, v)
 			default:
 				continue
 			}
 		}
-		for _, it := range items {
-			if err := o.Check(it); err != nil {
-				if o.Secret {
-					return nil, fmt.Errorf("--%s: %v", name, err)
+		if !o.Map {
+			for _, it := range items {
+				if err := o.Check(it); err != nil {
+					if o.Secret {
+						return nil, fmt.Errorf("--%s: %v", name, err)
+					}
+					return nil, fmt.Errorf("--%s %s: %v", name, it, err)
 				}
-				return nil, fmt.Errorf("--%s %s: %v", name, it, err)
 			}
 		}
 		var v any
-		if o.List {
+		switch {
+		case o.Map:
+			m, err := o.MapValue(items[:fromTemplate], items[fromTemplate:])
+			if err != nil {
+				return nil, fmt.Errorf("--%s: %v", name, err)
+			}
+			v = m
+		case o.List:
 			l := make([]any, len(items))
 			for i, it := range items {
 				l[i] = it
 			}
 			v = l
-		} else {
+		default:
 			if len(items) > 1 {
 				return nil, fmt.Errorf("--%s: one value", name)
 			}
@@ -176,12 +237,77 @@ func (a *App) resolveOptions(un *Opened, given Given, tpl model.Template, used m
 			continue
 		}
 		r.secret[o.Var] = unit.Value{V: v, Secret: true}
+		if o.OperatorFile != "" && !isLater {
+			r.kept = append(r.kept, o.Var)
+		}
 		if o.OperatorFile != "" && !fromFile {
 			s, _ := v.(string)
 			r.files[a.operatorFile(o, slug)] = s + "\n"
 		}
 	}
 	return r, nil
+}
+
+// givenItems is an option's values as typed (optionValue's), a list's or a map's split at commas.
+func (a *App) givenItems(name string, o model.Option, raw []string) ([]string, error) {
+	var items []string
+	for _, g := range raw {
+		v, err := a.optionValue(name, o, g)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, splitItems(o, v)...)
+	}
+	return items, nil
+}
+
+// splitItems is one value typed or asked: a list's or a map's items at its commas, else itself.
+func splitItems(o model.Option, v string) []string {
+	if o.List || o.Map {
+		return env.List(v)
+	}
+	return []string{v}
+}
+
+// exportValue is key in the secrets exports of a unit's boxes in a set, its trailing line breaks
+// left out: the one value the boxes holding it hold.
+func exportValue(ref string, boxes map[string]*setBox, key string) (string, error) {
+	var val, from string
+	for _, name := range sortedNames(boxes) {
+		v, ok := backup.ExportSecret([]byte(boxes[name].export), key)
+		// As an operator file is read back: a block scalar's last line break is not the secret's.
+		if v = strings.TrimRight(v, "\r\n"); !ok || v == "" {
+			continue
+		}
+		if from != "" && v != val {
+			return "", fmt.Errorf("the exports of %s's boxes %s and %s hold %s, each another value", ref, from, name, key)
+		}
+		val, from = v, name
+	}
+	if from == "" {
+		return "", fmt.Errorf("no secrets export of %s's boxes in the set (%s) holds %s", ref, strings.Join(sortedNames(boxes), ", "), key)
+	}
+	return val, nil
+}
+
+// exportFiles is the operator files a restore of a unit writes (path → content): each secret
+// option it takes with from_export, from the set's exports of its boxes; and their variables.
+func (a *App) exportFiles(o *Opened, boxes map[string]*setBox) (map[string]string, []string, error) {
+	out := map[string]string{}
+	var vars []string
+	for _, name := range sortedNames(o.Descriptor.CreateOptions) {
+		opt := o.Descriptor.CreateOptions[name]
+		if opt.FromExport == "" || !takes(o, name, opt) {
+			continue
+		}
+		v, err := exportValue(o.Ref.String(), boxes, opt.FromExport)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: --%s: %v", o.Name(), name, err)
+		}
+		out[a.operatorFile(opt, o.Deployment.Slug)] = v + "\n"
+		vars = append(vars, opt.Var)
+	}
+	return out, vars, nil
 }
 
 // takes is whether a unit takes option name: the option is for its root (or any), and its root on

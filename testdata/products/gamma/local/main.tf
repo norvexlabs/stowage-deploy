@@ -7,6 +7,11 @@ terraform {
 
 variable "slug" { type = string }
 variable "zone" { type = string }
+# The release's inputs (--input): given on every run, never null.
+variable "inputs" {
+  type     = map(string)
+  nullable = false
+}
 variable "power" {
   type    = string
   default = "on"
@@ -24,6 +29,21 @@ variable "deletion_protection" {
 variable "size" {
   type    = string
   default = "small"
+}
+# A generated secret, kept in an operator file, taken from the exports by a restore.
+variable "admin_password" {
+  type      = string
+  sensitive = true
+  default   = null
+}
+variable "tags" {
+  type    = list(string)
+  default = []
+}
+# A map option: labels → a JSON object.
+variable "labels" {
+  type    = map(string)
+  default = {}
 }
 variable "join_key" {
   type      = string
@@ -140,4 +160,17 @@ output "protected" {
 }
 output "restore" {
   value = { pending = var.restore_pending, exported = nonsensitive(var.secrets_export == null ? [] : sort(keys(var.secrets_export))) }
+}
+
+output "labels" {
+  value = var.labels
+}
+
+# What the root was given as its admin password, hashed ("" when none).
+output "admin_sha" {
+  value = nonsensitive(var.admin_password == null ? "" : sha256(var.admin_password))
+}
+
+output "inputs" {
+  value = var.inputs
 }

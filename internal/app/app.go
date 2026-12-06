@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -452,11 +453,7 @@ func (a *App) accountVars() []string {
 
 // Expect is what the unit's descriptor says of its plans.
 func (o *Opened) Expect() plan.Expect {
-	var sealed []string
-	for _, s := range o.Descriptor.Sealed {
-		sealed = append(sealed, s.Resource)
-	}
-	return plan.Expect{Boxes: o.Descriptor.Boxes(), Exact: !o.Several, Sealed: sealed}
+	return plan.Expect{Boxes: o.Descriptor.Boxes(), Exact: !o.Several}
 }
 
 // ── Variables ───────────────────────────────────────────────────────────────────────────────────
@@ -494,6 +491,9 @@ func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs,
 	if _, ok := inst.Settings["secret_inputs_version"]; !ok {
 		set("secret_inputs_version", 1)
 	}
+	if _, ok := inst.Settings["inputs"]; !ok {
+		set("inputs", map[string]any{})
+	}
 	if u := a.Env.Get("REGISTRY_PULL_USER"); u != "" {
 		set("registry_pull_user", u)
 	}
@@ -530,6 +530,9 @@ func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs,
 		}
 		in[k] = v
 	}
+	if err := a.keptSecrets(o, in); err != nil {
+		return nil, err
+	}
 	for k, v := range wired {
 		if ours[k] {
 			return nil, fmt.Errorf("%s: %s is wired, and stowage-deploy gives it itself", o.Name(), k)
@@ -544,6 +547,44 @@ func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs,
 		delete(in, k)
 	}
 	return in, nil
+}
+
+// keptSecrets gives the unit, on every run, each secret option it takes that is kept in an operator
+// file, read from it (a later one is laterInputs'); never a repeated unit's instance, which takes
+// none (keptByOne). A file not there is an option never given,
+// unless the record says the unit was given it (Kept): refused then, naming bootstrap.
+func (a *App) keptSecrets(o *Opened, in unit.Inputs) error {
+	if o.Stack.Units[o.Ref.Unit].Repeated {
+		return nil
+	}
+	later := map[string]bool{}
+	for _, l := range o.Stack.Later[o.Ref.Unit] {
+		later[l.Option] = true
+	}
+	for _, name := range sortedNames(o.Descriptor.CreateOptions) {
+		opt := o.Descriptor.CreateOptions[name]
+		if !opt.Secret || opt.OperatorFile == "" || later[name] || !o.Declares(opt.Var) || !takes(o, name, opt) {
+			continue
+		}
+		file := a.operatorFile(opt, o.Deployment.Slug)
+		b, err := os.ReadFile(file)
+		kept := slices.Contains(o.Instance.Kept, opt.Var)
+		if errors.Is(err, os.ErrNotExist) && !kept {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%s: --%s is kept in %s: %w (stowage-deploy bootstrap brings the operator's files back)", o.Name(), name, file, err)
+		}
+		v := strings.TrimRight(string(b), "\r\n")
+		if strings.TrimSpace(v) == "" {
+			if kept {
+				return fmt.Errorf("%s: --%s is kept in %s, which is empty", o.Name(), name, file)
+			}
+			continue
+		}
+		in[opt.Var] = unit.Value{V: v, Secret: true}
+	}
+	return nil
 }
 
 // laterInputs gives the unit its later variables given so far (the record's marker): a secret one
@@ -706,6 +747,11 @@ func ParseRef(dep *model.Deployment, args []string) (model.Ref, []string, error)
 // Tofu runs OpenTofu itself on a unit's state (stowage-deploy tf <slug> <unit> [<name>] …), with
 // the unit's variables for a command that reads them.
 func (a *App) Tofu(ctx context.Context, slug string, args []string) error {
+	release, err := a.lock(ctx, slug, "tf")
+	if err != nil {
+		return err
+	}
+	defer release()
 	d, err := a.Deployment(ctx, slug)
 	if err != nil {
 		return err

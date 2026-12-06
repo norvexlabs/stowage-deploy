@@ -102,6 +102,28 @@ func TestAnExportIsMarkedByItsTopLevelKey(t *testing.T) {
 	}
 }
 
+// An export's secret is its top-level secrets mapping's, as written (a number's text kept); an
+// empty, null or nested one, one under another key or a file that does not read is not held.
+func TestAnExportsSecretIsItsSecretsKey(t *testing.T) {
+	t.Parallel()
+	for doc, want := range map[string]string{
+		"export: true\nsecrets:\n  ADMIN: s3cret\n":  "s3cret",
+		"export: true\nsecrets:\n  ADMIN: 0123\n":    "0123",
+		"export: true\nsecrets:\n  ADMIN: \"0x1\"\n": "0x1",
+		"export: true\nsecrets:\n  ADMIN: ~\n":       "",
+		"export: true\nsecrets:\n  ADMIN: \"\"\n":    "",
+		"export: true\nsecrets:\n  ADMIN: [a]\n":     "",
+		"export: true\nsecrets:\n  OTHER: s3cret\n":  "",
+		"export: true\nADMIN: s3cret\n":              "",
+		"export: true\nsecrets: [\n":                 "",
+	} {
+		got, ok := ExportSecret([]byte(doc), "ADMIN")
+		if got != want || ok != (want != "") {
+			t.Errorf("%q: %q %v", doc, got, ok)
+		}
+	}
+}
+
 func TestAKeyValueOutputIsReadLineByLine(t *testing.T) {
 	kv := KeyValues("ca_sha256=ab\nnoise\n node_ok=yes \nbad key=x\n=v\n")
 	if len(kv) != 2 || kv["ca_sha256"] != "ab" || kv["node_ok"] != "yes" {

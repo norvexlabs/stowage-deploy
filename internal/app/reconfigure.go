@@ -15,6 +15,11 @@ import (
 // operator file, sealed with the operator's files; a plain one in the settings); then every unit
 // is applied, in order.
 func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
+	release, err := a.lock(ctx, slug, "reconfigure")
+	if err != nil {
+		return err
+	}
+	defer release()
 	dep, err := a.Settled(ctx, slug)
 	if err != nil {
 		return err
@@ -29,8 +34,13 @@ func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
 	if err != nil {
 		return err
 	}
+	given, inArgs, err := splitInputs(given)
+	if err != nil {
+		return err
+	}
 	used := map[string]bool{}
 	var all []*resolved
+	var units []*Opened
 	for _, ref := range refs {
 		inst, _ := dep.Get(ref)
 		if !inst.Applied {
@@ -40,7 +50,8 @@ func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
 		if err != nil {
 			return err
 		}
-		res, err := a.resolveOptions(o, given, nil, used, forReconfigure, true)
+		units = append(units, o)
+		res, err := a.resolveOptions(o, given, nil, used, forReconfigure, true, nil)
 		if err != nil {
 			return err
 		}
@@ -54,6 +65,9 @@ func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
 		for v := range res.later {
 			inst.Given = addOnce(inst.Given, v)
 		}
+		for _, v := range res.kept {
+			inst.Kept = addOnce(inst.Kept, v)
+		}
 		for k, v := range res.values {
 			r.options[k] = v
 		}
@@ -66,6 +80,9 @@ func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
 		}
 	}
 	if err := unknownOptions(given, used); err != nil {
+		return err
+	}
+	if err := giveInputs(slug, units, nil, inArgs, nil); err != nil {
 		return err
 	}
 	if err := writeFiles(all); err != nil {
@@ -177,8 +194,8 @@ func each(slugs []string, what string, fn func(string) error) error {
 }
 
 // Credentials gives the .env credentials to deployments again: per unit, in order,
-// secret_inputs_version raised and the descriptor's sealed resources replaced. A unit powered off
-// is started for it and powered off again.
+// secret_inputs_version raised (a root replaces what depends on it). A unit powered off is started
+// for it and powered off again.
 func (a *App) Credentials(ctx context.Context, slugs []string, all bool) error {
 	slugs, err := a.Targets(ctx, slugs, all)
 	if err != nil {
@@ -188,6 +205,11 @@ func (a *App) Credentials(ctx context.Context, slugs []string, all bool) error {
 		return err
 	}
 	return each(slugs, "credentials given again", func(slug string) error {
+		release, err := a.lock(ctx, slug, "credentials")
+		if err != nil {
+			return err
+		}
+		defer release()
 		dep, err := a.Settled(ctx, slug)
 		if err != nil {
 			return err
@@ -220,21 +242,7 @@ func (r *run) credentials(ref model.Ref) error {
 	if err != nil {
 		return err
 	}
-	addrs, err := o.StateList()
-	if err != nil {
-		return err
-	}
-	inState := map[string]bool{}
-	for _, a := range addrs {
-		inState[a] = true
-	}
-	var replace []string
-	for _, s := range o.Descriptor.Sealed {
-		if inState[s.Resource] {
-			replace = append(replace, s.Resource)
-		}
-	}
-	if !o.Declares("secret_inputs_version") && len(replace) == 0 {
+	if !o.Declares("secret_inputs_version") {
 		ui.Say("%s: its root takes no credential again", o.Name())
 		return nil
 	}
@@ -256,5 +264,5 @@ func (r *run) credentials(ref model.Ref) error {
 		v = x
 	}
 	inst.Settings["secret_inputs_version"] = v + 1
-	return r.applyReplacing(ref, fmt.Sprintf("its credentials given again (secret_inputs_version %d)", v+1), replace)
+	return r.apply(ref, fmt.Sprintf("its credentials given again (secret_inputs_version %d)", v+1))
 }

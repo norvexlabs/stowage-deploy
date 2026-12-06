@@ -24,12 +24,13 @@ variable "secret_inputs_version" {
   type    = number
   default = 1
 }
-# The sealed file the root writes (stands for one: its name alone).
-variable "sealed_file" {
-  type    = string
-  default = null
-}
 variable "zone" { type = string }
+# The release's inputs (--input), never null.
+variable "inputs" {
+  type     = map(string)
+  nullable = false
+  default  = {}
+}
 variable "power" {
   type    = string
   default = "on"
@@ -75,8 +76,10 @@ resource "terraform_data" "firewall" {
   input = var.ssh_sources
 }
 
+# Replaced when secret_inputs_version is raised (`credentials`).
 resource "terraform_data" "credentials" {
-  input = { token = var.alpha_token, version = var.secret_inputs_version }
+  input            = { token = var.alpha_token }
+  triggers_replace = [var.secret_inputs_version]
 }
 
 resource "terraform_data" "install" {
@@ -117,7 +120,11 @@ output "api_key" {
   sensitive = true
 }
 
-# The credentials' record, replaced by `credentials` (a sealed resource of the descriptor).
+# The credentials' record, replaced by `credentials`.
 output "credentials_id" {
   value = terraform_data.credentials.id
+}
+
+output "inputs" {
+  value = var.inputs
 }

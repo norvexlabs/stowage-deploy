@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/norvexlabs/stowage-deploy/internal/remote"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -127,6 +126,11 @@ func (a *App) Upgrade(ctx context.Context, slugs []string, o UpgradeOpts) error 
 
 // upgradeOne is Upgrade of one deployment.
 func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error {
+	release, err := a.lock(ctx, slug, "upgrade")
+	if err != nil {
+		return err
+	}
+	defer release()
 	dep, err := a.Settled(ctx, slug)
 	if err != nil {
 		return err
@@ -182,13 +186,23 @@ func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error 
 	}
 	cr := a.newRun(ctx, cp, stack)
 	defer cr.close()
+	// What the new pins' descriptors refuse, before any box is asked.
+	for _, ref := range moving {
+		un, err := cr.open(ref)
+		if err != nil {
+			return err
+		}
+		if err := keptByOne(un); err != nil {
+			return err
+		}
+	}
 	for _, ref := range moving {
 		if _, err := a.orderChecked(cr, slug, ref, pins[dep.Units[ref.Unit].Product]); err != nil {
 			return err
 		}
 	}
 	if !o.NoBackup {
-		t, skipped, err := a.backupOne(ctx, slug, BackupOpts{})
+		t, skipped, err := a.backupLocked(ctx, slug, BackupOpts{})
 		if err != nil || skipped != "" {
 			return fmt.Errorf("%s: its backup first: %v%s (--no-backup upgrades without it)", slug, err, skipped)
 		}
@@ -338,11 +352,16 @@ func (a *App) Adopt(ctx context.Context, slug string, drop []string) error {
 	for _, d := range drop {
 		ref, rest, ok1 := strings.Cut(d, ": ")
 		addr, k, ok2 := cutLast(rest, ": ")
-		if !ok1 || !ok2 || ref == "" || strings.ContainsAny(ref, " /") || addr == "" || !inputKeyRe.MatchString(k) || k == "tls" {
+		if !ok1 || !ok2 || ref == "" || strings.ContainsAny(ref, " /") || addr == "" || !model.ValidInputKey(k) {
 			return fmt.Errorf("--drop %q: an install's input as adopt names it, '<unit>: <address>: <KEY>'", d)
 		}
 		dropped[d] = true
 	}
+	release, err := a.lock(ctx, slug, "adopt")
+	if err != nil {
+		return err
+	}
+	defer release()
 	matched := map[string]bool{}
 	dep, err := a.Record(ctx, slug)
 	if err != nil {
@@ -469,9 +488,6 @@ func (a *App) providersFor(ctx context.Context, dir, rel string) (string, error)
 	}
 	return p, nil
 }
-
-// inputKeyRe is an install input's key.
-var inputKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // adoptKeeps refuses an adopt's plan that destroys or replaces anything, or that takes away from an
 // install an input its state gives (but one dropped: one the root now gives in secret_inputs_wo,

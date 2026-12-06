@@ -111,18 +111,18 @@ func TestTheBoxesOutputIsPresentAndComplete(t *testing.T) {
 	}
 }
 
-// Rule 5: a power plan changes the boxes' servers alone, in place (and the sealed resources).
+// Rule 5: a power plan changes the boxes' servers alone, in place.
 func TestAPowerPlanChangesOnlyItsServers(t *testing.T) {
 	server := rc("module.hub.cloud_server.vm", "cloud_server", "update")
-	sealed := rc("terraform_data.admin_password", "terraform_data", "update")
+	other := rc("terraform_data.admin_password", "terraform_data", "update")
 	kept := rc("module.hub.stowage_vm_install.vm", "stowage_vm_install", "no-op")
-	if _, err := Check(mustParse(t, planJSON(server+","+sealed+","+kept, `{"hub": `+box+`}`, `{}`)), Power, Expect{Sealed: []string{"terraform_data.admin_password"}}); err != nil {
+	if _, err := Check(mustParse(t, planJSON(server+","+kept, `{"hub": `+box+`}`, `{}`)), Power, Expect{}); err != nil {
 		t.Fatal(err)
 	}
 	for want, res := range map[string]string{
 		"update module.hub.firewall":        server + "," + rc("module.hub.firewall", "cloud_firewall", "update"),
 		"delete,create module.hub.cloud_se": rc("module.hub.cloud_server.vm", "cloud_server", "delete", "create"),
-		"update terraform_data.admin":       server + "," + sealed,
+		"update terraform_data.admin":       server + "," + other,
 	} {
 		_, err := Check(mustParse(t, planJSON(res, `{"hub": `+box+`}`, `{}`)), Power, Expect{})
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "rule 5") {

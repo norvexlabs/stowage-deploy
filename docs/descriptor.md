@@ -38,18 +38,23 @@ create_options:                  # create's options (and reconfigure's) → root
     prefix: <text>               # optional: the value must start with it
     one_of: [<value>]            # optional
     list: false                  # comma-separated → list; added to a template's
+    map: false                   # KEY=VALUE entries, comma-separated or repeated → an object (map(string));
+                                 # merged over a template's key by key, the value given winning
     operator_file: <path>        # optional: kept there, sealed with the operator's files ({slug} expands)
+    generate:                    # optional, a secret with an operator_file: made at the unit's first create
+      length: <n>                # 12 to 128 letters and digits (A-Z, a-z, 0-9)
+      min_upper: 0               # at least so many A-Z
+      min_lower: 0               # at least so many a-z
+      min_digits: 0              # at least so many 0-9
+    from_export: <KEY>           # optional, a secret with an operator_file: taken from the unit's boxes'
+                                 # secrets exports (their `secrets.<KEY>`) by a create from a set and a restore
     unit: <unit>                 # optional: the unit it applies to, when the product has several roots
 
 templates:                       # presets of create options
   <name>:
     description: <text>
-    <option>: <value>
-
-sealed:                          # files a root writes sealed (sops) beside itself
-  - file: "{slug}.<name>"
-    var: <variable>              # the root's variable naming it
-    resource: <address>          # replaced by `credentials` when the file must be written again
+    <option>: <value>            # text; a list of text for a list option; a mapping for a map option
+    inputs: { <KEY>: <value> }   # optional: release inputs (--input), under those given
 
 checks:                          # per box: a command run on the box over SSH (sudo)
   <box>: <command>               # prints KEY=VALUE lines; every key ending in _ok must be "yes"
@@ -76,7 +81,19 @@ handoffs:                        # per handoff of an issuing release (describe -
 
 ## Rules
 
-- A `sealed.file` contains `{slug}`.
+- No option is named `description`, `inputs` or `input`.
+- An option is a list, a map, or neither. A map's keys and values are not empty and hold no `,` or
+  `=`; a key given twice in one command is refused. `prefix` and `one_of` check each value of a
+  list or a map. A secret is neither `one_of` nor a map.
+- `generate` and `from_export` are a secret option's with an `operator_file`, not a list's;
+  `generate` goes with neither `ask` nor `prefix`; its minimums together are at most its length.
+  `from_export` names a key of the release's secrets (upper-case letters, digits and `_`).
+- A template's `inputs` keys are input keys (a letter or `_`, then letters, digits or `_`; not
+  `tls`), each value text. Every scalar of a template is taken as the text written (`18.10` stays
+  `18.10`); a key written twice is refused; a merge key (`<<: *other`, or a list of them) takes
+  another template's keys, its own winning, and with a list the first mapping holding a key giving
+  it; an alias inside what it names, or a template past 10000 values once aliases are expanded, is
+  refused.
 - An `env` or `create_options` variable is never a contract variable (contract rule 3).
 - A template holds no secret option.
 - With one root on a cloud, the boxes in `boxes` are exactly the `installers`; with several, a
@@ -91,3 +108,33 @@ handoffs:                        # per handoff of an issuing release (describe -
   `roots` as `<cloud>/<unit>`.
 - A root is a directory directly under the package, never `modules` (the package's child
   modules): the layout Stowage packages.
+
+## Secret options
+
+A secret option is given to its root as `TF_VAR_<var>` alone, never in a record or a `.tfvars.json`.
+
+- **With an `operator_file`**, it is kept in that file (0600, under the operator's directory, sealed
+  with the operator's files) and given to the root on every run after the one that set it — an
+  upgrade, a power change, `credentials`, a restore —, read from the file: a root may declare the
+  variable `ephemeral` with no default. The record notes the variables a unit was given so
+  (`kept`): such a file not there (a machine `bootstrap` has not brought the files to) is refused,
+  naming `bootstrap`; a file never written is an option never given, the variable left out.
+- **The file holds one value for the deployment** (`{slug}` is its only placeholder), given to every
+  unit that takes the option. A repeated unit's instances would share it: a repeated unit whose
+  root takes such an option is refused by `create`, `add`, `reconfigure` and `upgrade` (`unit
+  <unit> is repeated, and its root takes --<option>, a secret kept in one operator file …`).
+- **Its value at the unit's first create** is, in this order: the one given (`--<option> VALUE`,
+  `@FILE` or `-` with `file_ok`); the file a create taken up kept (a file already there for a new
+  deployment is refused: give the option, or move the file away); `generate`'s, made on this
+  machine (crypto/rand, each character drawn uniformly, the minimums placed, then shuffled;
+  `--<option> generated, kept in <file>` is said); asked on a terminal (`ask: true`). It is never
+  made again: `reconfigure <slug> --<option> …` replaces it.
+- **`from_export: <KEY>`**: a create from a set (`create --from-set`) takes it, for a unit of the
+  set, from the secrets exports of the unit's boxes in the set (`secrets.<KEY>`, as written, its
+  trailing line breaks left out) and
+  writes it to the file; a `restore` writes it there too, before the unit's boxes are made again
+  from their exports, and seals the operator's files after. Refused, before anything changes: the
+  option given beside it at a create from a set; a file already there holding another value (move
+  it away); no export of the unit's boxes holding the key; two holding it with other values.
+- **Without an `operator_file`**, it is given at the run that sets it alone (a first install's join
+  key, say): the root keeps what it needs of it.

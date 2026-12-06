@@ -66,6 +66,11 @@ func ParseImportBox(s string) (ImportBox, error) {
 // AGE_RECIPIENTS; the set's time claimed, set.json written last. It returns the set's time
 // (create --from-set takes it).
 func (a *App) Import(ctx context.Context, slug string, o ImportOpts) (_ string, err error) {
+	release, err := a.lock(ctx, slug, "backup import")
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	if _, err := a.Record(ctx, slug); err == nil {
 		return "", fmt.Errorf("%s exists: its own backups are its sets (an import makes the set of a deployment to make)", slug)
 	} else if !strings.Contains(err.Error(), "no deployment") {

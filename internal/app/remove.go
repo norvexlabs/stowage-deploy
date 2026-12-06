@@ -17,9 +17,14 @@ import (
 
 // Remove removes a deployment (unitName ""), one of its units, or an instance of a repeated unit:
 // each state, in the reverse order, its boxes' protection lifted by an ordinary apply of the whole
-// unit (deletion_protection = false, never -target), then destroyed; its state and sealed files
-// deleted, then its record. The secrets exports and backups are kept.
+// unit (deletion_protection = false, never -target), then destroyed; its state deleted, then its
+// record. The secrets exports and backups are kept.
 func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error {
+	release, err := a.lock(ctx, slug, "remove")
+	if err != nil {
+		return err
+	}
+	defer release()
 	dep, err := a.Deployment(ctx, slug)
 	if err != nil {
 		return err
@@ -220,12 +225,6 @@ func (r *run) removeOne(ref model.Ref) error {
 	}
 	key := r.a.Layout.State(r.dep.Slug, ref.String())
 	for _, k := range []string{key, key + ".tflock", key + ".backup"} {
-		if err := r.a.Store.Delete(r.ctx, k); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-	}
-	for _, s := range o.Descriptor.Sealed {
-		k := r.a.Layout.Sealed(r.dep.Slug, ref.String(), strings.ReplaceAll(s.File, "{slug}", r.dep.Slug))
 		if err := r.a.Store.Delete(r.ctx, k); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}

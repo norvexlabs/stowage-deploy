@@ -512,8 +512,6 @@ type Expect struct {
 	// Exact: the unit is the product's only root on its cloud, so every box of the product is in
 	// its output (made or reserved).
 	Exact bool
-	// Sealed is the descriptor's sealed resources, which a power plan may change too.
-	Sealed []string
 	// Replace is a restore's -replace list: the one thing it may destroy (contract rule 7).
 	Replace []string
 }
@@ -568,10 +566,6 @@ func Check(p *Plan, kind Kind, e Expect) (map[string]Box, error) {
 	}
 	switch kind {
 	case Power:
-		allowed := map[string]bool{}
-		for _, s := range e.Sealed {
-			allowed[s] = true
-		}
 		var other []string
 		for _, rc := range p.ResourceChanges {
 			if !rc.changes() {
@@ -581,9 +575,6 @@ func Check(p *Plan, kind Kind, e Expect) (map[string]Box, error) {
 				continue
 			}
 			if rc.powerAlone(p.Variables["power"].Value) { // every install is in a box's remake (rule 4, above)
-				continue
-			}
-			if allowed[rc.Address] {
 				continue
 			}
 			other = append(other, rc.action()+" "+rc.Address)

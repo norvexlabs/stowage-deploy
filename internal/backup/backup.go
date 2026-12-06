@@ -183,6 +183,23 @@ func IsExport(plain []byte) bool {
 	return ok && v
 }
 
+// ExportSecret is the secret key of a decrypted export (its top-level `secrets` mapping), as
+// written (a scalar's text, 0123 kept so), and whether it holds it: an empty, null or nested value
+// is not held.
+func ExportSecret(plain []byte, key string) (string, bool) {
+	var top struct {
+		Secrets map[string]yaml.Node `yaml:"secrets"`
+	}
+	if err := yaml.Unmarshal(plain, &top); err != nil {
+		return "", false
+	}
+	n, ok := top.Secrets[key]
+	if !ok || n.Kind != yaml.ScalarNode || n.Tag == "!!null" || n.Value == "" {
+		return "", false
+	}
+	return n.Value, true
+}
+
 // KeyValues reads KEY=VALUE lines (a check's, an identity's), every other line ignored.
 func KeyValues(out string) map[string]string {
 	kv := map[string]string{}

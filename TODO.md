@@ -34,8 +34,6 @@ None pending.
 
 ## Later
 
-- **Several operators at once**: a deployment-level lock in the store (a conditional-write object,
-  released on exit, a stale lock naming its holder) around every command that writes the record.
 - **Adding or removing an age recipient**: a command seals the operator archive and the backup
   identity again for the new `AGE_RECIPIENTS`.
 - **Disconnected sites**: `stowage mirror export`/`import` carries the release with its package;

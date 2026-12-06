@@ -356,6 +356,203 @@ func TestACreatesOptionsAndPreflight(t *testing.T) {
 	}
 }
 
+// A generated secret is made at the unit's first create, kept in its operator file (0600), given
+// to its root on every run after (a power change among them), never made again.
+func TestAGeneratedSecretIsMadeOnceAndGivenOnEveryRun(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	if err := fl.createStaged("acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(fl.home, "secrets", "acme.admin")
+	b, err := os.ReadFile(f)
+	st, _ := os.Stat(f)
+	v := strings.TrimSpace(string(b))
+	if err != nil || len(v) != 24 || st.Mode().Perm() != 0o600 {
+		t.Fatalf("%q %v", v, err)
+	}
+	if !fl.adminGiven(v) {
+		t.Fatal("not given at its create")
+	}
+	if err := fl.a.Power(ctx, "acme", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if !fl.adminGiven(v) {
+		t.Fatal("not given by a power change")
+	}
+	if err := fl.a.Power(ctx, "acme", "on"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Create(ctx, "acme", CreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(f); string(again) != string(b) || !fl.adminGiven(v) {
+		t.Fatalf("made again: %q", again)
+	}
+	// The file lost (a machine without bootstrap): refused, never planned without it.
+	if err := os.Remove(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Power(ctx, "acme", "off"); err == nil || !strings.Contains(err.Error(), "--admin-password is kept in "+f) || !strings.Contains(err.Error(), "bootstrap") {
+		t.Fatalf("a kept file lost: %v", err)
+	}
+	writeFile(t, f, string(b))
+	// A repeated unit whose root takes a secret kept in an operator file is refused: its instances
+	// would share the deployment's one file. (alpha, the relay's product, from a copy that takes one.)
+	// Its instance made from a copy that takes none, then the copy changed: reconfigure refuses too.
+	dev := filepath.Join(t.TempDir(), "alpha")
+	if err := os.CopyFS(dev, os.DirFS(filepath.Join(fl.rel.products, "alpha"))); err != nil {
+		t.Fatal(err)
+	}
+	takeKey := func(dir string) {
+		desc := filepath.Join(dir, "stowage-deploy.yaml")
+		db, _ := os.ReadFile(desc)
+		writeFile(t, desc, strings.Replace(string(db), "create_options:\n", "create_options:\n  hub-key: { var: hub_key, secret: true, operator_file: \"secrets/{slug}.hub-key\" }\n", 1))
+		rb, _ := os.ReadFile(filepath.Join(dir, "local", "main.tf"))
+		writeFile(t, filepath.Join(dir, "local", "main.tf"), string(rb)+"\nvariable \"hub_key\" {\n  type      = string\n  sensitive = true\n  default   = null\n}\n")
+	}
+	refused := "unit relay is repeated, and its root takes --hub-key, a secret kept in one operator file"
+	other := filepath.Join(t.TempDir(), "alpha")
+	if err := os.CopyFS(other, os.DirFS(dev)); err != nil {
+		t.Fatal(err)
+	}
+	takeKey(other)
+	err = fl.a.Add(ctx, "acme", "relay", "r2", CreateOpts{Dev: map[string]*model.Dev{"alpha": {RootDir: other}}})
+	if err == nil || !strings.Contains(err.Error(), refused) {
+		t.Fatalf("a repeated unit taking a kept secret: %v", err)
+	}
+	if _, ok := fl.dep("acme").Units["relay"]; ok {
+		t.Fatal("recorded")
+	}
+	if err := fl.a.Add(ctx, "acme", "relay", "r1", CreateOpts{Dev: map[string]*model.Dev{"alpha": {RootDir: dev}}}); err != nil {
+		t.Fatal(err)
+	}
+	takeKey(dev)
+	if err := fl.a.Reconfigure(ctx, "acme", Given{}); err == nil || !strings.Contains(err.Error(), refused) {
+		t.Fatalf("reconfigure: %v", err)
+	}
+}
+
+// --input gives a release's inputs to the units whose root takes `inputs`: a bare one to the one
+// unit concerned, one naming a unit to it; merged over the template's and the recorded ones, KEY=
+// taking one away; recorded, and given on every run. Refused: a key that is not an input's, an
+// --input without =, a key given twice, a bare one with several units concerned, a unit not
+// concerned, one made already at a create.
+func TestReleaseInputsAreRecordedPerUnit(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	inputs := func(ref model.Ref) map[string]any {
+		m, _ := fl.dep("acme").Get(ref)
+		v, _ := m.Settings["inputs"].(map[string]any)
+		if out := fl.outputs("acme", ref)["inputs"]; !sameJSON(out, v) && !(len(v) == 0 && sameJSON(out, map[string]any{})) {
+			t.Fatalf("%s: recorded %v, given %v", ref, v, out)
+		}
+		return v
+	}
+	base := model.Ref{Unit: "base"}
+	for want, in := range map[string][]string{
+		`"1X" is not an input's key`:                    {"1X=a"},
+		`"tls" is not an input's key`:                   {"tls=a"},
+		"--input SITE: [<unit>:]KEY=VALUE":              {"SITE"},
+		"--input SITE: given twice for base":            {"SITE=a", "SITE=b"},
+		"SITE: given twice for base":                    {"SITE=a", "base:SITE=b"},
+		"relay is no unit of this run whose root takes": {"relay:SITE=a"},
+	} {
+		if err := fl.createStaged("acme", Given{"input": in}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v", want, err)
+		}
+	}
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Stack: "staged", Template: "big", Options: Given{"join-key": {"jk-1234"}, "input": {"SITE=home", "URL=http://x/?a=b"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := inputs(base); !sameJSON(got, map[string]any{"MODE": "fast", "SITE": "home", "URL": "http://x/?a=b"}) {
+		t.Fatalf("inputs %v", got)
+	}
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Options: Given{"input": {"base:SITE=x"}}}); err == nil || !strings.Contains(err.Error(), "acme/base is made already with another value: a change is stowage-deploy reconfigure acme --input base:SITE=…") {
+		t.Fatalf("an applied unit's input at a create: %v", err)
+	}
+	// The same create run again (taken up) gives the inputs it recorded: they pass.
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Template: "big", Options: Given{"join-key": {"jk-1234"}, "input": {"SITE=home", "base:URL=http://x/?a=b"}}}); err != nil {
+		t.Fatalf("the same create again: %v", err)
+	}
+	if err := fl.a.Reconfigure(ctx, "acme", Given{"input": {"SITE=", "base:NEW=v"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := inputs(base); !sameJSON(got, map[string]any{"MODE": "fast", "NEW": "v", "URL": "http://x/?a=b"}) {
+		t.Fatalf("reconfigured inputs %v", got)
+	}
+	if err := fl.a.Add(ctx, "acme", "relay", "r1", CreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := inputs(model.Ref{Unit: "relay", Name: "r1"}); len(got) != 0 {
+		t.Fatalf("an instance given others' inputs: %v", got)
+	}
+	if err := fl.a.Reconfigure(ctx, "acme", Given{"input": {"SITE=a"}}); err == nil || !strings.Contains(err.Error(), "--input SITE: units base, relay.r1 take inputs: name one (--input base:SITE=…)") {
+		t.Fatalf("a bare input, two units: %v", err)
+	}
+	if err := fl.a.Reconfigure(ctx, "acme", Given{"input": {"relay.r1:SITE=a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := inputs(model.Ref{Unit: "relay", Name: "r1"}); !sameJSON(got, map[string]any{"SITE": "a"}) {
+		t.Fatalf("the instance's inputs %v", got)
+	}
+}
+
+// A map option: k=v entries, repeated or comma-separated, become a JSON object; a template's map
+// is merged per key, the given value winning; each value checked; a duplicate key, an entry that
+// is not k=v, a value its prefix refuses are refused. A create taken up compares the map; reconfigure
+// replaces it whole.
+func TestAMapOptionIsAnObjectMergedOverItsTemplate(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	for want, labels := range map[string][]string{
+		"key zone given twice":      {"zone=l-b", "zone=l-c"},
+		`"zone" is not <key>=<val`:  {"zone"},
+		`"zone=l-b=c" is not <key>`: {"zone=l-b=c"},
+		`"=l-b" is not <key>`:       {"=l-b"},
+		"zone: it starts with l-":   {"zone=b"},
+	} {
+		err := fl.a.Create(ctx, "acme", CreateOpts{Stack: "staged", Template: "big", Options: Given{"join-key": {"jk-1234"}, "labels": labels}})
+		if err == nil || !strings.Contains(err.Error(), "--labels: "+want) {
+			t.Errorf("%s: got %v", want, err)
+		}
+	}
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Stack: "staged", Template: "big", Options: Given{"join-key": {"jk-1234"}, "labels": {"zone=l-b, team=l-x"}, "tags": {"t2"}, "size": {"small"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fl.dep("acme").Units["base"].Settings["size"]; got != "small" {
+		t.Fatalf("a single value given over the template's: %v", got)
+	}
+	if got := fl.dep("acme").Units["base"].Settings["tags"]; !sameJSON(got, []any{"t1", "t2"}) {
+		t.Fatalf("tags %v", got)
+	}
+	want := map[string]any{"tier": "l-gold", "zone": "l-b", "team": "l-x"}
+	if got := fl.dep("acme").Units["base"].Settings["labels"]; !sameJSON(got, want) {
+		t.Fatalf("labels %v", got)
+	}
+	if got := fl.outputs("acme", model.Ref{Unit: "base"})["labels"]; !sameJSON(got, want) {
+		t.Fatalf("the root's labels %v", got)
+	}
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Options: Given{"labels": {"zone=l-b"}}}); err == nil || !strings.Contains(err.Error(), "another value") {
+		t.Fatalf("another map on a create taken up: %v", err)
+	}
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Options: Given{"labels": {"team=l-x", "zone=l-b,tier=l-gold"}}}); err != nil {
+		t.Fatalf("the same map, in another order: %v", err)
+	}
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Template: "big", Options: Given{"join-key": {"jk-1234"}, "labels": {"zone=l-b, team=l-x"}, "tags": {"t2"}}}); err != nil {
+		t.Fatalf("the same create again, over its template: %v", err)
+	}
+	if err := fl.a.Reconfigure(ctx, "acme", Given{"labels": {"zone=l-c"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fl.dep("acme").Units["base"].Settings["labels"]; !sameJSON(got, map[string]any{"zone": "l-c"}) {
+		t.Fatalf("reconfigured labels %v", got)
+	}
+}
+
 // add makes an instance of a repeated unit, its own state; remove lifts its protection by an
 // ordinary apply (its install refuses a destroy until then) and destroys it, its state and
 // record gone; removing the deployment goes in the reverse order, its exports and backups kept.
@@ -464,5 +661,36 @@ func TestAddInstanceNamesCollide(t *testing.T) {
 	}
 	if i := fl.dep("acme").Units["relay"].Instances["core"]; i == nil || i.Applied {
 		t.Fatalf("applied, or not recorded to be removed: %+v", i)
+	}
+}
+
+// An upgrade to a release whose root, for a repeated unit, takes a secret kept in an operator
+// file is refused before any box is asked or backed up.
+func TestAnUpgradeMakingARepeatedUnitTakeAKeptSecretIsRefused(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	if err := fl.createStaged("acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Add(ctx, "acme", "relay", "r1", CreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(fl.rel.products, "alpha")
+	db, _ := os.ReadFile(filepath.Join(dir, "stowage-deploy.yaml"))
+	writeFile(t, filepath.Join(dir, "stowage-deploy.yaml"), strings.Replace(string(db), "create_options:\n", "create_options:\n  hub-key: { var: hub_key, secret: true, operator_file: \"secrets/{slug}.hub-key\" }\n", 1))
+	rb, _ := os.ReadFile(filepath.Join(dir, "local", "main.tf"))
+	writeFile(t, filepath.Join(dir, "local", "main.tf"), string(rb)+"\nvariable \"hub_key\" {\n  type      = string\n  sensitive = true\n  default   = null\n}\n")
+	fl.rel.publish("alpha", "2026.12.4")
+	if err := fl.a.Release(ctx, "alpha", "2026.12.4", ReleaseOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Upgrade(ctx, []string{"acme"}, UpgradeOpts{}); err == nil || !strings.Contains(err.Error(), "unit relay is repeated, and its root takes --hub-key") {
+		t.Fatalf("got %v", err)
+	}
+	for _, c := range fl.f.Commands("192.0.2.10") {
+		if strings.Contains(c, "updates") || strings.Contains(c, "backup") {
+			t.Fatalf("asked before the refusal: %s", c)
+		}
 	}
 }

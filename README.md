@@ -69,7 +69,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 
 | Command | What it does |
 |---|---|
-| `create`, `add`, `remove` | a deployment, an optional unit or an instance of a repeated one; removed in reverse order |
+| `create`, `add`, `remove` | a deployment, an optional unit or an instance of a repeated one (its options, its release inputs: `--input`); removed in reverse order |
 | `reconfigure`, `credentials` | later values and changed options; the `.env` credentials given again |
 | `release`, `upgrade` | a product's release fetched, its signature checked, pinned by digest; units moved to their pins |
 | `stop`, `start` | power, per unit |
@@ -78,6 +78,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 | `adopt` | a deployment another tool made, taken up at its products' pins |
 | `list`, `show`, `logs`, `templates` | deployments, a deployment's boxes, the runs' logs, the products' templates |
 | `tf` | OpenTofu itself on a unit's state |
+| `unlock` | a deployment's lock, left by a run gone, taken away |
 | `bootstrap` | this machine an operator's again, from the sealed operator files |
 | `version` | this stowage-deploy's version |
 

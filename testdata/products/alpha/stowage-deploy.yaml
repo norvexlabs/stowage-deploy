@@ -15,8 +15,6 @@ templates:
   big:
     description: the large one
     size: large
-sealed:
-  - { file: "{slug}.alpha.sealed", var: sealed_file, resource: terraform_data.credentials }
 handoffs:
   app-kit:
     from: hub

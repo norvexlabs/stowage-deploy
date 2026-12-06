@@ -639,6 +639,15 @@ func TestTemplatesNeedNoCloud(t *testing.T) {
 	if err != nil || len(rows) == 0 {
 		t.Fatalf("%v %v", rows, err)
 	}
+	var gamma string
+	for _, r := range rows {
+		if r.Product == "gamma" {
+			gamma = r.Options
+		}
+	}
+	if gamma != "--input MODE=fast --input SITE=lab --labels tier=l-gold,zone=l-a --size large --tags t1" {
+		t.Fatalf("a map as entries: %q", gamma)
+	}
 }
 
 // tf runs OpenTofu in a working copy of its own, removed after: whatever it writes to its root

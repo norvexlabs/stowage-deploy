@@ -233,6 +233,21 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 			},
 		},
 		{
+			Use: "unlock <slug>", Short: "the deployment's lock, left by a run gone, taken away", Args: cobra.ExactArgs(1),
+			Long: "A run that changes a deployment holds its lock; one stopped before releasing it (killed, its\n" +
+				"machine lost) leaves it, and every command after names its holder. Take it away once that run is\n" +
+				"gone: a run still holding it would share the deployment with the next.",
+			RunE: func(_ *cobra.Command, in []string) error {
+				a, err := loadFlows()
+				if err != nil {
+					return err
+				}
+				return a.Unlock(ctx, in[0], func() (bool, error) {
+					return ui.Confirm("Unlock "+in[0]+"? Only once the run holding it is gone.", yes)
+				})
+			},
+		},
+		{
 			Use: "reconfigure <slug> [options]", Short: "later values, changed options, SSH sources from .env", DisableFlagParsing: true,
 			RunE: func(_ *cobra.Command, in []string) error {
 				p, err := parseArgs(in, nil, nil)

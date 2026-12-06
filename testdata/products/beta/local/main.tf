@@ -4,6 +4,12 @@ terraform {
 
 variable "slug" { type = string }
 variable "zone" { type = string }
+# The release's inputs (--input), never null.
+variable "inputs" {
+  type     = map(string)
+  nullable = false
+  default  = {}
+}
 variable "installers" { type = map(string) }
 variable "release_version" { type = string }
 # Wired from alpha, and held back (null) until analyzer_key is given: both or neither.
@@ -55,4 +61,8 @@ output "boxes" {
 
 output "endpoint_taken" {
   value = var.endpoint
+}
+
+output "inputs" {
+  value = var.inputs
 }

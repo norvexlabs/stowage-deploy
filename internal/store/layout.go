@@ -17,8 +17,8 @@ func (l Layout) Deployment(slug string) string { return l.dir(slug) + "deploymen
 // State is a unit's OpenTofu state (encrypted by OpenTofu).
 func (l Layout) State(slug, ref string) string { return l.dir(slug) + ref + ".tfstate" }
 
-// Sealed is a root's sealed file, kept for its unit's state (a repeated unit's instance its own).
-func (l Layout) Sealed(slug, ref, file string) string { return l.dir(slug) + ref + "." + file }
+// Lock is a deployment's lock: the run changing it holds it.
+func (l Layout) Lock(slug string) string { return l.dir(slug) + "lock" }
 
 // Export is a box's secrets export in the set taken at time: the one its backup is restored into.
 func (l Layout) Export(slug, time, ref, box string) string {

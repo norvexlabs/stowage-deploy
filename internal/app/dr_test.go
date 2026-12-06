@@ -46,12 +46,20 @@ func (fl *flows) armBackups() {
 		}
 		tw.Close()
 		b.Archive = buf.Bytes()
-		b.Export, _ = operator.Seal([]byte("export: true\nsecrets:\n  KEY: "+addr+"\n"), []age.Recipient{op})
+		b.Export, _ = operator.Seal([]byte("export: true\nsecrets:\n  KEY: "+addr+"\n  ADMIN: "+setAdmin+"\n"), []age.Recipient{op})
 		b.Status = fake.Status("2026.12.3")
 	}
 	hub := fl.f.Box("192.0.2.50")
 	hub.Commands["sudo sh -c 'gammactl identity'"] = remote.Result{Stdout: []byte("ca_sha256=aa11\nnode=hub-1\n")}
 	hub.Commands["sudo sh -c 'gammactl check'"] = remote.Result{Stdout: []byte("front_ok=yes\nnode_ok=yes\nversion=1\n")}
+}
+
+// setAdmin is the ADMIN secret every box's export holds (gamma's admin-password takes it).
+const setAdmin = "Adm1nFromTheSet"
+
+// adminGiven is whether gamma's base root was given value as its admin password at its last apply.
+func (fl *flows) adminGiven(value string) bool {
+	return fl.outputs("acme", model.Ref{Unit: "base"})["admin_sha"] == sha(value)
 }
 
 func ids(fl *flows) map[string]any {
@@ -95,8 +103,14 @@ func TestABackupSetAndItsRestore(t *testing.T) {
 		t.Fatal("the operator's files not sealed with the backup")
 	}
 	before := ids(fl)
+	if fl.adminGiven(setAdmin) {
+		t.Fatal("the set's admin password before the restore")
+	}
 	if err := fl.a.Restore(ctx, "acme", RestoreOpts{}); err != nil {
 		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(fl.home, "secrets", "acme.admin")); string(b) != setAdmin+"\n" || !fl.adminGiven(setAdmin) {
+		t.Fatalf("the admin password not the set's after its restore: %q", b)
 	}
 	after := ids(fl)
 	if after["hub_server"] == before["hub_server"] || after["hub_install"] == before["hub_install"] {

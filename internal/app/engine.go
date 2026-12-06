@@ -49,6 +49,8 @@ type run struct {
 	resume bool
 	// fromSet is the set a create makes the deployment from (none: an ordinary run).
 	fromSet *backup.Set
+	// setExports is the boxes of that set, checked, by unit (setBoxes).
+	setExports map[string]map[string]*setBox
 	// restoring, set by a create from set, restores a unit made from its exports.
 	restoring func(model.Ref) error
 	// again is the command that takes a restore under way up (restore --set, create --from-set).

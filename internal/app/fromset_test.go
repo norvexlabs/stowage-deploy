@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,7 +44,7 @@ func oldBackup(t *testing.T, dir, box, release string, old age.Recipient, export
 func importBoxes(t *testing.T, dir string, old age.Recipient, release string, boxes ...string) []ImportBox {
 	var out []ImportBox
 	for _, b := range boxes {
-		archive, exp := oldBackup(t, dir, b, release, old, "export: true\nsecrets:\n  KEY: "+b+"\n")
+		archive, exp := oldBackup(t, dir, b, release, old, "export: true\nsecrets:\n  KEY: "+b+"\n  ADMIN: "+setAdmin+"\n")
 		out = append(out, ImportBox{Ref: model.Ref{Unit: "base"}, Box: b, Archive: archive, Export: exp})
 	}
 	return out
@@ -132,6 +133,16 @@ func TestACreateFromAnImportedSet(t *testing.T) {
 	if err := fl.a.Create(ctx, "acme", CreateOpts{Stack: "staged", FromSet: tm, Dev: map[string]*model.Dev{"gamma": {RootDir: dir}}}); err == nil || !strings.Contains(err.Error(), "--root-dir") {
 		t.Fatalf("a dev create from a set: %v", err)
 	}
+	// gamma's admin-password is the set's (from_export): never given, never another file's.
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Stack: "staged", FromSet: tm, Options: Given{"join-key": {"jk-1234"}, "admin-password": {"Other1234567"}}}); err == nil || !strings.Contains(err.Error(), "--admin-password: acme/base is made from a set, whose export gives it (ADMIN)") {
+		t.Fatalf("a from_export option given: %v", err)
+	}
+	adminFile := filepath.Join(fl.home, "secrets", "acme.admin")
+	writeFile(t, adminFile, "Other1234567\n")
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Stack: "staged", FromSet: tm, Options: Given{"join-key": {"jk-1234"}}}); err == nil || !strings.Contains(err.Error(), adminFile+" holds another value than the set's export gives") {
+		t.Fatalf("another file there: %v", err)
+	}
+	writeFile(t, adminFile, setAdmin+"\n") // the same: taken as it is
 	fl.f.Box("192.0.2.51").RestoreFails = 1
 	if err := fl.a.Create(ctx, "acme", CreateOpts{Stack: "staged", FromSet: tm, Options: Given{"join-key": {"jk-1234"}}}); err == nil || !strings.Contains(err.Error(), "run create acme --from-set "+tm+" again") {
 		t.Fatalf("a restore that failed: %v", err)
@@ -173,6 +184,9 @@ func TestACreateFromAnImportedSet(t *testing.T) {
 	}
 	if !fl.made("acme", model.Ref{Unit: "base"}, "edge") {
 		t.Fatal("the edge not made from its export")
+	}
+	if b, _ := os.ReadFile(adminFile); string(b) != setAdmin+"\n" || !fl.adminGiven(setAdmin) {
+		t.Fatalf("the admin password not the set's: %q", b)
 	}
 	st, _ := fl.outputs("acme", model.Ref{Unit: "base"})["restore"].(map[string]any)
 	if st["pending"] != false || len(st["exported"].([]any)) != 0 {
@@ -579,5 +593,67 @@ func TestARestoreChecksTheUnitItStarts(t *testing.T) {
 	}
 	if fl.outputs("acme", model.Ref{Unit: "base"})["protected"] != true {
 		t.Fatal("its protection lifted")
+	}
+}
+
+// An option's from_export KEY no export of the unit's boxes holds, or that two of them hold with
+// other values, is refused, by a create from the set and by a restore, before anything changes.
+func TestAFromExportKeyIsInTheSetsExports(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	fl.armBackups()
+	dir := t.TempDir()
+	old, _ := age.GenerateX25519Identity()
+	idf := filepath.Join(dir, "old.txt")
+	writeFile(t, idf, old.String()+"\n")
+	for i, c := range []struct{ want, edge, hub string }{
+		{"no secrets export of base's boxes in the set (edge, hub) holds ADMIN", "", ""},
+		{"the exports of base's boxes edge and hub hold ADMIN, each another", "  ADMIN: Adm1nOne\n", "  ADMIN: Adm1nTwo\n"},
+	} {
+		slug, want, exports := fmt.Sprintf("acme%d", i), c.want, []string{c.edge, c.hub}
+		var boxes []ImportBox
+		for i, b := range []string{"edge", "hub"} {
+			d := t.TempDir()
+			archive, exp := oldBackup(t, d, b, "2026.12.3-r1", old.Recipient(), "export: true\nsecrets:\n  KEY: "+b+"\n"+exports[i])
+			boxes = append(boxes, ImportBox{Ref: model.Ref{Unit: "base"}, Box: b, Archive: archive, Export: exp})
+		}
+		tm, err := fl.a.Import(ctx, slug, ImportOpts{Stack: "staged", Identity: idf, Boxes: boxes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fl.a.Create(ctx, slug, CreateOpts{Stack: "staged", FromSet: tm, Options: Given{"join-key": {"jk-1234"}}}); err == nil || !strings.Contains(err.Error(), "--admin-password: "+want) {
+			t.Errorf("%s: got %v", want, err)
+		}
+		if _, err := fl.a.Deployment(ctx, slug); err == nil {
+			t.Fatal("recorded")
+		}
+	}
+	// A restore: the set's exports lack it.
+	if err := fl.createStaged("acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	op, _ := operator.ParseRecipient(fl.a.Env.Get("AGE_RECIPIENTS"))
+	for _, addr := range []string{"192.0.2.50", "192.0.2.51"} {
+		fl.f.Box(addr).Export, _ = operator.Seal([]byte("export: true\nsecrets:\n  KEY: x\n"), []age.Recipient{op})
+	}
+	if err := fl.a.Backup(ctx, []string{"acme"}, BackupOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	before := ids(fl)
+	if err := fl.a.Restore(ctx, "acme", RestoreOpts{}); err == nil || !strings.Contains(err.Error(), "acme/base: --admin-password: no secrets export of base's boxes in the set (edge, hub) holds ADMIN") {
+		t.Fatalf("got %v", err)
+	}
+	if d := fl.dep("acme"); d.Restore != nil || !sameJSON(ids(fl), before) {
+		t.Fatalf("changed: %+v", d.Restore)
+	}
+}
+
+// An export's value is the secret as an operator file reads back: a block scalar's line break left out.
+func TestAnExportValueKeepsNoLineBreak(t *testing.T) {
+	t.Parallel()
+	v, err := exportValue("base", map[string]*setBox{"hub": {export: "export: true\nsecrets:\n  ADMIN: |\n    s3cret\n"}}, "ADMIN")
+	if err != nil || v != "s3cret" {
+		t.Fatalf("%q %v", v, err)
 	}
 }
