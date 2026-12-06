@@ -3,6 +3,22 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.2.2]
+
+- A `take` handoff gives the box's `vm kit take` the public key beside `SSH_KEY_FILE`, which it
+  takes: given the private key, it logged in with this user's default SSH keys instead, which a
+  box need not admit, and the handoff failed (`Permission denied (publickey)`).
+- `remove` lifts the protection of every unit it removes before it destroys any: a unit whose
+  install handoff's issuer comes after it in the stack kept its box made only while the issuer was
+  there, so removing the issuer first left the unit's protection lift planning its install
+  destroyed, which the provider refuses, and every retry stopped there. A remove is recorded as
+  under way before its first lift, and the record drops the units only once every one is
+  destroyed: until a remove takes it up, every command that applies or backs the deployment up is
+  refused, naming it.
+- `remove <slug> <unit>` is refused while a unit that stays took a kit the unit removed issued:
+  that unit's next apply would plan the kit's box destroyed.
+- A take refuses an `SSH_KEY_FILE` that ends in `.pub`, naming the path without it.
+
 ## [0.2.1] - 2026-12-06
 
 - Every item of `RELEASE_PUBLIC_KEY_FILES` written `~/…` is taken from the home directory: before,

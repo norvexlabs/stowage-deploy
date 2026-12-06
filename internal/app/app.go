@@ -219,8 +219,9 @@ func (a *App) Deployment(ctx context.Context, slug string) (*model.Deployment, e
 	return d, nil
 }
 
-// Settled is a deployment no restore and no create from a set leaves under way: what every command
-// that applies or backs it up needs (the one under way takes it up; remove removes it whatever it is).
+// Settled is a deployment no remove, no restore and no create from a set leaves under way: what
+// every command that applies or backs it up needs (the one under way takes it up; remove removes it
+// whatever it is).
 func (a *App) Settled(ctx context.Context, slug string) (*model.Deployment, error) {
 	d, err := a.Deployment(ctx, slug)
 	if err != nil {
@@ -232,6 +233,9 @@ func (a *App) Settled(ctx context.Context, slug string) (*model.Deployment, erro
 // settled is d, unless a restore or a create from a set is under way on it, or stopped at a box
 // that was not its set's own (Restore.NotItself): the refusal names the way on.
 func settled(d *model.Deployment) (*model.Deployment, error) {
+	if p := d.Removing; p != nil {
+		return nil, fmt.Errorf("%s: a remove is under way (some of its boxes' protection may be lifted, some destroyed): %s takes it up", d.Slug, p.Command(d.Slug))
+	}
 	if p := d.Restore; p != nil {
 		what := map[bool]string{true: "create", false: "restore"}[p.Create]
 		if p.NotItself != "" {

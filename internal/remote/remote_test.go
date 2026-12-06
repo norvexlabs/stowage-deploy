@@ -57,6 +57,40 @@ func fakeSSH(t *testing.T, gBody string) SSH {
 printf '%s\n' "$@" > "$0.args"; cat > /dev/null; echo out; echo err >&2; exit "${FAKE_EXIT:-0}"`)}
 }
 
+// A take names the public key beside the private one the boxes admit: `vm kit take --ssh-key`
+// takes a public key file and gives ssh the private key beside it, and gives ssh no key at all
+// for a path that does not end in .pub.
+func TestATakeNamesThePublicKeyBesideThePrivateOne(t *testing.T) {
+	t.Parallel()
+	args := TakeArgs(Target{Address: "192.0.2.10", User: "ops", KeyFile: "/keys/ops", HostKey: "192.0.2.10 ssh-ed25519 AAAA"})
+	for n, a := range args {
+		if a == "--ssh-key" {
+			if n+1 >= len(args) || args[n+1] != "/keys/ops.pub" {
+				t.Fatalf("--ssh-key is not the public key beside /keys/ops: %q", args)
+			}
+			return
+		}
+	}
+	t.Fatalf("no --ssh-key: %q", args)
+}
+
+// A take refuses an SSH_KEY_FILE that is the .pub itself, or a path ssh would expand, before the
+// ctl runs: naming the variable, never the .pub.pub the take would give.
+func TestATakeRefusesAKeyFileThatIsThePublicKey(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ctl := script(t, dir, "alpha-stow", `touch "$0.ran"`)
+	for k, want := range map[string]string{"/keys/ops.pub": "set SSH_KEY_FILE=/keys/ops", "/keys/%h": `reads '%' in a key's path`} {
+		err := (Ctl{}).Take(context.Background(), ctl, Target{Address: "192.0.2.10", User: "ops", KeyFile: k, HostKey: "x"}, []byte("K"), "c")
+		if err == nil || !strings.Contains(err.Error(), "SSH_KEY_FILE "+k) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", k, err, want)
+		}
+	}
+	if _, err := os.Stat(ctl + ".ran"); err == nil {
+		t.Fatal("the ctl ran")
+	}
+}
+
 // ssh's own failure (255) is the link's, never the command's; any other status is the command's.
 func TestSSHTellsTheLinkFromTheCommand(t *testing.T) {
 	s := fakeSSH(t, "exit 0")

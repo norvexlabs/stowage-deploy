@@ -129,8 +129,7 @@ func (s SSH) Stream(ctx context.Context, t Target, cmd string, stdin io.Reader, 
 	if err != nil {
 		return Result{}, err
 	}
-	// ssh expands % and $ in an option's value, and reads " and \ as quoting.
-	if t.User == "" || strings.ContainsAny(t.KeyFile, `%$"\`) || strings.HasPrefix(t.Address, "-") || strings.HasPrefix(t.User, "-") {
+	if t.User == "" || keyPathChar(t.KeyFile) >= 0 || strings.HasPrefix(t.Address, "-") || strings.HasPrefix(t.User, "-") {
 		return Result{}, fmt.Errorf("ssh %s@%s with key %s: a user, an address that is no option, and a key file whose path holds no %%, $, \" or \\", t.User, t.Address, t.KeyFile)
 	}
 	dir, err := os.MkdirTemp("", "stowage-deploy-ssh-")
@@ -300,19 +299,31 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// keyPathChar is the index of the first character ssh reads in a key file's path (it expands % and $
+// in an option's value, and reads " and \ as quoting), or -1.
+func keyPathChar(path string) int { return strings.IndexAny(path, `%$"\`) }
+
 // Ctl is `<ctl_path> vm kit take` run here.
 type Ctl struct{}
 
 // TakeArgs is the argument list of a take: the host, the kit on standard input, the code on file
-// descriptor 3, the link's settings. No secret is in it.
+// descriptor 3, the link's settings. No secret is in it. `vm kit take --ssh-key` names the public
+// key, and ssh is given the private key beside it (its name without .pub): t.KeyFile is that
+// private key.
 func TakeArgs(t Target) []string {
 	return []string{"vm", "kit", "take", t.Address, "-", "--kit-code-file", "/dev/fd/3",
-		"--known-hosts-line", t.HostKey, "--user", t.User, "--ssh-key", t.KeyFile, "--no-input"}
+		"--known-hosts-line", t.HostKey, "--user", t.User, "--ssh-key", t.KeyFile + ".pub", "--no-input"}
 }
 
 // Take runs ctlPath with TakeArgs: the kit on its standard input, the code written to a pipe it
 // reads as file descriptor 3.
 func (Ctl) Take(ctx context.Context, ctlPath string, t Target, kit []byte, code string) error {
+	if priv, ok := strings.CutSuffix(t.KeyFile, ".pub"); ok {
+		return fmt.Errorf("SSH_KEY_FILE %s: the private key the boxes admit, not its .pub: set SSH_KEY_FILE=%s", t.KeyFile, priv)
+	}
+	if i := keyPathChar(t.KeyFile); i >= 0 {
+		return fmt.Errorf("SSH_KEY_FILE %s: ssh reads %q in a key's path: move the key to a path without %%, $, \" or \\", t.KeyFile, t.KeyFile[i])
+	}
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err

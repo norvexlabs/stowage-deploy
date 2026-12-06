@@ -26,6 +26,39 @@ type Deployment struct {
 	Unproven []string `json:"unproven,omitempty"`
 	// Restore is a restore under way: the set it restores from, and the units restored already.
 	Restore *Restore `json:"restore,omitempty"`
+	// Removing is a remove under way: what it removes, and the handoffs it forgets once every unit
+	// it removes is destroyed.
+	Removing *Removing `json:"removing,omitempty"`
+}
+
+// Removing is a remove under way, written before its first lift: every other command that applies
+// or backs the deployment up is refused until a remove takes it up.
+type Removing struct {
+	// Unit and Name are the unit and instance removed; Unit "" is the whole deployment.
+	Unit string `json:"unit,omitempty"`
+	Name string `json:"name,omitempty"`
+	// Forget is the handoffs (<unit>[.<name>]:<handoff>) the removed units issued or whose target
+	// box they held, found while their states were whole.
+	Forget []string `json:"forget,omitempty"`
+}
+
+// Command is the remove that takes r up.
+func (r *Removing) Command(slug string) string {
+	return strings.TrimSpace(strings.Join([]string{"remove", slug, r.Unit, r.Name}, " "))
+}
+
+// ForgetKey forgets a handoff by its key (<unit>[.<name>]:<handoff>): taken, and unproven.
+func (d *Deployment) ForgetKey(key string) {
+	drop := func(l []string) []string {
+		var out []string
+		for _, x := range l {
+			if x != key {
+				out = append(out, x)
+			}
+		}
+		return out
+	}
+	d.Taken, d.Unproven = drop(d.Taken), drop(d.Unproven)
 }
 
 // Restore is a restore under way: from its set, by restore or by a create from the set.
@@ -65,17 +98,7 @@ func (d *Deployment) SetUnproven(ref Ref, handoff string, unproven bool) {
 }
 
 // Forget drops the record of a handoff of ref's: taken, and proven or not.
-func (d *Deployment) Forget(ref Ref, handoff string) {
-	key := ref.String() + ":" + handoff
-	var taken []string
-	for _, t := range d.Taken {
-		if t != key {
-			taken = append(taken, t)
-		}
-	}
-	d.Taken = taken
-	d.SetUnproven(ref, handoff, false)
-}
+func (d *Deployment) Forget(ref Ref, handoff string) { d.ForgetKey(ref.String() + ":" + handoff) }
 
 func contains(l []string, s string) bool {
 	for _, x := range l {

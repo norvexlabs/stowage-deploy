@@ -61,6 +61,10 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 		return err
 	}
 	if resume {
+		if dep.Removing != nil {
+			_, err := settled(dep)
+			return err
+		}
 		if p := dep.Restore; p != nil && p.NotItself != "" {
 			_, err := settled(dep) // its set is not of these boxes: never restored again
 			return err

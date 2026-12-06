@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/norvexlabs/stowage-deploy/internal/model"
@@ -76,16 +78,77 @@ func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error
 		_, err := settled(dep)
 		return fmt.Errorf("%w (a unit or an instance is removed once it is done; remove %s removes the whole deployment)", err, slug)
 	}
+	if p := dep.Removing; p != nil && unitName != "" && (p.Unit != unitName || p.Name != instance) {
+		return fmt.Errorf("%s: a remove is under way: %s takes it up", slug, p.Command(slug))
+	}
+	if unitName != "" {
+		if err := r.keptByKit(gone[0]); err != nil {
+			return err
+		}
+	}
 	var files []string
 	if unitName == "" {
 		if files, err = r.operatorFiles(); err != nil {
 			return err
 		}
 	}
+	// A unit's inputs name the kits other units issued it (a taken kit keeps its box made), read
+	// from the record while the issuer is in it: so the remove is recorded as under way first, with
+	// the handoffs it forgets found while every state is whole; then every unit's protection is
+	// lifted before any is destroyed; the record drops the units and their handoffs only once every
+	// one is destroyed. A remove stopped while destroying found every protection lifted already: its
+	// next run lifts and destroys what is left (a unit destroyed already holds nothing, and is
+	// skipped).
+	forget := map[string]bool{}
+	if dep.Removing != nil {
+		for _, k := range dep.Removing.Forget {
+			forget[k] = true
+		}
+	}
 	for _, ref := range gone {
-		if err := r.removeOne(ref); err != nil {
+		hs, err := r.targeting(ref)
+		if err != nil {
+			return err
+		}
+		for _, h := range hs {
+			forget[h[0]+":"+h[1]] = true
+		}
+	}
+	before := dep.Removing
+	dep.Removing = &model.Removing{Unit: unitName, Name: instance, Forget: slices.Sorted(maps.Keys(forget))}
+	if err := r.put(); err != nil {
+		return err
+	}
+	lifted := map[string]unit.Inputs{}
+	var done []string
+	for _, ref := range gone {
+		in, ran, err := r.liftOne(ref)
+		if err != nil {
+			if len(done) > 0 {
+				return fmt.Errorf("%w (%s: protection lifted already; remove it again once that is fixed)", err, strings.Join(done, ", "))
+			}
+			if before == nil {
+				// Nothing destroyed: no remove under way (the next ordinary apply protects again what this
+				// failed lift may have lifted).
+				dep.Removing = nil
+				if perr := r.put(); perr != nil {
+					return errors.Join(err, perr)
+				}
+			}
 			return fmt.Errorf("%w (remove it again once that is fixed)", err)
 		}
+		lifted[ref.String()] = in
+		if ran {
+			done = append(done, ref.String())
+		}
+	}
+	for _, ref := range gone {
+		if err := r.removeOne(ref, lifted[ref.String()]); err != nil {
+			return fmt.Errorf("%w (remove it again once that is fixed)", err)
+		}
+	}
+	if err := r.forgetAll(gone); err != nil {
+		return err
 	}
 	if unitName == "" {
 		if err := a.Store.Delete(ctx, a.Layout.Deployment(slug)); err != nil {
@@ -196,30 +259,74 @@ func (r *run) targeting(ref model.Ref) ([][2]string, error) {
 	return out, nil
 }
 
-// removeOne removes one state: protection lifted, destroyed, its objects deleted, its record gone.
-func (r *run) removeOne(ref model.Ref) error {
+// keptByKit refuses to remove ref alone while a unit that stays took a kit ref issued: that unit's
+// inputs name the kit only while its issuer is recorded, and without it the unit's next apply would
+// plan the box the kit installed destroyed.
+func (r *run) keptByKit(ref model.Ref) error {
+	for _, key := range r.dep.Taken {
+		from, name, _ := strings.Cut(key, ":")
+		if from != ref.String() {
+			continue
+		}
+		o, err := r.open(ref)
+		if err != nil {
+			return err
+		}
+		h, ok := o.Descriptor.Handoffs[name]
+		if !ok || h.Mode != "install" {
+			continue
+		}
+		to, err := r.targetOf(o, h)
+		if errors.Is(err, errNoTarget) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%s: the unit that took the kit %s issued (%s): %w", r.dep.Slug, ref, name, err)
+		}
+		if to != ref {
+			fix := fmt.Sprintf("remove the whole deployment (remove %s)", r.dep.Slug)
+			if su := r.stack.Units[to.Unit]; su.Optional || su.Repeated {
+				fix = fmt.Sprintf("remove %s first, or %s", to, fix)
+			}
+			return fmt.Errorf("%s: %s took the kit %s issued (%s), which keeps its box %s made: %s", r.dep.Slug, to, ref, name, h.To, fix)
+		}
+	}
+	return nil
+}
+
+// liftOne lifts one state's protection by an ordinary apply, and returns the inputs it gave, which
+// its destroy gives too (nil when the state holds nothing), and whether the lift ran (a root that
+// declares deletion_protection).
+func (r *run) liftOne(ref model.Ref) (unit.Inputs, bool, error) {
+	o, err := r.open(ref)
+	if err != nil {
+		return nil, false, err
+	}
+	addrs, err := o.StateList()
+	if err != nil || len(addrs) == 0 {
+		return nil, false, err
+	}
+	in, err := r.lifted(o)
+	if err != nil {
+		return nil, false, err
+	}
+	if !o.Declares("deletion_protection") {
+		return in, false, nil
+	}
+	if _, err := o.Change(in, unit.PlanOpts{Expect: o.Expect()}, "its protection lifted"); err != nil {
+		return nil, false, err
+	}
+	return in, true, nil
+}
+
+// removeOne removes one state, its protection lifted by liftOne (which gave in): destroyed, its
+// objects deleted. Its record stays until forgetAll.
+func (r *run) removeOne(ref model.Ref, in unit.Inputs) error {
 	o, err := r.open(ref)
 	if err != nil {
 		return err
 	}
-	forget, err := r.targeting(ref)
-	if err != nil {
-		return err
-	}
-	addrs, err := o.StateList()
-	if err != nil {
-		return err
-	}
-	if len(addrs) > 0 {
-		in, err := r.lifted(o)
-		if err != nil {
-			return err
-		}
-		if o.Declares("deletion_protection") {
-			if _, err := o.Change(in, unit.PlanOpts{Expect: o.Expect()}, "its protection lifted"); err != nil {
-				return err
-			}
-		}
+	if in != nil {
 		if _, err := o.Change(in, unit.PlanOpts{Kind: plan.Destroy}, "destroyed"); err != nil {
 			return err
 		}
@@ -235,25 +342,27 @@ func (r *run) removeOne(ref model.Ref) error {
 	} else if msg != "" {
 		ui.Ok("%s: %s", o.Name(), msg)
 	}
-	u := r.dep.Units[ref.Unit]
-	if ref.Name != "" {
-		delete(u.Instances, ref.Name)
-	} else {
-		delete(r.dep.Units, ref.Unit)
+	return nil
+}
+
+// forgetAll drops the removed units from the record, with the handoffs the remove under way
+// forgets, once every one is destroyed; the remove is no longer under way.
+func (r *run) forgetAll(gone []model.Ref) error {
+	for _, k := range r.dep.Removing.Forget {
+		r.dep.ForgetKey(k)
 	}
-	for _, f := range forget {
-		for _, from := range append(r.dep.Refs(), ref) {
-			if from.String() == f[0] {
-				r.dep.Forget(from, f[1])
-			}
+	r.dep.Removing = nil
+	for _, ref := range gone {
+		if ref.Name != "" {
+			delete(r.dep.Units[ref.Unit].Instances, ref.Name)
+		} else {
+			delete(r.dep.Units, ref.Unit)
 		}
+		delete(r.opened, ref.String())
+		delete(r.state, ref.String())
 	}
-	delete(r.opened, ref.String())
-	delete(r.state, ref.String())
 	if len(r.dep.Units) > 0 {
-		if err := r.put(); err != nil {
-			return err
-		}
+		return r.put()
 	}
 	return nil
 }

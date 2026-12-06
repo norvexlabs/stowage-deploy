@@ -25,7 +25,7 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 |---|---|
 | `create <slug> [--stack S] [--location L] [-t\|--template T] [--with <unit>] [--from-set <time>] [--product P --root-dir D] [--input [<unit>:]KEY=VALUE]… [options]` | units in order; `repeated` units and optional units not named are left out. Handoffs run between applies (below). `later` values are left out. A unit takes the options its root on the cloud declares the variable of, and those a handoff of its product answers with: an option given that no unit takes is refused, and an `ask: true` option is asked only of a unit that takes it. `--input`: [Release inputs](#release-inputs). `--from-set` ([A deployment made from a set](#a-deployment-made-from-a-set)) |
 | `add <slug> <unit> [<name>] [--input [<unit>:]KEY=VALUE]… [options]` | an optional unit, or one instance of a repeated unit |
-| `remove <slug> [<unit> [<name>]]` | the deployment, a unit or an instance: protection lifted, destroyed in reverse order; asks for the slug typed back |
+| `remove <slug> [<unit> [<name>]]` | the deployment, a unit or an instance: recorded as under way first, then every unit's protection lifted (an ordinary apply each, in reverse order), then each destroyed in reverse order, then the record drops them; asks for the slug typed back. While a remove is under way (one stopped, its error naming the units whose protection is lifted already), every command that applies or backs the deployment up is refused (`a remove is under way …: remove <slug> [<unit> [<name>]] takes it up`), as is another unit's remove. A unit is not removed alone while a unit that stays took a kit it issued (`<unit> took the kit <it> issued (<handoff>), which keeps its box <box> made`): remove that unit first when it is optional, or the whole deployment |
 | `reconfigure <slug> [--input [<unit>:]KEY=VALUE]… [options]` | `later` values (a secret one into its option's operator file, sealed; the variable added to `given`), changed options (a map's or a list's given whole) and release inputs; SSH sources from `.env`; every unit applied, powered-off units left off |
 | `credentials <slug>… \| --all` | the `.env` credentials given again: `secret_inputs_version` raised (a root replaces what depends on it), per unit whose root declares it |
 | `rekey <slug>… \| --all` | every state written again with `STATE_PASSPHRASE`, those written with `STATE_PASSPHRASE_OLD` read with it; with `--all`, once every one is, `STATE_PASSPHRASE_OLD` taken out of `.env`; the operator's files sealed again ([Rotating the state passphrase](#rotating-the-state-passphrase)); refused when `STATE_PASSPHRASE_OLD` is not set |
@@ -75,8 +75,11 @@ Details:
   ["<unit>[.<name>]:<handoff>"]`.
 - **Take.** The target unit is refreshed first (`apply -refresh-only -auto-approve`), so
   `ctl_path` is this machine's. Then `<ctl_path> vm kit take <host> - --kit-code-file /dev/fd/3
-  --known-hosts-line … --user … --ssh-key … --no-input`, the kit on stdin and its code on fd 3,
-  never in argv or the environment.
+  --known-hosts-line … --user … --ssh-key <SSH_KEY_FILE>.pub --no-input`, the kit on stdin and its
+  code on fd 3, never in argv or the environment: the ctl's `--ssh-key` takes the public key file
+  and logs in with the private key beside it, `SSH_KEY_FILE`. Before the ctl runs, an
+  `SSH_KEY_FILE` that ends in `.pub` is refused (`set SSH_KEY_FILE=<it without .pub>`), as is one
+  whose path holds `%`, `$`, `"` or `\`, which ssh would read.
 - **Kit files** go in the system temp directory (0700 directory, 0600 file), removed after the
   apply.
 - **`kit check`** that cannot reach the box counts as unknown (`2`).

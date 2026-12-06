@@ -378,6 +378,10 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 	if err != nil {
 		return err
 	}
+	if dep.Removing != nil {
+		_, err := settled(dep)
+		return err
+	}
 	if dep.IsDev() {
 		return fmt.Errorf("%s was made from a local package directory (--root-dir): no restore", slug)
 	}
