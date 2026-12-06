@@ -191,8 +191,9 @@ each deployment's lock in turn; `upgrade`'s backup runs under its lock. `list`, 
 
 Each provider a root's `required_providers` names that is in no registry (`norvexlabs/stowage`)
 must be pinned to one exact version. It is installed into `.cache/mirror`, checked as its
-README says: the key from `keys/norvexlabs-gpg-public.asc` at the release tag, its fingerprint
-pinned in the tool, `gpgv` against that key alone, then the zip against `SHA256SUMS`. Every unit
+README says: the key from `keys/norvexlabs-gpg-public.asc` at the release tag, read by `gpg` (in
+a keyring of its own, removed after) and its fingerprint compared with the one pinned in the tool,
+`gpgv` against that key alone, then the zip against `SHA256SUMS`. Every unit
 runs with `TF_CLI_CONFIG_FILE=.cache/tofu/cli.tfrc`, which serves the mirror.
 
 ## Bootstrap

@@ -15,7 +15,10 @@ released (a pushed `v*` tag publishes it).
   States and records in the cloud's bucket or in a directory of the operator's machine. The
   operators' age keys (`AGE_RECIPIENTS`, 1 to 15) are post-quantum (`age1pq1…`) or classic,
   never both; the backup identity is made of their kind and keeps it, so keys of the other kind
-  are refused for that store. Not yet proven on a cloud.
+  are refused for that store.
+- Run live on TrueNAS SCALE: a release pinned, created, checked, backed up, upgraded and removed
+  (states on the operator's machine), and deployments made fresh and made again from an imported
+  set. Not yet run on Scaleway.
 - A create option may be a map (`map: true`, `KEY=VALUE` entries, merged over a template's key by
   key). A secret option kept in an operator file is given to its root on every run; it may be
   generated at the unit's first create (`generate`: length and minimums of upper-case letters,

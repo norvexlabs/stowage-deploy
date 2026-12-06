@@ -1,0 +1,33 @@
+# The fictional product notes (Stowage's examples/minimal) as stowage-deploy runs it in
+# docs/demo/record.sh: one box, app, on TrueNAS SCALE, installed from a site's mirror.
+format: 1
+product: notes
+location_var:
+  truenas: pool
+roots:
+  truenas: truenas
+installers:
+  app: notes-installer
+
+env:
+  NOTES_REGISTRY:                  # the mirror's prefix the box installs from
+    var: registry
+    optional: true
+    with: [NOTES_REGISTRY_CA_FILE]
+  NOTES_REGISTRY_CA_FILE:          # a PEM file: the mirror's certificate authority
+    var: registry_ca_base64
+    file: base64
+    optional: true
+
+create_options:
+  address:                         # the VM's static IPv4 address with its prefix
+    var: address
+    ask: true
+
+templates:
+  demo:
+    description: one notes VM, its administrator named
+    inputs: { ADMIN_EMAIL: admin@notes.test }
+
+closed_ports:
+  app: [5432]                      # the database answers on the VM alone

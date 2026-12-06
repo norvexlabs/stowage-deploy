@@ -7,8 +7,9 @@ creates, checks, powers, reconfigures, upgrades, backs up, restores and removes 
 product: a product says what it needs in its `stowage-deploy.yaml`, and an operator says which
 units make a deployment in a stack.
 
-**Status:** pre-1.0, built and tested offline (real OpenTofu against fake boxes and fake signed
-releases); not yet proven on a cloud. What comes next: [TODO.md](TODO.md).
+**Status:** pre-1.0. Tested offline (real OpenTofu against fake boxes and fake signed releases),
+and run live on TrueNAS SCALE: the whole cycle below (states on the operator's machine), and
+deployments made fresh and made again from an imported backup set; not yet run on Scaleway. What comes next: [TODO.md](TODO.md).
 
 ## The stack, end to end
 
@@ -21,6 +22,16 @@ handoff kits, each one a `<short>-stow` verb over SSH. It takes each product's r
 signed release (`stowage fetch`), reads the boxes the roots make through their `boxes` output
 (the [root contract](docs/contract.md)), and decides nothing about a release itself.
 
+## In two minutes
+
+<p align="center">
+  <img src="docs/img/demo.gif" alt="stowage-deploy on a TrueNAS SCALE VM: release notes 1.0.0, create (its plan shown and confirmed), check, backup, release 1.0.1 and upgrade, show, check (the box at 1.0.1), remove (the slug typed back), list" width="820">
+  <br><sub>One cycle of a fictional product, notes, on a throwaway TrueNAS SCALE VM: a release
+  pinned, the deployment made from its plan, checked, backed up, upgraded to the next release
+  (a backup set first), removed. Real runs; the waits are cut. Recorded with
+  <a href="docs/demo/">docs/demo</a>.</sub>
+</p>
+
 ## What it needs
 
 On the operator's machine:
@@ -28,7 +39,7 @@ On the operator's machine:
 - [OpenTofu](https://opentofu.org) 1.13 or later (`tofu` on the path);
 - Stowage's `stowage` 0.58.1 or later, for `stowage resolve` and `stowage fetch` (`STOWAGE` in
   `.env` names another binary);
-- `ssh` (OpenSSH), and `gpgv` for the OpenTofu providers a root needs from GitHub
+- `ssh` (OpenSSH), and `gpg` and `gpgv` (GnuPG) for the OpenTofu providers a root needs from GitHub
   ([The provider mirror](docs/operations.md#the-provider-mirror));
 - a cloud account: Scaleway, or a TrueNAS SCALE host with an S3-compatible store
   ([Clouds](docs/operations.md#clouds)); or `STATE_STORE=local` to keep states on this machine;
@@ -108,6 +119,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 | `internal/remote`, `internal/backup`, `internal/operator`, `internal/store`, `internal/provider` | SSH, backup sets, the sealed operator files, the store, the clouds |
 | `testdata/` | fictional products, roots and stacks; Stowage's machine objects (`testdata/machine`) |
 | `test/` | the hooks' test, `stack-sync.sh` |
+| `docs/demo/` | how `docs/img/demo.gif` is recorded: a real cycle on a throwaway TrueNAS VM (`record.sh`, the tape, the fictional product's OpenTofu root and descriptor) |
 
 ## Building and testing
 
