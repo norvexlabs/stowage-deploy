@@ -10,15 +10,16 @@ units make a deployment in a stack.
 **Status:** pre-1.0, built and tested offline (real OpenTofu against fake boxes and fake signed
 releases); not yet proven on a cloud. What comes next: [TODO.md](TODO.md).
 
-## Its place in the stack
+## The stack, end to end
 
-stowage-deploy is the top layer: it runs **stacks** of products from an operator's machine. It
-applies each unit's OpenTofu root in order, giving one root's outputs to the next, and keeps the
-states, records and backups in its store. It also runs what OpenTofu does not: checks, backups,
-restores and handoff kits, each one a `<short>-stow` verb over SSH. It takes each product's roots
-from its signed release (`stowage fetch`), reads the boxes the roots make through their `boxes`
-output (the [root contract](docs/contract.md)), and decides nothing about a release itself. The
-whole stack, Stowage to stowage-deploy, is drawn in [Stowage's README](https://github.com/norvexlabs/stowage#the-stack-end-to-end).
+<p align="center"><a href="https://github.com/norvexlabs/stowage"><img src="docs/img/stack-1.svg" alt="1. Stowage, package and run: builds a product once, signs it and publishes it; its installer runs it on Docker, Kubernetes or a VM, and keeps caring for it" width="210"></a><a href="https://github.com/norvexlabs/terraform-provider-stowage"><img src="docs/img/stack-2.svg" alt="2. OpenTofu provider, declare it: makes an install part of your infrastructure code, beside the machine or cluster it runs on" width="210"></a><a href="https://github.com/norvexlabs/terraform-stowage-vm"><img src="docs/img/stack-3.svg" alt="3. VM module, one machine: turns a product into one ready VM on a cloud, written once for every product and every cloud" width="210"></a><a href="https://github.com/norvexlabs/stowage-deploy"><img src="docs/img/stack-4.svg" alt="4. stowage-deploy, whole stacks (you are here): deploys several products together from one command, then backs them up, upgrades and restores them" width="172"></a><br><sub>Each box links to its project. Use only what you need: each project works alone, on top of the ones before it.</sub></p>
+
+**stowage-deploy is the top layer: whole stacks.** From an operator's machine it applies each
+unit's OpenTofu root in order, giving one root's outputs to the next, and keeps the states,
+records and backups in its store. It runs what OpenTofu does not: checks, backups, restores and
+handoff kits, each one a `<short>-stow` verb over SSH. It takes each product's roots from its
+signed release (`stowage fetch`), reads the boxes the roots make through their `boxes` output
+(the [root contract](docs/contract.md)), and decides nothing about a release itself.
 
 ## What it needs
 
