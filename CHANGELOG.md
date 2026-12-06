@@ -3,7 +3,7 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
-## [0.2.0]
+## [0.2.0] - 2026-12-06
 
 - `rekey <slug>… | --all` rotates the state passphrase: with the new one as `STATE_PASSPHRASE` and
   the old one as `STATE_PASSPHRASE_OLD`, every state is written again with the new one (nothing
