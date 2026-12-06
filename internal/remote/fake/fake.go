@@ -10,7 +10,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 
@@ -31,6 +33,11 @@ type Box struct {
 	// Archive is what backup run --output - writes; Info is its --json line (computed when nil).
 	Archive []byte
 	Info    []byte
+	// ArchiveFrom, when set, is what backup run --output - writes to a Stream (each call a new
+	// reader, copied as it flows, never held whole), and to a Run when Archive is nil (read whole).
+	// Info must be set with it: the fake does not hash a stream. A reader's failure is the backup's
+	// (exit 1).
+	ArchiveFrom func() io.Reader
 	// Export is what secrets export -o - writes.
 	Export []byte
 	// Older is the versions this box's installer says do not come after the release it runs
@@ -38,6 +45,9 @@ type Box struct {
 	Older map[string]bool
 	// RestoreFails is how many restores fail (exit 1) before one succeeds.
 	RestoreFails int
+	// RestoreHangs, set, has a streamed restore read all it is given, then never end: it returns
+	// when its context is done, as ssh killed.
+	RestoreHangs bool
 
 	// Recorded.
 	Kits     []Kit
@@ -89,59 +99,174 @@ func (f *Fake) Add(address, short string) *Box {
 
 // Run answers cmd as the box at t.Address would.
 func (f *Fake) Run(_ context.Context, t remote.Target, cmd string, stdin []byte) (remote.Result, error) {
+	r, archive, err := f.answer(t, cmd, stdin, false)
+	if err != nil || archive == nil {
+		return r, err
+	}
+	b, err := io.ReadAll(archive)
+	if err != nil {
+		return remote.Result{Code: 1, Stderr: "backup run: " + err.Error()}, nil
+	}
+	r.Stdout = b
+	return r, nil
+}
+
+// Stream answers cmd as Run does, stdin read whole first and the answer's output written to
+// stdout; an ArchiveFrom archive is copied as it flows.
+func (f *Fake) Stream(ctx context.Context, t remote.Target, cmd string, stdin io.Reader, stdout io.Writer) (remote.Result, error) {
+	var in []byte
+	if stdin != nil {
+		var err error
+		if in, err = io.ReadAll(stdin); err != nil {
+			return remote.Result{}, fmt.Errorf("reading what the box is given: %w", err)
+		}
+	}
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	r, archive, err := f.answer(t, cmd, in, true)
+	if err != nil && !errors.Is(err, errHangs) {
+		return r, err
+	}
+	killed := fmt.Errorf("%w: %s: interrupted", remote.ErrUnreachable, t.Address)
+	if errors.Is(err, errHangs) {
+		<-ctx.Done()
+		return remote.Result{}, killed
+	}
+	if archive != nil {
+		// Copied aside, so a stream that stalls is stopped by its context as ssh is.
+		src := &failingReader{r: archive}
+		out := &cutWriter{w: stdout}
+		done := make(chan error, 1)
+		go func() { _, err := io.Copy(out, src); done <- err }()
+		select {
+		case <-ctx.Done():
+			out.cut() // as ssh killed: nothing more reaches the caller
+			return remote.Result{}, killed
+		case err := <-done:
+			if err != nil {
+				if src.err != nil {
+					return remote.Result{Code: 1, Stderr: "backup run: " + src.err.Error()}, nil
+				}
+				return remote.Result{}, fmt.Errorf("writing the box's output here: %w", err)
+			}
+		}
+		return r, nil
+	}
+	if len(r.Stdout) > 0 {
+		if _, err := stdout.Write(r.Stdout); err != nil {
+			return remote.Result{}, fmt.Errorf("writing the box's output here: %w", err)
+		}
+	}
+	r.Stdout = nil
+	return r, nil
+}
+
+// errHangs is answer's for a streamed restore that never ends: Stream waits for its context.
+var errHangs = errors.New("the restore hangs")
+
+// cutWriter is w until cut: a write after it is refused and never reaches w.
+type cutWriter struct {
+	mu   sync.Mutex
+	w    io.Writer
+	gone bool
+}
+
+func (c *cutWriter) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gone {
+		return 0, io.ErrClosedPipe
+	}
+	return c.w.Write(p)
+}
+
+func (c *cutWriter) cut() {
+	c.mu.Lock()
+	c.gone = true
+	c.mu.Unlock()
+}
+
+// failingReader keeps its reader's failure (not io.EOF), told from the writer's in a copy.
+type failingReader struct {
+	r   io.Reader
+	err error
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err != nil && err != io.EOF {
+		f.err = err
+	}
+	return n, err
+}
+
+// answer is the box's answer to cmd, recorded; for a backup answered from ArchiveFrom, the archive
+// to write as its output (streamed: ArchiveFrom used even with Archive set), copied by the caller
+// outside the lock.
+func (f *Fake) answer(t remote.Target, cmd string, stdin []byte, streamed bool) (remote.Result, io.Reader, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Address: t.Address, Cmd: cmd, Stdin: append([]byte(nil), stdin...)})
 	b, ok := f.Boxes[t.Address]
 	if !ok {
-		return remote.Result{}, fmt.Errorf("%w: no box at %s", remote.ErrUnreachable, t.Address)
+		return remote.Result{}, nil, fmt.Errorf("%w: no box at %s", remote.ErrUnreachable, t.Address)
 	}
 	if t.HostKey == "" {
-		return remote.Result{}, fmt.Errorf("%w: no host key for %s", remote.ErrUnreachable, t.Address)
+		return remote.Result{}, nil, fmt.Errorf("%w: no host key for %s", remote.ErrUnreachable, t.Address)
 	}
 	if r, ok := b.Commands[cmd]; ok {
-		return r, nil
+		return r, nil, nil
 	}
 	if strings.Contains(cmd, b.Short+"-stow restore --input -") {
 		if b.RestoreFails > 0 {
 			b.RestoreFails--
-			return remote.Result{Code: 1, Stderr: "restore failed"}, nil
+			return remote.Result{Code: 1, Stderr: "restore failed"}, nil, nil
+		}
+		if b.RestoreHangs && streamed { // never ends: not restored
+			return remote.Result{}, nil, errHangs
 		}
 		b.Restored = append(b.Restored, append([]byte(nil), stdin...))
-		return remote.Result{}, nil
+		return remote.Result{}, nil, nil
 	}
 	verb, ok := strings.CutPrefix(cmd, "sudo "+b.Short+"-stow ")
 	if !ok {
-		return remote.Result{Code: 127, Stderr: "fake: " + cmd + ": not scripted"}, nil
+		return remote.Result{Code: 127, Stderr: "fake: " + cmd + ": not scripted"}, nil, nil
 	}
 	args := strings.Fields(verb)
 	switch {
 	case verb == "describe --json":
-		return remote.Result{Stdout: b.Describe}, nil
+		return remote.Result{Stdout: b.Describe}, nil, nil
 	case verb == "status --json":
-		return remote.Result{Stdout: b.Status}, nil
+		return remote.Result{Stdout: b.Status}, nil, nil
 	case verb == "health":
 		if b.Unready > 0 {
 			b.Unready--
-			return remote.Result{Code: 1, Stderr: "not ready"}, nil
+			return remote.Result{Code: 1, Stderr: "not ready"}, nil, nil
 		}
-		return remote.Result{Stdout: []byte("ready\n")}, nil
+		return remote.Result{Stdout: []byte("ready\n")}, nil, nil
 	case len(args) == 4 && args[0] == "kit" && args[1] == "create" && args[3] == "--json":
 		var req map[string]any
 		if err := json.Unmarshal(stdin, &req); err != nil {
-			return remote.Result{Code: 3, Stderr: "--request: " + err.Error()}, nil
+			return remote.Result{Code: 3, Stderr: "--request: " + err.Error()}, nil, nil
 		}
 		k := Kit{Handoff: args[2], Request: req, Kit: "-----BEGIN STOWAGE KIT-----\n" + args[2] + "-" + random() + "\n-----END STOWAGE KIT-----\n", Code: "kc-" + random()}
 		b.Kits = append(b.Kits, k)
 		out, _ := json.Marshal(map[string]string{"kit": k.Kit, "code": k.Code, "log": ""})
-		return remote.Result{Stdout: out}, nil
+		return remote.Result{Stdout: out}, nil, nil
 	case len(args) == 4 && args[0] == "kit" && args[1] == "check":
 		code := b.KitCheck[args[2]]
 		verdict := map[int]string{0: "proven", 1: "not proven (its check, or starting it, exited 1)", 2: "unknown"}[code]
-		return remote.Result{Code: code, Stdout: []byte(args[2] + " " + args[3] + ": " + verdict + "\n")}, nil
+		return remote.Result{Code: code, Stdout: []byte(args[2] + " " + args[3] + ": " + verdict + "\n")}, nil, nil
 	case strings.HasPrefix(verb, "backup run --output - --json"):
+		if b.ArchiveFrom != nil && (streamed || b.Archive == nil) {
+			if b.Info == nil {
+				return remote.Result{Code: 1, Stderr: "fake: ArchiveFrom without Info: the fake does not hash a stream"}, nil, nil
+			}
+			return remote.Result{Stderr: "backing up\n" + string(b.Info) + "\n"}, b.ArchiveFrom(), nil
+		}
 		if b.Archive == nil {
-			return remote.Result{Code: 1, Stderr: "no backup configured"}, nil
+			return remote.Result{Code: 1, Stderr: "no backup configured"}, nil, nil
 		}
 		info := b.Info
 		if info == nil {
@@ -149,7 +274,7 @@ func (f *Fake) Run(_ context.Context, t remote.Target, cmd string, stdin []byte)
 			info, _ = json.Marshal(map[string]any{"object": b.Short + "-full.age", "sha256": hex.EncodeToString(sum[:]),
 				"bytes": len(b.Archive), "release": map[string]any{"version": "x", "revision": 1}})
 		}
-		return remote.Result{Stdout: b.Archive, Stderr: "backing up\n" + string(info) + "\n"}, nil
+		return remote.Result{Stdout: b.Archive, Stderr: "backing up\n" + string(info) + "\n"}, nil, nil
 	case len(args) == 6 && args[0] == "updates" && args[1] == "--version" && args[3] == "--channel" && args[5] == "--json":
 		var st struct {
 			Installed struct {
@@ -161,11 +286,11 @@ func (f *Fake) Run(_ context.Context, t remote.Target, cmd string, stdin []byte)
 		cur := map[string]any{"version": st.Installed.Version, "revision": st.Installed.Revision}
 		out, _ := json.Marshal(map[string]any{"channel": args[4], "current": cur, "target": map[string]any{"version": args[2], "revision": 1},
 			"available": args[2] != st.Installed.Version && !b.Older[args[2]]})
-		return remote.Result{Stdout: out}, nil
+		return remote.Result{Stdout: out}, nil, nil
 	case strings.HasPrefix(verb, "secrets export -o -"):
-		return remote.Result{Stdout: b.Export}, nil
+		return remote.Result{Stdout: b.Export}, nil, nil
 	}
-	return remote.Result{Code: 127, Stderr: "fake: " + cmd + ": not scripted"}, nil
+	return remote.Result{Code: 127, Stderr: "fake: " + cmd + ": not scripted"}, nil, nil
 }
 
 // Take records a kit taken.

@@ -1,9 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -42,25 +44,26 @@ func (d *Dir) Get(_ context.Context, key string) ([]byte, error) {
 	return b, err
 }
 
-// temp writes data to a temporary file beside p and returns its name.
-func temp(p string, data []byte) (string, error) {
+// temp writes r to a temporary file beside p and returns its name and the bytes written.
+func temp(p string, r io.Reader) (string, int64, error) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	f, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".*")
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if _, err := f.Write(data); err != nil {
+	n, err := io.Copy(f, r)
+	if err != nil {
 		f.Close()
 		os.Remove(f.Name())
-		return "", err
+		return "", 0, err
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(f.Name())
-		return "", err
+		return "", 0, err
 	}
-	return f.Name(), nil
+	return f.Name(), n, nil
 }
 
 func (d *Dir) Put(_ context.Context, key string, data []byte) error {
@@ -68,7 +71,7 @@ func (d *Dir) Put(_ context.Context, key string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	t, err := temp(p, data)
+	t, _, err := temp(p, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
@@ -79,12 +82,61 @@ func (d *Dir) Put(_ context.Context, key string, data []byte) error {
 	return nil
 }
 
+// GetTo copies key's file into w.
+func (d *Dir) GetTo(_ context.Context, key string, w io.Writer) error {
+	p, err := d.path(key)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s: %w", key, ErrNotFound)
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := io.Copy(w, f); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	return nil
+}
+
+// PutFrom writes r to a temporary file, renamed to key only when it held exactly size bytes.
+func (d *Dir) PutFrom(_ context.Context, key string, r io.Reader, size int64) error {
+	p, err := d.path(key)
+	if err != nil {
+		return err
+	}
+	t, n, err := temp(p, io.LimitReader(r, size+1))
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	if n != size {
+		os.Remove(t)
+		return fmt.Errorf("%s: its reader held %s bytes, not %d", key, held(n, size), size)
+	}
+	if err := os.Rename(t, p); err != nil {
+		os.Remove(t)
+		return err
+	}
+	return nil
+}
+
+// held names the bytes a reader gave out of the size+1 read: more than size when it reached it.
+func held(n, size int64) string {
+	if n > size {
+		return fmt.Sprintf("more than %d", size)
+	}
+	return fmt.Sprint(n)
+}
+
 func (d *Dir) PutNew(_ context.Context, key string, data []byte) error {
 	p, err := d.path(key)
 	if err != nil {
 		return err
 	}
-	t, err := temp(p, data)
+	t, _, err := temp(p, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}

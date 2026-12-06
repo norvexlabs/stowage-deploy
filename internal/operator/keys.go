@@ -5,6 +5,7 @@
 package operator
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -157,28 +158,50 @@ func Seal(data []byte, to []age.Recipient) ([]byte, error) {
 
 // Open decrypts an age file, binary or armored, with ids.
 func Open(data []byte, ids []age.Identity) ([]byte, error) {
-	r, err := age.Decrypt(ageReader(data), ids...)
+	r, err := Decrypt(bytes.NewReader(data), ids)
 	if err != nil {
 		return nil, err
 	}
 	return io.ReadAll(r)
 }
 
-// ageReader reads an age file, binary or armored (age -a): Stowage writes its secrets export
-// armored, and what IsAge accepts is opened the same way wherever it is opened.
-func ageReader(data []byte) io.Reader {
-	var in io.Reader = bytes.NewReader(data)
-	if bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte(armor.Header)) {
-		in = armor.NewReader(in)
+// Decrypt is an age stream, binary or armored (age -a: Stowage writes its secrets export
+// armored), opened with ids: its plaintext as it is read, never whole in memory. A stream cut
+// short or altered fails a Read.
+func Decrypt(r io.Reader, ids []age.Identity) (io.Reader, error) {
+	br := bufio.NewReader(r)
+	var in io.Reader = br
+	if armored(br) {
+		in = armor.NewReader(br)
 	}
-	return in
+	return age.Decrypt(in, ids...)
+}
+
+// armored is whether br starts, past white space, with the armor's header (what is peeked stays).
+func armored(br *bufio.Reader) bool {
+	for n := len(armor.Header); n <= 4096; n *= 2 {
+		b, err := br.Peek(n)
+		t := bytes.TrimLeft(b, " \t\r\n")
+		if len(t) >= len(armor.Header) || err != nil {
+			return bytes.HasPrefix(t, []byte(armor.Header))
+		}
+	}
+	return false
 }
 
 // IsAge is whether data is an age file (binary or armored): what an export must be before it
 // replaces the one stored.
 func IsAge(data []byte) bool {
-	return bytes.HasPrefix(data, []byte("age-encryption.org/v1\n")) || bytes.HasPrefix(data, []byte("-----BEGIN AGE ENCRYPTED FILE-----"))
+	return bytes.HasPrefix(data, []byte(ageHeader)) || bytes.HasPrefix(data, []byte(armor.Header))
 }
+
+// IsAgeStream is IsAge on br's start, peeked (what is peeked stays).
+func IsAgeStream(br *bufio.Reader) bool {
+	b, _ := br.Peek(len(armor.Header))
+	return IsAge(b)
+}
+
+const ageHeader = "age-encryption.org/v1\n"
 
 // publicKeyWait is how long a run waits for the public key another run is writing beside the
 // identity it made; tests shorten it.

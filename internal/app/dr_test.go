@@ -658,7 +658,7 @@ func TestTwoBackupsNeverShareASet(t *testing.T) {
 		t.Fatal(err)
 	}
 	fl.armBackups()
-	// A backup that fails gives its second back: nothing of it is left claimed.
+	// A backup that fails gives its second back and removes what it stored (edge's, before hub failed).
 	hub := fl.f.Box("192.0.2.50")
 	archive := hub.Archive
 	hub.Archive = nil
@@ -667,8 +667,8 @@ func TestTwoBackupsNeverShareASet(t *testing.T) {
 	}
 	hub.Archive = archive
 	before, _ := fl.a.Store.List(ctx, fl.a.Layout.Backups("acme"))
-	if !allObjects(before) {
-		t.Fatalf("a failed backup left its claim: %v", before)
+	if len(before) > 0 {
+		t.Fatalf("a failed backup left %v", before)
 	}
 	left := map[string]bool{}
 	for _, k := range before {
@@ -691,16 +691,6 @@ func TestTwoBackupsNeverShareASet(t *testing.T) {
 			t.Fatalf("written into another's set: %s", k)
 		}
 	}
-}
-
-// allObjects is whether keys hold no claim (a failed run's box objects may be left: they are no set).
-func allObjects(keys []string) bool {
-	for _, k := range keys {
-		if strings.HasSuffix(k, "/claimed") {
-			return false
-		}
-	}
-	return true
 }
 
 // adopt takes up the carried units alone: a unit taken up already (a run that stopped after it)

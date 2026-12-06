@@ -154,6 +154,7 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 		if boxes, bid, err = a.setBoxes(ctx, slug, set); err != nil {
 			return err
 		}
+		defer closeSet(boxes)
 		r.setExports = boxes
 	}
 	resolved, err := a.prepare(r, refs, pins, o, check)

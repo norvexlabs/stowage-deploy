@@ -93,15 +93,20 @@ func TestACreateFromAnImportedSet(t *testing.T) {
 	if keys, _ := fl.a.Store.List(ctx, fl.a.Layout.Backups("acme")); len(keys) != 0 {
 		t.Fatalf("a refused import left %v", keys)
 	}
-	// One cut off once its time is claimed gives the time back.
+	// One cut off once its time is claimed gives the time back, and removes what it stored, its
+	// set.json included, every version of each on a versioned bucket.
 	whole := fl.a.Store
-	fl.a.Store = failingSet{whole}
+	vs := &versioned{Store: whole, kept: map[string]bool{}}
+	fl.a.Store = failingSet{vs}
 	if _, err := fl.a.Import(ctx, "acme", ImportOpts{Stack: "staged", Identity: idf, Boxes: boxes}); err == nil {
 		t.Fatal("imported with no set.json")
 	}
 	fl.a.Store = whole
-	if keys, _ := fl.a.Store.List(ctx, fl.a.Layout.Backups("acme")); !allObjects(keys) {
-		t.Fatalf("a failed import left its claim: %v", keys)
+	if keys, _ := fl.a.Store.List(ctx, fl.a.Layout.Backups("acme")); len(keys) > 0 {
+		t.Fatalf("a failed import left %v", keys)
+	}
+	if k := vs.keptObjects(); len(k) > 0 {
+		t.Fatalf("a failed import left versions of %v", k)
 	}
 	tm, err := fl.a.Import(ctx, "acme", ImportOpts{Stack: "staged", Identity: idf, Boxes: boxes})
 	if err != nil {
@@ -116,10 +121,10 @@ func TestACreateFromAnImportedSet(t *testing.T) {
 	}
 	bid, _ := fl.a.keys().BackupIdentity(ctx)
 	stored, _ := fl.a.Store.Get(ctx, fl.a.Layout.Backup("acme", tm, "base", "hub"))
-	if _, err := backup.Objects(stored, bid); err != nil {
+	if _, err := backup.Objects(bytes.NewReader(stored), bid); err != nil {
 		t.Fatalf("not for the backup identity: %v", err)
 	}
-	if _, err := backup.Objects(stored, old); err == nil {
+	if _, err := backup.Objects(bytes.NewReader(stored), old); err == nil {
 		t.Fatal("still for the old identity")
 	}
 
@@ -395,11 +400,13 @@ func TestARestoreTakenUpAfterItsBackupsRunsItsLastApplyAlone(t *testing.T) {
 	}
 }
 
-// failingSet is a store refusing to write a set's description.
+// failingSet is a store failing the write of a set's description after it stored it (its answer
+// lost).
 type failingSet struct{ store.Store }
 
 func (f failingSet) Put(ctx context.Context, key string, data []byte) error {
 	if strings.HasSuffix(key, "/set.json") {
+		_ = f.Store.Put(ctx, key, data)
 		return errors.New("the store went away")
 	}
 	return f.Store.Put(ctx, key, data)

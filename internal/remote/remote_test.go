@@ -3,8 +3,10 @@ package remote
 import (
 	"github.com/norvexlabs/stowage-deploy/internal/testutil"
 
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -157,5 +159,42 @@ func TestACommandPastItsDeadlineIsTheBoxNotAnswering(t *testing.T) {
 	r, err := s.Run(ctx, Target{Address: "192.0.2.10", User: "ops", KeyFile: "/k", HostKey: "x ssh-ed25519 AAAA"}, "true", nil)
 	if !errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "did not answer within") || r.Code != 0 {
 		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+type failReader struct{ n int }
+
+func (f *failReader) Read(p []byte) (int, error) {
+	if f.n == 0 {
+		return 0, errors.New("source gone")
+	}
+	f.n--
+	return copy(p, "chunk"), nil
+}
+
+// A stream flows both ways without the output kept; a failure of this machine's writer or reader is
+// this machine's, never the link's nor the box's exit.
+func TestAStreamFlowsAndALocalFailureIsThisMachines(t *testing.T) {
+	t.Parallel()
+	tg := Target{Address: "192.0.2.12", User: "ops", KeyFile: "/k", HostKey: "x ssh-ed25519 AAAA"}
+	echo := SSH{Bin: script(t, t.TempDir(), "ssh", `[ "$1" = -G ] && exit 0; exec cat`)}
+	in := bytes.Repeat([]byte("0123456789abcdef"), 1<<16)
+	var out bytes.Buffer
+	r, err := echo.Stream(context.Background(), tg, "true", bytes.NewReader(in), &out)
+	if err != nil || r.Code != 0 || r.Stdout != nil || !bytes.Equal(out.Bytes(), in) {
+		t.Fatalf("%+v %v: %d bytes out", r, err, out.Len())
+	}
+	big := SSH{Bin: script(t, t.TempDir(), "ssh", `[ "$1" = -G ] && exit 0; exec head -c 1048576 /dev/zero`)}
+	_, err = big.Stream(context.Background(), tg, "true", nil, failWriter{})
+	if err == nil || errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "writing the box's output here: disk full") {
+		t.Fatalf("got %v", err)
+	}
+	_, err = echo.Stream(context.Background(), tg, "true", &failReader{n: 3}, io.Discard)
+	if err == nil || errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "reading what the box is given: source gone") {
+		t.Fatalf("got %v", err)
 	}
 }

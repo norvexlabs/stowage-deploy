@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,6 +39,9 @@ var ErrUnreachable = errors.New("the box does not answer over SSH")
 // exit status is in Result.Code.
 type Runner interface {
 	Run(ctx context.Context, t Target, cmd string, stdin []byte) (Result, error)
+	// Stream is Run with the command's standard input read from stdin and its standard output written
+	// to stdout as they flow (an archive: never whole in memory); Result.Stdout is empty.
+	Stream(ctx context.Context, t Target, cmd string, stdin io.Reader, stdout io.Writer) (Result, error)
 }
 
 // Taker gives a kit to a box that already runs, from this machine: `<ctl_path> vm kit take <host> -
@@ -106,6 +110,21 @@ func (s SSH) Argv(t Target, knownHosts, cmd string) []string {
 
 // Run runs cmd on t over ssh. ssh's own failure (its exit 255) is ErrUnreachable.
 func (s SSH) Run(ctx context.Context, t Target, cmd string, stdin []byte) (Result, error) {
+	var in io.Reader
+	if stdin != nil {
+		in = bytes.NewReader(stdin)
+	}
+	var out bytes.Buffer
+	res, err := s.Stream(ctx, t, cmd, in, &out)
+	res.Stdout = out.Bytes()
+	return res, err
+}
+
+// Stream runs cmd on t over ssh, its standard input read from stdin (nil: none) and its standard
+// output written to stdout (nil: discarded) as they flow. ssh's own failure (its exit 255) is ErrUnreachable; a
+// failure to read stdin or write stdout here is neither the link's nor the box's: it ends the
+// command and is returned as this machine's.
+func (s SSH) Stream(ctx context.Context, t Target, cmd string, stdin io.Reader, stdout io.Writer) (Result, error) {
 	line, err := hostKey(t)
 	if err != nil {
 		return Result{}, err
@@ -130,17 +149,30 @@ func (s SSH) Run(ctx context.Context, t Target, cmd string, stdin []byte) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	var out, errb bytes.Buffer
-	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	c.Stdout, c.Stderr = &out, &errb
+	// A local failure ends ssh at once: the box never acts on an input cut short.
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	var errb bytes.Buffer
+	w := &localWriter{w: stdout, stop: stop}
+	c := exec.CommandContext(runCtx, argv[0], argv[1:]...)
+	c.Stdout, c.Stderr = w, &errb
+	var r *localReader
 	if stdin != nil {
-		c.Stdin = bytes.NewReader(stdin)
+		r = &localReader{r: stdin, stop: stop}
+		c.Stdin = r
 	}
 	start := time.Now()
 	err = c.Run()
-	res := Result{Stdout: out.Bytes(), Stderr: errb.String()}
+	res := Result{Stderr: errb.String()}
 	var ee *exec.ExitError
 	switch {
+	case w.err != nil:
+		return res, fmt.Errorf("writing the box's output here: %w", w.err)
+	case r != nil && r.err != nil:
+		return res, fmt.Errorf("reading what the box is given: %w", r.err)
 	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return res, fmt.Errorf("%w: %s@%s: the box did not answer within %s", ErrUnreachable, t.User, t.Address, time.Since(start).Round(time.Second))
 	case err != nil && errors.Is(ctx.Err(), context.Canceled):
@@ -152,6 +184,43 @@ func (s SSH) Run(ctx context.Context, t Target, cmd string, stdin []byte) (Resul
 		return res, fmt.Errorf("%w: %s@%s: %v: %s", ErrUnreachable, t.User, t.Address, err, strings.TrimSpace(errb.String()))
 	}
 	return res, nil
+}
+
+// localWriter is the command's standard output written here: its first failure kept, and the
+// command stopped.
+type localWriter struct {
+	w    io.Writer
+	stop func()
+	err  error
+}
+
+func (l *localWriter) Write(p []byte) (int, error) {
+	n, err := l.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil && l.err == nil {
+		l.err = err
+		l.stop()
+	}
+	return n, err
+}
+
+// localReader is the command's standard input read here: its first failure (not io.EOF) kept, and
+// the command stopped.
+type localReader struct {
+	r    io.Reader
+	stop func()
+	err  error
+}
+
+func (l *localReader) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	if err != nil && err != io.EOF && l.err == nil {
+		l.err = err
+		l.stop()
+	}
+	return n, err
 }
 
 // probeKey is what a probe's verdict depends on: the program, and the host's entry in its

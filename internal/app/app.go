@@ -62,6 +62,8 @@ type App struct {
 	TempDir string
 	// ReadyTimeout and ReadyEvery bound the wait for a started box to be ready.
 	ReadyTimeout, ReadyEvery time.Duration
+	// StreamIdle and BoxWork bound a box's backup and restore streams (idle.go's constants).
+	StreamIdle, BoxWork time.Duration
 
 	// onOpen, set by a test, sees every unit opened (its tofu runs read after).
 	onOpen func(*Opened)
@@ -104,7 +106,7 @@ func Load(home, cache string) (*App, error) {
 		return nil, err
 	}
 	a := &App{Home: home, Cache: cache, Env: vals, P: p, Store: st, LocalState: local, Layout: store.Layout{Prefix: prefix},
-		Remote: remote.SSH{}, Taker: remote.Ctl{}, Here: PublicAddress, ReadyTimeout: 10 * time.Minute, ReadyEvery: 10 * time.Second,
+		Remote: remote.SSH{}, Taker: remote.Ctl{}, Here: PublicAddress, ReadyTimeout: 10 * time.Minute, ReadyEvery: 10 * time.Second, StreamIdle: StreamIdle, BoxWork: BoxWork,
 		Dial: DialTCP, Mirror: mirror.New(filepath.Join(cache, "mirror"))}
 	a.Releases = a.releases()
 	return a, nil

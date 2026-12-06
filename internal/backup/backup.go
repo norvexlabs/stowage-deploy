@@ -5,8 +5,10 @@ package backup
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
+	"github.com/norvexlabs/stowage-deploy/internal/spool"
 )
 
 // TimeFormat is a set's time, its key under backups/.
@@ -104,10 +107,11 @@ func Times(prefix string, keys []string) []string {
 	return out
 }
 
-// Objects reads a streamed backup (a tar of Stowage's age-encrypted objects, the dump last): each
-// an age file; with id, each opened with it to its end. The objects counted.
-func Objects(archive []byte, id age.Identity) (int, error) {
-	tr := tar.NewReader(bytes.NewReader(archive))
+// Objects reads a streamed backup (a tar of Stowage's age-encrypted objects, the dump last) as
+// it flows, never whole in memory: each object an age file, read to its end; with id, each opened
+// with it to its end (a cut or altered object fails). The objects counted.
+func Objects(archive io.Reader, id age.Identity) (int, error) {
+	tr := tar.NewReader(archive)
 	n := 0
 	for {
 		h, err := tr.Next()
@@ -120,17 +124,21 @@ func Objects(archive []byte, id age.Identity) (int, error) {
 		if h.Typeflag != tar.TypeReg {
 			continue
 		}
-		body, err := io.ReadAll(tr)
-		if err != nil {
-			return n, fmt.Errorf("%s cut short: %w", h.Name, err)
-		}
-		if !operator.IsAge(body) {
+		br := bufio.NewReader(tr)
+		if !operator.IsAgeStream(br) {
 			return n, fmt.Errorf("%s is no age file", h.Name)
 		}
+		var body io.Reader = br
 		if id != nil {
-			if _, err := operator.Open(body, []age.Identity{id}); err != nil {
+			if body, err = operator.Decrypt(br, []age.Identity{id}); err != nil {
 				return n, fmt.Errorf("%s does not open with the backup identity: %w", h.Name, err)
 			}
+		}
+		if _, err := io.Copy(io.Discard, body); err != nil {
+			if id != nil {
+				return n, fmt.Errorf("%s does not open with the backup identity: %w", h.Name, err)
+			}
+			return n, fmt.Errorf("%s cut short: %w", h.Name, err)
 		}
 		n++
 	}
@@ -244,14 +252,15 @@ func Release(object string) (version string, revision int, ok bool) {
 
 var objectTime = regexp.MustCompile(`-[0-9]{8}T[0-9]{6}Z-`)
 
-// Reencrypt is a streamed backup whose every object is opened with ids and encrypted again to
-// recipients, in the same order under the same names: what a backup taken elsewhere, for other
-// keys, becomes to be one of this operator's. Its last object's name is returned (the release's).
+// Reencrypt writes to out a streamed backup whose every object is opened with ids and encrypted
+// again to recipients, in the same order under the same names: what a backup taken elsewhere, for
+// other keys, becomes to be one of this operator's. Neither the archive nor an object is ever
+// whole in memory: each object is encrypted into a spool file of spoolDir (its size goes before
+// it in the tar), its plaintext never written. Its last object's name is returned (the release's).
 // Anything but a whole tar of age objects is refused.
-func Reencrypt(archive []byte, ids []age.Identity, to []age.Recipient) ([]byte, string, error) {
-	tr := tar.NewReader(bytes.NewReader(archive))
-	var out bytes.Buffer
-	tw := tar.NewWriter(&out)
+func Reencrypt(archive io.Reader, ids []age.Identity, to []age.Recipient, out io.Writer, spoolDir string) (string, error) {
+	tr := tar.NewReader(archive)
+	tw := tar.NewWriter(out)
 	last := ""
 	for {
 		h, err := tr.Next()
@@ -259,41 +268,57 @@ func Reencrypt(archive []byte, ids []age.Identity, to []age.Recipient) ([]byte, 
 			break
 		}
 		if err != nil {
-			return nil, "", fmt.Errorf("not a whole archive: %w", err)
+			return "", fmt.Errorf("not a whole archive: %w", err)
 		}
 		if h.Typeflag != tar.TypeReg {
-			return nil, "", fmt.Errorf("%s is not an object (a tar entry of type %q)", h.Name, h.Typeflag)
+			return "", fmt.Errorf("%s is not an object (a tar entry of type %q)", h.Name, h.Typeflag)
 		}
-		body, err := io.ReadAll(tr)
-		if err != nil {
-			return nil, "", fmt.Errorf("%s cut short: %w", h.Name, err)
-		}
-		if !operator.IsAge(body) {
-			return nil, "", fmt.Errorf("%s is no age file", h.Name)
-		}
-		plain, err := operator.Open(body, ids)
-		if err != nil {
-			return nil, "", fmt.Errorf("%s does not open with the identity given: %w", h.Name, err)
-		}
-		sealed, err := operator.Seal(plain, to)
-		if err != nil {
-			return nil, "", err
-		}
-		nh := *h // the entry as it was, its size the new object's
-		nh.Size = int64(len(sealed))
-		if err := tw.WriteHeader(&nh); err != nil {
-			return nil, "", err
-		}
-		if _, err := tw.Write(sealed); err != nil {
-			return nil, "", err
+		if err := reencryptOne(tr, tw, h, ids, to, spoolDir); err != nil {
+			return "", err
 		}
 		last = h.Name
 	}
 	if last == "" {
-		return nil, "", fmt.Errorf("no object in it")
+		return "", fmt.Errorf("no object in it")
 	}
-	if err := tw.Close(); err != nil {
-		return nil, "", err
+	return last, tw.Close()
+}
+
+// reencryptOne is one object of Reencrypt: h's body from tr, opened and encrypted again, written
+// to tw under h.
+func reencryptOne(tr io.Reader, tw *tar.Writer, h *tar.Header, ids []age.Identity, to []age.Recipient, spoolDir string) error {
+	br := bufio.NewReader(tr)
+	if !operator.IsAgeStream(br) {
+		return fmt.Errorf("%s is no age file", h.Name)
 	}
-	return out.Bytes(), last, nil
+	plain, err := operator.Decrypt(br, ids)
+	if err != nil {
+		return fmt.Errorf("%s does not open with the identity given: %w", h.Name, err)
+	}
+	sealed, err := spool.New(spoolDir)
+	if err != nil {
+		return err
+	}
+	defer sealed.Close()
+	w, err := age.Encrypt(sealed, to...)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(w, plain); err != nil {
+		var ew *spool.WriteError
+		if errors.As(err, &ew) {
+			return err
+		}
+		return fmt.Errorf("%s does not open with the identity given: %w", h.Name, err)
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	nh := *h // the entry as it was, its size the new object's
+	nh.Size = sealed.Size()
+	if err := tw.WriteHeader(&nh); err != nil {
+		return err
+	}
+	_, err = io.Copy(tw, sealed.Reader())
+	return err
 }

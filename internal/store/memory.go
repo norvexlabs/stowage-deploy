@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
@@ -41,6 +42,33 @@ func (m *Memory) Put(_ context.Context, key string, data []byte) error {
 	}
 	m.objs[key] = append([]byte(nil), data...)
 	return nil
+}
+
+func (m *Memory) GetTo(ctx context.Context, key string, w io.Writer) error {
+	b, err := m.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(b)
+	return err
+}
+
+// PutFrom reads r whole, then stores it only when it held exactly size bytes.
+func (m *Memory) PutFrom(ctx context.Context, key string, r io.Reader, size int64) error {
+	m.mu.Lock()
+	fail := m.Fail
+	m.mu.Unlock()
+	if fail != nil {
+		return fail
+	}
+	b, err := io.ReadAll(io.LimitReader(r, size+1))
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	if int64(len(b)) != size {
+		return fmt.Errorf("%s: its reader held %s bytes, not %d", key, held(int64(len(b)), size), size)
+	}
+	return m.Put(ctx, key, b)
 }
 
 // PutNew checks and writes under one lock: one writer wins, as the store's conditional create.

@@ -1,8 +1,10 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,5 +90,90 @@ func TestADirectoryStoresPutNewHasOneWinner(t *testing.T) {
 	wg.Wait()
 	if won != 1 {
 		t.Fatalf("%d writers won", won)
+	}
+}
+
+// A directory store streams a key in and out, and GetTo of a missing key is ErrNotFound.
+func TestADirectoryStoreStreams(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := &Dir{Root: t.TempDir()}
+	if err := d.PutFrom(ctx, "b/acme/1.tar", strings.NewReader("backup"), 6); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := d.GetTo(ctx, "b/acme/1.tar", &out); err != nil || out.String() != "backup" {
+		t.Fatalf("%q %v", out.String(), err)
+	}
+	if fi, _ := os.Stat(filepath.Join(d.Root, "b", "acme", "1.tar")); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%v", fi.Mode())
+	}
+	if err := d.GetTo(ctx, "b/acme/2.tar", io.Discard); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("got %v", err)
+	}
+	if err := d.GetTo(ctx, "../x", io.Discard); err == nil || !strings.Contains(err.Error(), "not a key") {
+		t.Fatalf("got %v", err)
+	}
+	if err := d.PutFrom(ctx, "b/.x", strings.NewReader(""), 0); err == nil || !strings.Contains(err.Error(), "not a key") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// failing is a reader that gives its bytes, then fails instead of reaching EOF.
+type failing struct{ r io.Reader }
+
+func (f *failing) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err == io.EOF {
+		return n, errors.New("cut off")
+	}
+	return n, err
+}
+
+// A PutFrom whose reader holds fewer or more bytes than its size, or fails midway, leaves neither
+// the key nor a temporary file.
+func TestADirectoryStoresPutFromIsWholeOrNothing(t *testing.T) {
+	t.Parallel()
+	for name, r := range map[string]io.Reader{
+		"short":  strings.NewReader("backu"),
+		"long":   strings.NewReader("backups"),
+		"failed": &failing{strings.NewReader("backup")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := &Dir{Root: t.TempDir()}
+			if err := d.PutFrom(context.Background(), "b/1.tar", r, 6); err == nil {
+				t.Fatal("no error")
+			}
+			left, err := os.ReadDir(filepath.Join(d.Root, "b"))
+			if err != nil || len(left) != 0 {
+				t.Fatalf("left %v %v", left, err)
+			}
+		})
+	}
+}
+
+// A memory store's PutFrom is whole or nothing too.
+func TestAMemoryStoresPutFromIsWholeOrNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := NewMemory()
+	for _, r := range []io.Reader{strings.NewReader("backu"), strings.NewReader("backups"), &failing{strings.NewReader("backup")}} {
+		if err := m.PutFrom(ctx, "b/1.tar", r, 6); err == nil {
+			t.Fatal("no error")
+		}
+	}
+	if keys, _ := m.List(ctx, ""); len(keys) != 0 {
+		t.Fatalf("left %v", keys)
+	}
+	if err := m.GetTo(ctx, "b/1.tar", io.Discard); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("got %v", err)
+	}
+	if err := m.PutFrom(ctx, "b/1.tar", strings.NewReader("backup"), 6); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := m.GetTo(ctx, "b/1.tar", &out); err != nil || out.String() != "backup" {
+		t.Fatalf("%q %v", out.String(), err)
 	}
 }

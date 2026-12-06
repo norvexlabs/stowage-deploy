@@ -29,6 +29,10 @@ type Store interface {
 	Delete(ctx context.Context, key string) error
 	// PutNew creates key only if it does not exist (ErrExists when it does): one writer wins.
 	PutNew(ctx context.Context, key string, data []byte) error
+	// GetTo copies key's object into w as it is read, never whole in memory (ErrNotFound when absent).
+	GetTo(ctx context.Context, key string, w io.Writer) error
+	// PutFrom writes key from r, which holds exactly size bytes: whole, or not at all.
+	PutFrom(ctx context.Context, key string, r io.Reader, size int64) error
 	// Purge deletes every version of key (a versioned bucket keeps them past a Delete).
 	Purge(ctx context.Context, key string) error
 	// List is every key under prefix, its pages followed; a listing that fails is an error,
@@ -81,12 +85,42 @@ func (s *S3) Get(ctx context.Context, key string) ([]byte, error) {
 	return b, nil
 }
 
-func (s *S3) Put(ctx context.Context, key string, data []byte) error {
-	ct := "application/octet-stream"
-	if strings.HasSuffix(key, ".json") {
-		ct = "application/json"
+// GetTo wraps a read's error too: the object's absence surfaces on its first read.
+func (s *S3) GetTo(ctx context.Context, key string, w io.Writer) error {
+	o, err := s.c.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return s.wrap(key, err)
 	}
-	_, err := s.c.PutObject(ctx, s.bucket, key, bytes.NewReader(data), int64(len(data)), minio.PutObjectOptions{ContentType: ct})
+	defer o.Close()
+	_, err = io.Copy(w, o)
+	return s.wrap(key, err)
+}
+
+// contentType is a key's content type: JSON for a .json key, bytes otherwise.
+func contentType(key string) string {
+	if strings.HasSuffix(key, ".json") {
+		return "application/json"
+	}
+	return "application/octet-stream"
+}
+
+func (s *S3) Put(ctx context.Context, key string, data []byte) error {
+	_, err := s.c.PutObject(ctx, s.bucket, key, bytes.NewReader(data), int64(len(data)), minio.PutObjectOptions{ContentType: contentType(key)})
+	return s.wrap(key, err)
+}
+
+// PutFrom uploads size bytes of r (a reader whose size is exact: a spool file's; minio reads an
+// io.ReaderAt at its own offsets, in parts past 16 MiB). minio aborts an upload in parts that
+// fails, interrupted included (its abort is not cancelled with the run): no part is left.
+func (s *S3) PutFrom(ctx context.Context, key string, r io.Reader, size int64) error {
+	// minio reads size bytes and no more: a reader holding more is refused before the upload, as
+	// Dir and Memory refuse it, rather than stored cut short.
+	if ra, ok := r.(io.ReaderAt); ok {
+		if n, _ := ra.ReadAt(make([]byte, 1), size); n > 0 {
+			return s.wrap(key, fmt.Errorf("its reader holds more than %d bytes", size))
+		}
+	}
+	_, err := s.c.PutObject(ctx, s.bucket, key, r, size, minio.PutObjectOptions{ContentType: contentType(key)})
 	return s.wrap(key, err)
 }
 

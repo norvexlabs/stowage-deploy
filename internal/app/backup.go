@@ -2,11 +2,10 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
+	"github.com/norvexlabs/stowage-deploy/internal/spool"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 	"github.com/norvexlabs/stowage-deploy/internal/unit"
@@ -161,9 +161,10 @@ func (a *App) backupLocked(ctx context.Context, slug string, o BackupOpts) (_ st
 	} else if err != nil {
 		return "", "", err
 	}
+	var wrote []string // the objects this run stored
 	defer func() {
-		if err != nil { // the second is free again: a run of its own may take it (what this one wrote is no set)
-			_ = a.Store.Delete(context.WithoutCancel(ctx), a.Layout.Claim(slug, t))
+		if err != nil { // what this run stored is no set: removed, and the second free again
+			err = a.unstore(ctx, err, wrote, a.Layout.Claim(slug, t))
 		}
 	}()
 	set := &backup.Set{Format: model.RecordFormat, Time: t, Units: map[string]*backup.Unit{}}
@@ -191,7 +192,7 @@ func (a *App) backupLocked(ctx context.Context, slug string, o BackupOpts) (_ st
 					return "", "", fmt.Errorf("%s: box %s is not the box its sets are of (its identity changed since %s): not backed up; if it changed on purpose: backup --new-identity %s", ref, name, prev.Time, slug)
 				}
 			}
-			bx, err := r.backupBox(ref, name, b, recips, t)
+			bx, err := r.backupBox(ref, name, b, recips, t, &wrote)
 			if err != nil {
 				return "", "", err
 			}
@@ -206,25 +207,38 @@ func (a *App) backupLocked(ctx context.Context, slug string, o BackupOpts) (_ st
 		return "", "", fmt.Errorf("no made box to back up")
 	}
 	js, _ := json.MarshalIndent(set, "", "  ")
-	// The description last: a set without it is no set (a run cut off).
+	// The description last: a set without it is no set (a run cut off). A write that failed may
+	// have stored it all the same: removed with the rest.
+	wrote = append(wrote, a.Layout.Set(slug, t))
 	if err := a.Store.Put(ctx, a.Layout.Set(slug, t), js); err != nil {
 		return "", "", err
 	}
 	return t, "", nil
 }
 
-// backupBox streams one box's backup into the store, checked, and stores its secrets export.
-func (r *run) backupBox(ref model.Ref, name string, b plan.Box, recips []string, t string) (*backup.Box, error) {
+// backupBox streams one box's backup into the store, checked, and stores its secrets export: each
+// key stored added to wrote.
+func (r *run) backupBox(ref model.Ref, name string, b plan.Box, recips []string, t string, wrote *[]string) (*backup.Box, error) {
 	var rflags string
 	for _, rc := range recips {
 		rflags += " --recipient " + rc
 	}
-	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Minute)
-	defer cancel()
-	ui.Say("%s/%s: backing up box %s", r.dep.Slug, ref, name)
-	res, err := r.a.Remote.Run(ctx, r.a.target(b), "sudo "+b.ShortName+"-stow backup run --output - --json"+rflags, nil)
+	// The archive passes through a spool file, hashed as it comes: never whole in memory.
+	f, err := spool.New(spool.Dir(r.a.Cache))
 	if err != nil {
 		return nil, err
+	}
+	defer f.Close()
+	// The box writes its whole backup before it sends it: BoxWork for its first byte, then no
+	// StreamIdle without one.
+	work, idle := positive(r.a.BoxWork), positive(r.a.StreamIdle)
+	ctx, g, stop := watchIdle(r.ctx, work, "the box sent no byte of its backup within "+work.String())
+	defer stop()
+	ui.Say("%s/%s: backing up box %s", r.dep.Slug, ref, name)
+	out := g.Writer(f, idle, "no byte of the box's backup moved for "+idle.String())
+	res, err := r.a.Remote.Stream(ctx, r.a.target(b), "sudo "+b.ShortName+"-stow backup run --output - --json"+rflags, nil, out)
+	if err != nil {
+		return nil, fmt.Errorf("box %s: %w", name, g.explain(err))
 	}
 	if res.Code != 0 {
 		return nil, fmt.Errorf("box %s: backup run exited %d: %s", name, res.Code, strings.TrimSpace(res.Stderr))
@@ -233,16 +247,17 @@ func (r *run) backupBox(ref model.Ref, name string, b plan.Box, recips []string,
 	if err != nil {
 		return nil, fmt.Errorf("box %s: %w", name, err)
 	}
-	sum := sha256.Sum256(res.Stdout)
 	// The box's own sha256 of what it wrote, required: a stream cut at an entry boundary is a
 	// well-formed tar, and only this tells it from the whole.
-	if got := hex.EncodeToString(sum[:]); got != info.SHA256 {
+	if f.SHA256() != info.SHA256 {
 		return nil, fmt.Errorf("box %s: the backup pulled differs from what the box wrote (sha256)", name)
 	}
-	if _, err := backup.Objects(res.Stdout, nil); err != nil {
+	if _, err := backup.Objects(f.Reader(), nil); err != nil {
 		return nil, fmt.Errorf("box %s: the backup run wrote no archive of age objects: %w", name, err)
 	}
-	if err := r.a.Store.Put(r.ctx, r.a.Layout.Backup(r.dep.Slug, t, ref.String(), name), res.Stdout); err != nil {
+	key := r.a.Layout.Backup(r.dep.Slug, t, ref.String(), name)
+	*wrote = append(*wrote, key) // a failed upload may leave part of it
+	if err := r.a.Store.PutFrom(r.ctx, key, f.Reader(), f.Size()); err != nil {
 		return nil, err
 	}
 	var oflags string
@@ -256,7 +271,9 @@ func (r *run) backupBox(ref model.Ref, name string, b plan.Box, recips []string,
 	if ex.Code != 0 || !operator.IsAge(ex.Stdout) {
 		return nil, fmt.Errorf("box %s: its secrets export is no age file (exit %d)", name, ex.Code)
 	}
-	if err := r.a.Store.Put(r.ctx, r.a.Layout.Export(r.dep.Slug, t, ref.String(), name), ex.Stdout); err != nil {
+	key = r.a.Layout.Export(r.dep.Slug, t, ref.String(), name)
+	*wrote = append(*wrote, key)
+	if err := r.a.Store.Put(r.ctx, key, ex.Stdout); err != nil {
 		return nil, err
 	}
 	return &backup.Box{Object: info.Object, SHA256: info.SHA256, Release: info.Release.Version}, nil
@@ -272,6 +289,31 @@ func sameIdentity(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// unstoreTimeout bounds a failed run's cleanup: it runs past an interrupt, so never unbounded.
+var unstoreTimeout = 2 * time.Minute
+
+// unstore removes what a failed run stored, every version of each (a versioned bucket keeps a
+// deleted object's bytes), then its claim, within unstoreTimeout; it returns the run's error. A
+// key whose purge failed may still be there: each is named, and the claim is kept (no run takes
+// that set's time while they are), for the operator to look and remove them by hand.
+func (a *App) unstore(ctx context.Context, failed error, keys []string, claim string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unstoreTimeout)
+	defer cancel()
+	var left []string
+	for _, k := range keys {
+		if a.Store.Purge(ctx, k) != nil {
+			left = append(left, k)
+		}
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("%w; these may still be in the store, unremoved (they are no set; its claim %s is kept until they are removed by hand): %s", failed, claim, strings.Join(left, ", "))
+	}
+	if a.Store.Delete(ctx, claim) != nil {
+		return fmt.Errorf("%w; its claim %s is left (remove it by hand to free that second)", failed, claim)
+	}
+	return failed
 }
 
 // latestSet is a deployment's latest set (nil and no error: none).
@@ -444,6 +486,7 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 	if err != nil {
 		return err
 	}
+	defer closeSet(boxes)
 	if err := a.preflight(ctx); err != nil {
 		return err
 	}
@@ -504,14 +547,26 @@ var errNotItself = errors.New("not as itself")
 
 // setBox is one box of a set, checked: its backup, and its secrets export opened.
 type setBox struct {
-	archive []byte
+	archive *spool.File
 	export  string
+}
+
+// closeSet frees the spool files of a set's boxes (setBoxes').
+func closeSet(boxes map[string]map[string]*setBox) {
+	for _, u := range boxes {
+		for _, b := range u {
+			if b.archive != nil {
+				b.archive.Close()
+			}
+		}
+	}
 }
 
 // setBoxes is every box of a set, checked before anything changes: each backup's sha256 and
 // objects opened with the backup identity, each export opened with the operator's key and marked an
-// export. The backup identity is returned with them.
-func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (map[string]map[string]*setBox, *operator.BackupKey, error) {
+// export. Each backup is kept in a spool file (closeSet frees them), checked as it comes from the
+// store: never whole in memory. The backup identity is returned with them.
+func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (_ map[string]map[string]*setBox, _ *operator.BackupKey, err error) {
 	keys := a.keys()
 	bid, err := keys.BackupIdentity(ctx)
 	if err != nil {
@@ -522,20 +577,29 @@ func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (map[s
 		return nil, nil, err
 	}
 	boxes := map[string]map[string]*setBox{}
+	defer func() {
+		if err != nil {
+			closeSet(boxes)
+		}
+	}()
 	for _, ref := range sortedNames(set.Units) {
 		u := set.Units[ref]
 		boxes[ref] = map[string]*setBox{}
 		for _, name := range sortedNames(u.Boxes) {
 			b := u.Boxes[name]
 			k := a.Layout.Backup(slug, set.Time, ref, name)
-			archive, err := a.Store.Get(ctx, k)
+			archive, err := spool.New(spool.Dir(a.Cache))
 			if err != nil {
+				return nil, nil, err
+			}
+			boxes[ref][name] = &setBox{archive: archive}
+			if err := a.Store.GetTo(ctx, k, archive); err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", k, err)
 			}
-			if sum := sha256.Sum256(archive); hex.EncodeToString(sum[:]) != b.SHA256 {
+			if archive.SHA256() != b.SHA256 {
 				return nil, nil, fmt.Errorf("%s differs from its set's description (sha256)", k)
 			}
-			if _, err := backup.Objects(archive, bid); err != nil {
+			if _, err := backup.Objects(archive.Reader(), bid); err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", k, err)
 			}
 			sealed, err := a.Store.Get(ctx, a.Layout.Export(slug, set.Time, ref, name))
@@ -549,7 +613,7 @@ func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (map[s
 			if !backup.IsExport(plain) {
 				return nil, nil, fmt.Errorf("%s/%s: box %s's secrets export carries no export: true: restore it by hand", slug, ref, name)
 			}
-			boxes[ref][name] = &setBox{archive: archive, export: string(plain)}
+			boxes[ref][name].export = string(plain)
 		}
 	}
 	return boxes, bid, nil
@@ -763,16 +827,18 @@ func (r *run) reopen(ref model.Ref) (*Opened, error) {
 
 // restoreBox gives a box its backup: the backup identity on the box for that command alone
 // (root-only, removed when it ends however it ends, never on a command line), identity and archive
-// in one stream, the key's line first.
-func (r *run) restoreBox(ref model.Ref, name string, b plan.Box, id *operator.BackupKey, archive []byte) error {
+// in one stream, the key's line first, the archive read from its spool file. The stream is stopped
+// when no byte of it moves for StreamIdle, and the box given BoxWork to restore once it is sent.
+func (r *run) restoreBox(ref model.Ref, name string, b plan.Box, id *operator.BackupKey, archive *spool.File) error {
 	const keyFile = "/run/stowage-deploy-restore.key"
 	script := fmt.Sprintf(`sudo sh -c 'umask 077; trap "rm -f %[1]s" EXIT HUP INT TERM; IFS= read -r k && printf "%%s\n" "$k" > %[1]s && unset k && %[2]s-stow restore --input - --identity %[1]s --yes --unrecorded'`, keyFile, b.ShortName)
-	payload := append([]byte(id.Secret+"\n"), archive...)
-	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Minute)
-	defer cancel()
+	work, idle := positive(r.a.BoxWork), positive(r.a.StreamIdle)
+	ctx, g, stop := watchIdle(r.ctx, idle, "no byte of the box's restore moved for "+idle.String())
+	defer stop()
+	payload := g.Reader(io.MultiReader(strings.NewReader(id.Secret+"\n"), archive.Reader()), work, "the box did not end its restore within "+work.String()+" of its archive")
 	ui.Say("%s/%s: restoring box %s", r.dep.Slug, ref, name)
-	res, err := r.a.Remote.Run(ctx, r.a.target(b), script, payload)
-	if err != nil {
+	res, err := r.a.Remote.Stream(ctx, r.a.target(b), script, payload, nil)
+	if err = g.explain(err); err != nil {
 		return fmt.Errorf("%w — it is made, pending its restore: run %s again once the box answers", err, r.again)
 	}
 	if res.Code != 0 {

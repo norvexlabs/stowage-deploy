@@ -24,6 +24,11 @@ released (a pushed `v*` tag publishes it).
   such an option is refused (its instances would share the file).
 - A release's inputs are given with `--input [<unit>:]KEY=VALUE` (and a template's `inputs`) on
   create, add and reconfigure, recorded per unit and given to its root's `inputs` variable.
+- Backups stream through this machine, never whole in memory: through spool files of the cache
+  whose name is removed as they are made, so nothing is left on disk however a run ends. A box's
+  backup or restore stream is stopped after 10 minutes without a byte once it flows; a box has 4
+  hours before its backup's first byte and 4 hours to end its restore once its archive is sent. A
+  failed backup or import removes what it stored.
 - One run at a time changes a deployment: each such command takes the deployment's lock in the
   store, and refuses while another holds it, naming it; `unlock` takes away a lock a run gone left.
 - Each release's `SHA256SUMS` is signed keyless by the release workflow with cosign (ECDSA P-384,

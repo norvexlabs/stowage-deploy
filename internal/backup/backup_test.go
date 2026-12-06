@@ -3,6 +3,7 @@ package backup
 import (
 	"archive/tar"
 	"bytes"
+	"io"
 	"regexp"
 	"sort"
 	"strconv"
@@ -46,19 +47,19 @@ func TestAnArchiveIsEveryObjectOpenedToItsEndWithTheBackupIdentity(t *testing.T)
 	id, _ := age.GenerateX25519Identity()
 	other, _ := age.GenerateX25519Identity()
 	good := Archive(t, id.Recipient(), map[string]string{"etc.tar.zst.age": "etc", "db.pgdump.age": "db"})
-	if n, err := Objects(good, id); err != nil || n != 2 {
+	if n, err := Objects(bytes.NewReader(good), id); err != nil || n != 2 {
 		t.Fatalf("a whole archive: %d %v", n, err)
 	}
-	if _, err := Objects(good, other); err == nil || !strings.Contains(err.Error(), "does not open") {
+	if _, err := Objects(bytes.NewReader(good), other); err == nil || !strings.Contains(err.Error(), "does not open") {
 		t.Fatalf("another identity: %v", err)
 	}
-	if _, err := Objects(Archive(t, id.Recipient(), map[string]string{"a.age": "a"}, "b"), id); err == nil || !strings.Contains(err.Error(), "no age file") {
+	if _, err := Objects(bytes.NewReader(Archive(t, id.Recipient(), map[string]string{"a.age": "a"}, "b")), id); err == nil || !strings.Contains(err.Error(), "no age file") {
 		t.Fatalf("a plain object: %v", err)
 	}
-	if _, err := Objects(good[:len(good)/2], id); err == nil {
+	if _, err := Objects(bytes.NewReader(good[:len(good)/2]), id); err == nil {
 		t.Fatal("an archive cut short taken whole")
 	}
-	if _, err := Objects(Archive(t, id.Recipient(), nil), id); err == nil {
+	if _, err := Objects(bytes.NewReader(Archive(t, id.Recipient(), nil)), id); err == nil {
 		t.Fatal("an archive with no object taken")
 	}
 }
@@ -190,14 +191,16 @@ func TestAnArchiveIsEncryptedAgainForTheOperator(t *testing.T) {
 	old, _ := age.GenerateX25519Identity()
 	mine, _ := age.GenerateX25519Identity()
 	in := Archive(t, old.Recipient(), map[string]string{"a.tar.zst.age": "volume", "b-20261010T030000Z-1.0.0-r1.pgdump.age": "dump"})
-	out, last, err := Reencrypt(in, []age.Identity{old}, []age.Recipient{mine.Recipient()})
+	var buf bytes.Buffer
+	last, err := Reencrypt(bytes.NewReader(in), []age.Identity{old}, []age.Recipient{mine.Recipient()}, &buf, t.TempDir())
+	out := buf.Bytes()
 	if err != nil || last != "b-20261010T030000Z-1.0.0-r1.pgdump.age" {
 		t.Fatalf("%q %v", last, err)
 	}
-	if n, err := Objects(out, mine); err != nil || n != 2 {
+	if n, err := Objects(bytes.NewReader(out), mine); err != nil || n != 2 {
 		t.Fatalf("%d %v", n, err)
 	}
-	if _, err := Objects(out, old); err == nil {
+	if _, err := Objects(bytes.NewReader(out), old); err == nil {
 		t.Fatal("still open with the old identity")
 	}
 	tr := tar.NewReader(bytes.NewReader(out))
@@ -227,7 +230,7 @@ func TestAnArchiveIsEncryptedAgainForTheOperator(t *testing.T) {
 		if what == "another identity" {
 			ids = []age.Identity{other}
 		}
-		if _, _, err := Reencrypt(c.archive, ids, []age.Recipient{mine.Recipient()}); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := Reencrypt(bytes.NewReader(c.archive), ids, []age.Recipient{mine.Recipient()}, io.Discard, t.TempDir()); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}

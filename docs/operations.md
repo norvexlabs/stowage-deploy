@@ -25,7 +25,7 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 | `upgrade <slug>… \| --all [--product P] [--no-backup]` | each unit whose release is not its product's pin (another version, revision, channel, signer, package or installer) moved to it: a backup set first, then each such unit, in order; a deployment at its pins is left as it is, with no backup (`--no-backup`: no backup set first). Never back: before anything is backed up or planned, each made box of a unit that moves runs `<short>-stow updates --version <V> --channel <C> --json` (read from the unit's state at its new pin: the release it leaves is never opened, so `--no-backup` needs the new release alone). A box at the pin's release passes (on a VM, the release its install runs when it is not its OS's); otherwise Stowage's answer decides, as stowage-deploy orders no release: the pin is refused, naming Stowage's reason, when Stowage offers it as no upgrade of the release the box runs (`<V> on <C> is no upgrade of <version> revision <r>, the release it runs`: not after it, yanked, or without what the box needs), its scheme orders versions with its own command (the box is upgraded by hand with `--unordered`), the box follows another channel (`release --channel` that one), the release was published without its installer, the box went back from it by a rollback, or the channel's latest revision of the version is not the pin's (`release` it again). A box whose installer does not answer within 2 minutes, or does not know `updates --json` (an installer too old: upgraded by hand), is refused; a powered-off unit that moves is refused (`start` it first); a unit never applied has no made box to ask |
 | `stop`, `start <slug>` | power per unit, in reverse order for off and in order for on; a start is done when every box is ready. Planned without a refresh; the plan changes each box's server and its install's `power` alone (contract rule 5). A stop that fails between the server and the install is run again: the unit's record still holds the power it had |
 | `check <slug>` | per box: `status --json`, the descriptor's check, `closed_ports`, `kit check` for every checkable handoff |
-| `backup <slug>… \| --all [--new-identity]` | one set: every made box of every unit. The set's time (to the second) is taken first, by a conditional create of `backups/<time>/claimed`: a backup of the deployment started in a second another took is refused ("run it again"), and one that fails gives its second back |
+| `backup <slug>… \| --all [--new-identity]` | one set: every made box of every unit. The set's time (to the second) is taken first, by a conditional create of `backups/<time>/claimed`: a backup of the deployment started in a second another took is refused ("run it again"), and one that fails removes what it stored and gives its second back |
 | `backup import <slug> [--stack S] --identity <file> --box <unit>[.<name>]/<box>=<archive>,<export>…` | a set of a deployment that does not exist yet, from backups taken elsewhere ([A deployment made from a set](#a-deployment-made-from-a-set)); the slug `import` is reserved |
 | `restore <slug> [--set <time>] [--partial]` | everything checked before anything changes (sha256, objects opened with the backup identity, exports marked `export: true`, each unit's restore plan planned and refused if it destroys anything outside its `remake`: contract rule 7, a wired unit planned with its upstream units' values as they are now, so a set older than an upgrade that changed those values may still be refused at a later unit's plan); then from the set: per unit in order, protection lifted, `-replace` of every `remake` address at the set's release with the exports, `restore --input -` per box, identities compared |
 | `adopt <slug> [--drop '<unit>: <address>: <KEY>']…` | the units carried from another tool ([A deployment carried from another tool](#a-deployment-carried-from-another-tool)), in order: each planned at its product's pin, once the made boxes of every carried unit say the pin comes after what they run, asked before any unit is planned as `upgrade` asks them (a carried unit whose `settings.power` is `off`, or whose state has no `boxes` output, is warned of, not asked: stowage-deploy cannot start it; a box that does not answer is refused, naming its start by the tool that made it); refused (nothing recorded) when the record holds no carried unit, and, in one refusal, for a plan that destroys or replaces anything, or that, for an install it updates, takes away (or gives empty) an input the state gives a value (the provider would give it empty) or gives it another value; an input given empty or null counts as never given, and a new input passes. Each input is named `'<unit>: <address>: <KEY>'`, quoted as `--drop` takes it (the unit `<unit>[.<name>]`; never a value). The carried record's unit settings (its `deployment.json`, written by hand for an adopt) give the root variables that keep them, until the plan keeps every one. An input known only at the apply cannot be checked at plan: it is warned of, by name, before that unit's plan is shown and asked. `--drop`, an input taken away named as the refusal names it, lets that one go (one the root now gives in `secret_inputs_wo`, which the provider does not give empty); a malformed one is refused, one no plan of the run took away is warned of. An install the state holds by an import, whose inputs the state does not hold, is compared by the provider: its `plan_dry_run` (a root variable the unit's settings may give) says what taking it over changes. A unit applied records its product's pin and is no longer carried; a run that stops is run again, and takes up the units still carried |
@@ -246,6 +246,30 @@ root still declares its cloud's empty backend block (contract rule 1), and stowa
 state's file given by `-backend-config`. Nothing kept there survives this machine: no other
 operator sees the deployments, and `bootstrap` has nothing to read elsewhere.
 
+### Archives through this machine
+
+A box's backup is never held whole in memory: `backup` streams it from the box (`backup run
+--output -` over SSH) into a spool file, hashing it as it comes, then checks it (its sha256 against
+the box's `--json` line, each object an age file) and streams it to the store; `restore` and
+`create --from-set` stream each backup of the set from the store into a spool file, check it there
+(its sha256 against `set.json`, each object opened with the backup identity) before anything
+changes, and stream it to its box (`restore --input -`); `backup import` reads each archive from
+its file and writes it again, object by object, to a spool file. A spool file is made in
+`.cache/spool/` (0700) with mode 0600, and its name is removed as it is made: nothing of an archive
+is left on disk however the run ends, killed included. The spool's disk needs room for one box's
+backup during `backup`, the whole set during `restore` and `create --from-set` (each box's backup is
+checked before anything changes), and every imported archive plus its largest object during `backup
+import`.
+
+A box's backup or restore stream is stopped when no byte of it moves for 10 minutes once it flows,
+whatever its length; the box has 4 hours before its backup's first byte (Stowage writes the whole
+backup on the box before it sends it) and 4 hours to end a restore once its whole archive is sent.
+A `backup` or `backup import` that fails removes the objects it stored, its `set.json` included
+(every version of each, on a versioned bucket), within 2 minutes, and gives its set's time back.
+An object whose removal failed is named in its error, as one that may still be in the store, and
+the set's `claimed` is then kept, so no run takes that time until the operator has removed them
+by hand.
+
 ### A deployment made from a set
 
 A deployment lost, or made by another tool and taken up from its backups rather than its states,
@@ -393,7 +417,7 @@ terminal does.
 `.cache/` (git-ignored): the products' OpenTofu packages (`.cache/roots/<digest>/`, one per
 package, its files read-only), the working copies units run in (`.cache/work/<key>/`: below),
 OpenTofu's data per unit (`.cache/tofu/<slug>/<unit>…`), disks, the
-runs' logs. Each log's first line is
+runs' logs, and the spool (`.cache/spool/`, 0700) archives pass through. Each log's first line is
 `# stowage-deploy slug=… unit=… run=…`, which `logs` reads.
 
 ## Releases and pins

@@ -1,10 +1,9 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/backup"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
+	"github.com/norvexlabs/stowage-deploy/internal/spool"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 )
@@ -103,10 +103,18 @@ func (a *App) Import(ctx context.Context, slug string, o ImportOpts) (_ string, 
 	}
 	ops := to[1:] // AGE_RECIPIENTS': what an export is sealed for
 	type imported struct {
-		archive, export []byte
+		archive *spool.File
+		export  []byte
 	}
 	set := &backup.Set{Format: model.RecordFormat, Units: map[string]*backup.Unit{}}
 	data := map[string]map[string]*imported{}
+	defer func() {
+		for _, u := range data {
+			for _, d := range u {
+				d.archive.Close()
+			}
+		}
+	}()
 	for _, ib := range o.Boxes {
 		k := ib.Ref.String()
 		su, ok := stack.Units[ib.Ref.Unit]
@@ -132,11 +140,20 @@ func (a *App) Import(ctx context.Context, slug string, o ImportOpts) (_ string, 
 		if u.Boxes[ib.Box] != nil {
 			return "", fmt.Errorf("--box %s/%s: given twice", k, ib.Box)
 		}
-		archive, err := os.ReadFile(a.argPath(ib.Archive))
+		// Read from its file and written again to a spool file, hashed as it is written: never
+		// whole in memory.
+		in, err := os.Open(a.argPath(ib.Archive))
 		if err != nil {
 			return "", fmt.Errorf("--box %s/%s: %w", k, ib.Box, err)
 		}
-		out, last, err := backup.Reencrypt(archive, ids, to)
+		out, err := spool.New(spool.Dir(a.Cache))
+		if err != nil {
+			in.Close()
+			return "", err
+		}
+		data[k][ib.Box] = &imported{archive: out}
+		last, err := backup.Reencrypt(bufio.NewReader(in), ids, to, out, spool.Dir(a.Cache))
+		in.Close()
 		if err != nil {
 			return "", fmt.Errorf("--box %s/%s: %s: %w", k, ib.Box, ib.Archive, err)
 		}
@@ -165,9 +182,8 @@ func (a *App) Import(ctx context.Context, slug string, o ImportOpts) (_ string, 
 		if err != nil {
 			return "", err
 		}
-		sum := sha256.Sum256(out)
-		u.Boxes[ib.Box] = &backup.Box{Object: last, SHA256: hex.EncodeToString(sum[:]), Release: v}
-		data[k][ib.Box] = &imported{archive: out, export: export}
+		u.Boxes[ib.Box] = &backup.Box{Object: last, SHA256: out.SHA256(), Release: v}
+		data[k][ib.Box].export = export
 	}
 	t := backup.NewTime()
 	if err := a.Store.PutNew(ctx, a.Layout.Claim(slug, t), []byte(t)); errors.Is(err, store.ErrExists) {
@@ -175,23 +191,28 @@ func (a *App) Import(ctx context.Context, slug string, o ImportOpts) (_ string, 
 	} else if err != nil {
 		return "", err
 	}
+	var wrote []string // the objects this run stored
 	defer func() {
-		if err != nil {
-			_ = a.Store.Delete(context.WithoutCancel(ctx), a.Layout.Claim(slug, t))
+		if err != nil { // what this run stored is no set: removed, and the second free again
+			err = a.unstore(ctx, err, wrote, a.Layout.Claim(slug, t))
 		}
 	}()
 	set.Time = t
 	for _, k := range sortedNames(data) {
 		for _, name := range sortedNames(data[k]) {
-			if err := a.Store.Put(ctx, a.Layout.Backup(slug, t, k, name), data[k][name].archive); err != nil {
+			arc := data[k][name].archive
+			bk, ek := a.Layout.Backup(slug, t, k, name), a.Layout.Export(slug, t, k, name)
+			wrote = append(wrote, bk, ek)
+			if err := a.Store.PutFrom(ctx, bk, arc.Reader(), arc.Size()); err != nil {
 				return "", err
 			}
-			if err := a.Store.Put(ctx, a.Layout.Export(slug, t, k, name), data[k][name].export); err != nil {
+			if err := a.Store.Put(ctx, ek, data[k][name].export); err != nil {
 				return "", err
 			}
 		}
 	}
 	js, _ := json.MarshalIndent(set, "", "  ")
+	wrote = append(wrote, a.Layout.Set(slug, t))
 	if err := a.Store.Put(ctx, a.Layout.Set(slug, t), js); err != nil {
 		return "", err
 	}
