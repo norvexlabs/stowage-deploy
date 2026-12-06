@@ -3,7 +3,7 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
-## [0.2.2]
+## [0.2.2] - 2026-12-06
 
 - A `take` handoff gives the box's `vm kit take` the public key beside `SSH_KEY_FILE`, which it
   takes: given the private key, it logged in with this user's default SSH keys instead, which a
