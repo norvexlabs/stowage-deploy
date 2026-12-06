@@ -460,7 +460,7 @@ The tool's `.env` keys:
 | `PUBLIC_ADDRESS` | required by every apply: this machine's address as the boxes see it, which the apply checks `SSH_SOURCES` admits (an apply from elsewhere would shut this machine out of the boxes); `lookup`: asked of `https://1.1.1.1/cdn-cgi/trace` (Cloudflare's resolver, over IPv4, which sees this machine's address) at each apply, a lookup that finds nothing warned of; `none`: not checked. Unset, an apply is refused naming the three; anything else is refused at load |
 | `SSH_KEY_FILE` | the private key the boxes admit (default `~/.ssh/id_ed25519`); its `.pub` beside it |
 | `SSH_USER` | the user on the boxes (default `ops`) |
-| `RELEASE_PUBLIC_KEY_FILES` | required by `release` and by a fetch of a package the cache lost: the release public keys (PEM files, comma-separated), the only trust |
+| `RELEASE_PUBLIC_KEY_FILES` | required by `release` and by a fetch of a package the cache lost: the release public keys (PEM files, comma-separated, each relative to the operator's directory, absolute or `~/…`; `~/…` with no home directory known, `HOME` unset, is refused: `no home directory is known for its ~/`), the only trust |
 | `REGISTRY_PULL_USER`, `REGISTRY_PULL_PASSWORD` | the registry's pull account (given to `stowage` in a Docker configuration of its own, never an argument; unset: the operator's own Docker login) and to the boxes |
 | `REGISTRY_CA_FILE` | a PEM file the registry's certificate is checked against besides the system's (a mirror's) |
 | `STOWAGE` | the `stowage` binary: a name is looked up on `PATH` (default `stowage`); a path with a `/`, the operator directory's when relative |

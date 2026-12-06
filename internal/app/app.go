@@ -111,7 +111,9 @@ func Load(home, cache string) (*App, error) {
 	a := &App{Home: home, Cache: cache, Env: vals, P: p, Store: st, LocalState: local, Layout: store.Layout{Prefix: prefix},
 		Remote: remote.SSH{}, Taker: remote.Ctl{}, Here: PublicAddress, ReadyTimeout: 10 * time.Minute, ReadyEvery: 10 * time.Second, StreamIdle: StreamIdle, BoxWork: BoxWork,
 		Dial: DialTCP, Mirror: mirror.New(filepath.Join(cache, "mirror"))}
-	a.Releases = a.releases()
+	if a.Releases, err = a.releases(); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 
@@ -126,22 +128,41 @@ func LoadReleases(home, cache string) (*App, error) {
 		return nil, err
 	}
 	a := &App{Home: home, Cache: cache, Env: env.Values(v)}
-	a.Releases = a.releases()
+	if a.Releases, err = a.releases(); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 
 // releases is stowage, with .env's binary, keys, registry CA and pull account.
-func (a *App) releases() *stowagecli.CLI {
+func (a *App) releases() (*stowagecli.CLI, error) {
 	bin := a.Env.Or("STOWAGE", "stowage")
 	if strings.ContainsRune(bin, filepath.Separator) {
 		bin = a.path(bin) // a path: the operator directory's when relative; a name: found on PATH
 	}
 	cli := &stowagecli.CLI{Bin: bin, CA: a.path(a.Env.Get("REGISTRY_CA_FILE")),
 		User: a.Env.Get("REGISTRY_PULL_USER"), Pass: a.Env.Get("REGISTRY_PULL_PASSWORD")}
-	for _, k := range env.List(a.Env.Get("RELEASE_PUBLIC_KEY_FILES")) {
-		cli.Keys = append(cli.Keys, a.path(k))
+	keys, err := a.releaseKeys()
+	if err != nil {
+		return nil, err
 	}
-	return cli
+	cli.Keys = keys
+	return cli, nil
+}
+
+// releaseKeys is RELEASE_PUBLIC_KEY_FILES' files: each item ~/… the home directory's (Read takes
+// only the value's first), a relative one the operator directory's. A ~/ no home directory is
+// known for is refused, never taken under the operator's directory.
+func (a *App) releaseKeys() ([]string, error) {
+	var out []string
+	for _, k := range env.List(a.Env.Get("RELEASE_PUBLIC_KEY_FILES")) {
+		p := env.Home(k)
+		if strings.HasPrefix(p, "~/") {
+			return nil, fmt.Errorf("RELEASE_PUBLIC_KEY_FILES: %s: no home directory is known for its ~/ (HOME unset): set HOME", k)
+		}
+		out = append(out, a.path(p))
+	}
+	return out, nil
 }
 
 // stateOf is the store .env's STATE_STORE names, and the directory states are kept in when it is
@@ -520,10 +541,14 @@ func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs,
 	if p := a.Env.Get("REGISTRY_PULL_PASSWORD"); p != "" {
 		in["registry_pull_password"] = unit.Value{V: p, Secret: true}
 	}
-	if keys := env.List(a.Env.Get("RELEASE_PUBLIC_KEY_FILES")); len(keys) > 0 {
+	keys, err := a.releaseKeys()
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) > 0 {
 		var files []any
 		for _, k := range keys {
-			files = append(files, a.path(k))
+			files = append(files, k)
 		}
 		set("release_public_key_files", files)
 	}

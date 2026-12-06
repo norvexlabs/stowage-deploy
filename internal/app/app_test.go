@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -167,9 +168,18 @@ func TestADeploymentsUnitsAreOpenedAtTheirPinsAndGivenTheirVariables(t *testing.
 	if got := strings.Join(rel.fetched, ","); got != fromOf("alpha")+" 2026.12.3 r1 stable" {
 		t.Fatalf("fetched %s", got)
 	}
+	a.Env["RELEASE_PUBLIC_KEY_FILES"] = "~/k/a.pub,~/k/b.pub,keys/c.pub" // each item ~/… the home's
 	in, err := a.Inputs(hub, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []any{filepath.Join(userHome, "k", "a.pub"), filepath.Join(userHome, "k", "b.pub"), filepath.Join(home, "keys", "c.pub")}
+	if got, _ := in["release_public_key_files"].V.([]any); !slices.Equal(got, want) {
+		t.Errorf("release_public_key_files: %v, want %v", got, want)
 	}
 	for k, want := range map[string]any{"slug": "acme", "zone": "here", "size": "large", "release_version": "2026.12.3", "power": "on", "bucket": "local-disks"} {
 		if in[k].V != want {
@@ -628,6 +638,26 @@ func TestStowageIsTheOperatorDirectorys(t *testing.T) {
 		if c.Bin != want || len(c.Keys) != 1 || c.Keys[0] != filepath.Join(home, "keys", "r.pub") {
 			t.Errorf("%q: %+v", val, c)
 		}
+	}
+}
+
+// Every item of RELEASE_PUBLIC_KEY_FILES written ~/… is the home directory's, not only the first
+// (the value as a whole begins with it), as docs/operations.md asks of a sealed file.
+func TestEachReleaseKeyWrittenWithTildeIsTheHomes(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	writeFile(t, filepath.Join(dir, ".env"), "RELEASE_PUBLIC_KEY_FILES=~/k/a.pub, ~/k/b.pub,keys/c.pub\n")
+	a, err := LoadReleases(dir, filepath.Join(dir, ".cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(home, "k", "a.pub"), filepath.Join(home, "k", "b.pub"), filepath.Join(dir, "keys", "c.pub")}
+	if got := a.Releases.(*stowagecli.CLI).Keys; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	t.Setenv("HOME", "") // no home known: a ~/ key is refused, not looked for under dir
+	if _, err := LoadReleases(dir, filepath.Join(dir, ".cache")); err == nil || !strings.Contains(err.Error(), "~/k/a.pub: no home directory is known for its ~/ (HOME unset)") {
+		t.Fatalf("no home: %v", err)
 	}
 }
 

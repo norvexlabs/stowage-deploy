@@ -113,3 +113,21 @@ func TestWithoutFailsOnNoFile(t *testing.T) {
 		t.Fatalf("left %v", left)
 	}
 }
+
+// Home takes a leading ~/ alone as the home directory: any other path is as it is.
+func TestHomeTakesALeadingTildeSlashAlone(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for in, want := range map[string]string{
+		"~/k/a.pub": filepath.Join(home, "k", "a.pub"), "keys/a.pub": "keys/a.pub", "/k/a.pub": "/k/a.pub",
+		"~k/a.pub": "~k/a.pub", "~": "~", "a/~/b": "a/~/b", "": "",
+	} {
+		if got := Home(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	t.Setenv("HOME", "") // no home known: kept as written
+	if got := Home("~/k/a.pub"); got != "~/k/a.pub" {
+		t.Errorf("no home: %q", got)
+	}
+}

@@ -47,8 +47,8 @@ func parse(name string, sc *bufio.Scanner, home string) (map[string]string, erro
 			return nil, fmt.Errorf("%s:%d: not KEY=VALUE", name, n)
 		}
 		v := Unquote(m[2])
-		if strings.HasPrefix(v, "~/") && home != "" {
-			v = filepath.Join(home, v[2:])
+		if home != "" {
+			v = homes(v, home)
 		}
 		out[m[1]] = v
 	}
@@ -90,6 +90,23 @@ func (v Values) Require(keys ...string) error {
 		return fmt.Errorf(".env lacks %s", strings.Join(missing, " "))
 	}
 	return nil
+}
+
+// Home is path p, a leading ~/ the home directory's (as Read takes a value), else p as it is: each
+// item of a list of paths (List) is one, since only the whole value's first is Read's.
+func Home(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	return homes(p, home)
+}
+
+func homes(p, home string) string {
+	if r, ok := strings.CutPrefix(p, "~/"); ok {
+		return filepath.Join(home, r)
+	}
+	return p
 }
 
 // List is a comma-separated value, each item trimmed, empty ones dropped.
