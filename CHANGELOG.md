@@ -3,7 +3,7 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
-## [0.2.1]
+## [0.2.1] - 2026-12-06
 
 - Every item of `RELEASE_PUBLIC_KEY_FILES` written `~/…` is taken from the home directory: before,
   only the first was, and `release`, a fetch of a package the cache lost and the keys given to a
