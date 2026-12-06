@@ -8,7 +8,7 @@ besides the log). Without a terminal to ask on, a command that applies plans (`c
 which ask for the slug) is refused before it does anything unless `--yes` is given, even one that
 would find nothing to change (a scheduled `upgrade --all` or `start` gives `--yes`). The commands
 that run OpenTofu (`tofu`, 1.13 or later) — `create`, `add`, `remove`, `reconfigure`, `credentials`,
-`upgrade`, `stop`, `start`, `check`, `backup`, `restore`, `adopt`, `tf` — are refused before they
+`upgrade`, `stop`, `start`, `check`, `backup`, `restore`, `adopt`, `tf`, `rekey` — are refused before they
 take anything when `PATH` holds no executable `tofu`, naming the `PATH` searched and why (a
 scheduled job's `PATH` is bare: give it the directory, as a nightly `backup` needs); `backup
 import` runs none. OpenTofu's output goes to `.cache/logs/<time>-<slug>-<unit>-<run>.log`.
@@ -28,6 +28,7 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 | `remove <slug> [<unit> [<name>]]` | the deployment, a unit or an instance: protection lifted, destroyed in reverse order; asks for the slug typed back |
 | `reconfigure <slug> [--input [<unit>:]KEY=VALUE]… [options]` | `later` values (a secret one into its option's operator file, sealed; the variable added to `given`), changed options (a map's or a list's given whole) and release inputs; SSH sources from `.env`; every unit applied, powered-off units left off |
 | `credentials <slug>… \| --all` | the `.env` credentials given again: `secret_inputs_version` raised (a root replaces what depends on it), per unit whose root declares it |
+| `rekey <slug>… \| --all` | every state written again with `STATE_PASSPHRASE`, those written with `STATE_PASSPHRASE_OLD` read with it; with `--all`, once every one is, `STATE_PASSPHRASE_OLD` taken out of `.env`; the operator's files sealed again ([Rotating the state passphrase](#rotating-the-state-passphrase)); refused when `STATE_PASSPHRASE_OLD` is not set |
 | `unlock <slug>` | the deployment's lock taken away once the run that held it is gone: its holder said, then asked (`--yes` without a terminal), the lock deleted when it is still the one shown ([One run at a time](#one-run-at-a-time)) |
 | `release <product> <version> [--from <prefix>/<name>-installer] [--channel C]` | the release's OpenTofu package fetched by `stowage fetch` (its signature checked with `RELEASE_PUBLIC_KEY_FILES`) into the cache; its descriptor read there (refused when it is another product's); the version is any word of letters, digits, `.`, `_`, `+` and `-` (up to 128, beginning with a letter or a digit): Stowage's release scheme validates it (`stowage fetch` refuses a version no scheme of the repository's releases takes); each box's installer resolved by `stowage resolve`, `<prefix>/<descriptor's name>` at that version on the package's channel (the `--from` installer at the revision fetched), refused when its release names another OpenTofu package than the one fetched; the roots' providers mirrored; the pin written ([Releases and pins](#releases-and-pins)). `--from` names the installer repository whose release ships the package, on a product's first release; afterwards from the current pin. `--channel`: the channel to take it from (default: the one channel holding the version) |
 | `upgrade <slug>… \| --all [--product P] [--no-backup]` | each unit whose release is not its product's pin (another version, revision, channel, signer, package or installer) moved to it: a backup set first, then each such unit, in order; a deployment at its pins is left as it is, with no backup (`--no-backup`: no backup set first). Never back: before anything is backed up or planned, each made box of a unit that moves runs `<short>-stow updates --version <V> --channel <C> --json` (read from the unit's state at its new pin: the release it leaves is never opened, so `--no-backup` needs the new release alone). A box at the pin's release passes (on a VM, the release its install runs when it is not its OS's); otherwise Stowage's answer decides, as stowage-deploy orders no release: the pin is refused, naming Stowage's reason, when Stowage offers it as no upgrade of the release the box runs (`<V> on <C> is no upgrade of <version> revision <r>, the release it runs`: not after it, yanked, or without what the box needs), its scheme orders versions with its own command (the box is upgraded by hand with `--unordered`), the box follows another channel (`release --channel` that one), the release was published without its installer, the box went back from it by a rollback, or the channel's latest revision of the version is not the pin's (`release` it again). A box whose installer does not answer within 2 minutes, or does not know `updates --json` (an installer too old: upgraded by hand), is refused; a powered-off unit that moves is refused (`start` it first); a unit never applied has no made box to ask |
@@ -172,7 +173,7 @@ the first `=`: the value is never read, and may hold `=` or `:`. The key is an i
 ## One run at a time
 
 A command that changes a deployment — `create`, `add`, `remove`, `reconfigure`, `credentials`,
-`upgrade`, `stop`, `start`, `backup`, `backup import`, `restore`, `adopt`, `tf` — takes its lock
+`upgrade`, `stop`, `start`, `backup`, `backup import`, `restore`, `adopt`, `tf`, `rekey` — takes its lock
 first, a conditional create of `<prefix>/<slug>/lock` holding `{command, host, pid, since}`,
 before it reads the record, and deletes it when it ends, failed or not (if the lock is still
 its own). A second run on the deployment, from this machine or another operator's, is refused
@@ -186,6 +187,52 @@ for a run gone, never one still running. A lock released between a run's
 conditional create and its read of the holder is taken again, once. `--all` takes
 each deployment's lock in turn; `upgrade`'s backup runs under its lock. `list`, `show`, `check`,
 `logs` and `templates` read and take no lock.
+
+## Rotating the state passphrase
+
+`STATE_PASSPHRASE` encrypts every state and plan. To change it (one that leaked, an operator gone):
+
+1. In `.env`, the passphrase the states were written with goes to `STATE_PASSPHRASE_OLD`, the new
+   one (16 characters at least, another) to `STATE_PASSPHRASE`. Every operator sharing the store
+   takes the new `.env` before step 2: a deployment another operator makes with the old passphrase
+   once the run has ended is not rekeyed.
+2. `stowage-deploy rekey --all`: per deployment under its lock, every unit and instance its record
+   holds (carried ones and ones a restore holds included), its state read and written again in two
+   passes: once with the new passphrase under the key provider name `state_next` (the old one,
+   under `state`, reading it), then under `state` (the new one, under `state_next`, reading it).
+   OpenTofu finds a key provider's metadata in a state by its name, so a state opens only under
+   the name it was written with: the second pass gives the contract's name back. Each pass is
+   `tofu state pull` piped in memory into `tofu state push -`, in the unit's working copy of its
+   package (a carried unit's at its product's pin), initialised as every command initialises it
+   (its providers from the mirror), once per encryption: nothing is planned or applied, no
+   variable is needed, and the state in clear never reaches a file. Each state is then opened with
+   `STATE_PASSPHRASE` alone, or the run fails. Before a state's first write, its `.backup` beside
+   it is deleted: OpenTofu's local backend keeps there the state before its last apply, written
+   with the old passphrase, which a pull and push never replaces. Each unit says `no state`,
+   `already written with STATE_PASSPHRASE` or `written again`.
+3. `rekey --all` lists the deployments again once those listed are done, until none is new (one
+   recorded meanwhile is rekeyed too; with none in the store, nothing is). Then it takes the
+   `STATE_PASSPHRASE_OLD` line out of `.env` (every other line kept as written, the file replaced
+   at once, written as this user with its mode kept, a link followed), then seals the operator's
+   files again ([Bootstrap](#bootstrap)): the sealed `.env` holds the new passphrase and not the
+   old. When `.env` cannot be written, nothing is sealed and the refusal says to take the line out
+   by hand, then seal (`backup --all` seals the operator's files first). A deployment removed
+   since it was listed is skipped, named; one another run holds the lock of stops the run, which is
+   run again.
+4. The other operators, once `rekey --all` has ended, take the `STATE_PASSPHRASE_OLD` line out of
+   their own `.env` (or take the sealed `.env` again with `bootstrap`): their commands are refused
+   until then, the refusal saying so. `rekey <slug>…` leaves `.env` as it is
+   and seals it as it is. Until `STATE_PASSPHRASE_OLD` is out of `.env`, every command that opens a
+   unit is refused, naming `rekey --all`: a state may open with either passphrase until every one
+   is written again.
+
+A run stopped anywhere (a pass, a deployment) is taken up by running it again with the same two
+passphrases: a state written by the first pass alone is read by the next run's first pass under
+`state_next`, with the `STATE_PASSPHRASE` that run had. A state that opens with neither passphrase
+stops the run, named, and is left as it was; the refusal says that a state a stopped run wrote
+once opens only with that run's `STATE_PASSPHRASE`. `rekey <slug>…` rekeys those
+deployments alone. A bucket that keeps object versions keeps each state's earlier versions,
+written with the old passphrase: delete them where a leaked passphrase is the reason.
 
 ## The provider mirror
 
@@ -405,6 +452,7 @@ The tool's `.env` keys:
 |---|---|
 | `PROVIDER` | the cloud: `scaleway` (default) or `truenas` ([Clouds](#clouds)) |
 | `STATE_PASSPHRASE` | required, 16 characters at least: the key OpenTofu encrypts each state and plan with (`TF_ENCRYPTION`) |
+| `STATE_PASSPHRASE_OLD` | only while the passphrase is rotated: the one the states were written with, read by `rekey` alone, which takes it out of `.env` once every state is written again (`--all`); set, every other command that opens a unit is refused, naming `rekey --all`; equal to `STATE_PASSPHRASE`, refused at load ([Rotating the state passphrase](#rotating-the-state-passphrase)) |
 | `STATE_PREFIX` | the store's key prefix (default `stowage-deploy`; no space, no leading or trailing `/`) |
 | `STATE_STORE` | `s3` (default: the cloud's state bucket) or `local` ([Store](#store)) |
 | `STATE_DIR` | `STATE_STORE=local`'s directory (default `.state`, the operator directory's when relative); refused with `s3` |

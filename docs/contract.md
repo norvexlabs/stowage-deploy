@@ -40,7 +40,8 @@ plan  { method = method.aes_gcm.state, enforced = true }
 ```
 
 The names `pbkdf2.state` and `aes_gcm.state` are fixed: they are part of the metadata of every
-state written. A root declares no `encryption` block, or exactly this one. It never declares a
+state written. `rekey` alone writes a state under `pbkdf2.state_next` between its two passes, through
+`TF_ENCRYPTION`: a root's own block is never changed. A root declares no `encryption` block, or exactly this one. It never declares a
 passphrase variable.
 
 Reason: the state holds the seed's one-time SSH host key (its private half), every input and every

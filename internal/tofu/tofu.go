@@ -174,9 +174,18 @@ func (r *Runner) Run(label, logPath, header string, args ...string) error {
 // Output runs a short tofu command and returns its standard output (its errors, redacted, in the
 // error). The output is held in memory only: `show -json` holds sensitive values.
 func (r *Runner) Output(args ...string) ([]byte, error) {
+	return r.Feed(nil, args...)
+}
+
+// Feed is Output with in as the command's standard input, held in memory only (state push -: a
+// state in clear never reaches a file).
+func (r *Runner) Feed(in []byte, args ...string) ([]byte, error) {
 	var out, errb bytes.Buffer
 	c := r.cmd(context.Background(), args...)
 	c.Stdout, c.Stderr = &out, &errb
+	if in != nil {
+		c.Stdin = bytes.NewReader(in)
+	}
 	if err := c.Run(); err != nil {
 		msg := RedactString(strings.TrimSpace(ui.StripANSI(errb.String())), r.Secrets)
 		return out.Bytes(), fmt.Errorf("tofu %s: %w: %s", args[0], err, msg)

@@ -303,6 +303,28 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 				return a.Credentials(ctx, p.pos, p.bools["all"])
 			},
 		},
+		{
+			Use: "rekey <slug>… | --all", Short: "every state written again with STATE_PASSPHRASE", DisableFlagParsing: true,
+			Long: "The state passphrase rotated: the new one as STATE_PASSPHRASE, the old one as STATE_PASSPHRASE_OLD in\n" +
+				".env, then every state is read and written again with the new one, in two passes, each deployment\n" +
+				"under its lock. A run stopped is taken up by the next. --all, once every state is, takes\n" +
+				"STATE_PASSPHRASE_OLD out of .env and seals the operator's files again; until then, every other\n" +
+				"command that opens a unit's state is refused.",
+			RunE: func(_ *cobra.Command, in []string) error {
+				p, err := parseArgs(in, map[string]bool{"all": true}, nil)
+				if err != nil {
+					return err
+				}
+				if len(p.flags) > 0 {
+					return fmt.Errorf("usage: stowage-deploy rekey <slug>… | --all")
+				}
+				a, err := loadFlows()
+				if err != nil {
+					return err
+				}
+				return a.Rekey(ctx, p.pos, p.bools["all"])
+			},
+		},
 		powerCmd(ctx, "start", "on", "power on, unit by unit in order, until every box is ready"),
 		powerCmd(ctx, "stop", "off", "power off, unit by unit in reverse order"),
 		{

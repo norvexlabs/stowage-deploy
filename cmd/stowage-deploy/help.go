@@ -15,7 +15,7 @@ var groups = []struct {
 	title string
 	cmds  []string
 }{
-	{"Deployments", []string{"list", "show", "create", "add", "remove", "check", "stop", "start", "reconfigure", "upgrade", "credentials"}},
+	{"Deployments", []string{"list", "show", "create", "add", "remove", "check", "stop", "start", "reconfigure", "upgrade", "credentials", "rekey"}},
 	{"Disaster recovery", []string{"backup", "restore", "adopt", "bootstrap"}},
 	{"Releases and templates", []string{"release", "templates"}},
 	{"Troubleshooting", []string{"logs", "tf"}},

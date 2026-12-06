@@ -62,3 +62,54 @@ func TestARawValueKeepsItsTildeAsWritten(t *testing.T) {
 		t.Fatalf("%v %v", got, err)
 	}
 }
+
+// Without takes a key's every line out, however it is written (export, spaces, CRLF), and keeps
+// every other byte, the file's mode, and a link to it.
+func TestWithoutTakesAKeysLinesOutAndKeepsTheRest(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.env")
+	in := "# kept\nA=1\nOLD=x\r\n  export OLD='y'\nOLDER=z\n\nB=\"2\"\nOLD=last"
+	if err := os.WriteFile(real, []byte(in), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, ".env")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Without(link, "OLD"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(real)
+	if want := "# kept\nA=1\nOLDER=z\n\nB=\"2\"\n"; err != nil || string(b) != want {
+		t.Fatalf("%q %v, want %q", b, err, want)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link replaced: %v", err)
+	}
+	if fi, _ := os.Stat(real); fi.Mode().Perm() != 0o640 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".env-*")); len(left) > 0 {
+		t.Fatalf("left %v", left)
+	}
+}
+
+// Without on a dotenv that is not there, or a link to none, fails and writes nothing.
+func TestWithoutFailsOnNoFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := Without(filepath.Join(dir, ".env"), "OLD"); err == nil {
+		t.Fatal("no file: no error")
+	}
+	link := filepath.Join(dir, "link.env")
+	if err := os.Symlink(filepath.Join(dir, "gone"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Without(link, "OLD"); err == nil {
+		t.Fatal("a dangling link: no error")
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Fatalf("left %v", left)
+	}
+}

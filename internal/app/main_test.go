@@ -51,6 +51,9 @@ func runWithShim(m *testing.M) int {
 // shimBlock is the head of the contract's key provider block, as unit.Encryption writes it.
 const shimBlock = `key_provider "pbkdf2" "state" {`
 
+// shimNext is the head of the key provider block a rekey adds, made as cheap.
+const shimNext = `key_provider "pbkdf2" "state_next" {`
+
 func tofuShim(bin string) string {
 	return `#!/bin/bash
 head='` + shimBlock + `'
@@ -61,8 +64,10 @@ if [ -n "${TF_ENCRYPTION+x}" ]; then
 	esac
 	nl='
 '
-	repl="$head${nl}  iterations    = 200000${nl}  hash_function = \"sha256\""
-	export TF_ENCRYPTION="${TF_ENCRYPTION/"$head"/"$repl"}"
+	cheap="${nl}  iterations    = 200000${nl}  hash_function = \"sha256\""
+	export TF_ENCRYPTION="${TF_ENCRYPTION/"$head"/"$head$cheap"}"
+	next='` + shimNext + `'
+	export TF_ENCRYPTION="${TF_ENCRYPTION/"$next"/"$next$cheap"}"
 fi
 exec '` + strings.ReplaceAll(bin, "'", `'\''`) + `' "$@"
 `

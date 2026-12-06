@@ -102,3 +102,59 @@ func List(s string) []string {
 	}
 	return out
 }
+
+// Without takes every line setting key out of the dotenv at path, every other byte kept as
+// written: the file replaced at once (a temporary file renamed over it, written as this user, its
+// mode kept; the directory synced after, where its filesystem allows), a link followed to the file
+// it names.
+func Without(path, key string) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	fi, err := os.Stat(real)
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(real)
+	if err != nil {
+		return err
+	}
+	var out []byte
+	for _, l := range bytes.SplitAfter(b, []byte("\n")) {
+		if m := line.FindSubmatch(bytes.TrimRight(l, "\r\n")); m != nil && string(m[1]) == key {
+			continue
+		}
+		out = append(out, l...)
+	}
+	f, err := os.CreateTemp(filepath.Dir(real), ".env-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(out); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Chmod(fi.Mode().Perm()); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), real); err != nil {
+		return err
+	}
+	// The file is replaced from here: the directory's sync is for durability alone, and a
+	// filesystem that refuses it (some network or FUSE mounts) fails nothing.
+	if d, err := os.Open(filepath.Dir(real)); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
+}

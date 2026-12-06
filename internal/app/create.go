@@ -656,6 +656,6 @@ func (a *App) sealAfter(ctx context.Context) {
 		return
 	}
 	if err := a.SealOperator(ctx); err != nil && !errors.Is(err, store.ErrNotFound) {
-		ui.Warn("the operator's files not sealed: %v (stowage-deploy backup seals them)", err)
+		ui.Warn("the operator's files not sealed: %v (stowage-deploy backup --all seals them first)", err)
 	}
 }

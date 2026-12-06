@@ -124,6 +124,12 @@ func TestAUnitTakesAMirroredProviderFromTheMirror(t *testing.T) {
 	if b, err := os.ReadFile(got[0]); err != nil || string(b) != mirrortest.Provider {
 		t.Fatalf("installed %q %v", b, err)
 	}
+	// A rekey initialises the unit as its own init does: the provider from the mirror alone.
+	a.Env["STATE_PASSPHRASE_OLD"] = "an-old-state-passphrase-01"
+	if err := a.Rekey(context.Background(), []string{"acme"}, false); err != nil {
+		t.Fatal(err)
+	}
+	delete(a.Env, "STATE_PASSPHRASE_OLD")
 	// A published package's lock file is taken as it is: one that lacks a provider its root needs
 	// fails init, never completed.
 	writeFile(t, filepath.Join(rel.products, "alpha", "local", "stowage.tf"), mustRead(t, filepath.Join(dir, "local", "stowage.tf")))

@@ -36,10 +36,6 @@ None pending.
 
 - **Adding or removing an age recipient**: a command seals the operator archive and the backup
   identity again for the new `AGE_RECIPIENTS`.
-- **Rotating `STATE_PASSPHRASE`**: `STATE_PASSPHRASE_OLD` in `.env` adds a second key provider
-  and method (`pbkdf2.state_old`, `aes_gcm.state_old`) as the `fallback` of `state` and `plan` in
-  `TF_ENCRYPTION`, so a state written with the old passphrase opens and is written again with the
-  new one at its next apply; a command applies each unit once, then the old key is dropped.
 - **Disconnected sites**: `stowage mirror export`/`import` carries the release with its package;
   the provider mirror filled from a file the vendor gives; documented in the guide.
 - **Costs left behind**: `remove` aborts the unit's unfinished disk uploads; `doctor` lists

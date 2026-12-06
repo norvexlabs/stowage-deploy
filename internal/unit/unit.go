@@ -71,6 +71,8 @@ type Unit struct {
 	secrets []string
 	drop    []string
 	runners []*tofu.Runner
+	// initArgs is the unit's init: its backend configuration, its lock file's mode.
+	initArgs []string
 }
 
 // MinPassphrase is the shortest passphrase OpenTofu's pbkdf2 key provider takes.
@@ -79,27 +81,55 @@ const MinPassphrase = 16
 // Encryption is TF_ENCRYPTION's value: the contract's block (rule 2), its names fixed, since they
 // are part of every state written.
 func Encryption(passphrase string) string {
-	p := string(hclwrite.TokensForValue(cty.StringVal(passphrase)).Bytes())
-	return `key_provider "pbkdf2" "state" {
-  passphrase = ` + p + `
+	return encryption(key{contractName, passphrase}, nil)
 }
-method "aes_gcm" "state" {
-  keys = key_provider.pbkdf2.state
-}
-state {
-  method   = method.aes_gcm.state
-  enforced = true
-}
-plan {
-  method   = method.aes_gcm.state
-  enforced = true
-}
-`
+
+// contractName is the contract's name of the key provider and the method (rule 2): the metadata of
+// every state written names it.
+const contractName = "state"
+
+// key is a passphrase under the name its key provider and method take.
+type key struct{ name, passphrase string }
+
+// encryption is TF_ENCRYPTION's value writing with primary, and reading what primary does not open
+// with fallback: OpenTofu finds a key provider's metadata in a state by the provider's name, so a
+// state opens only under the name it was written with.
+func encryption(primary key, fallback *key) string {
+	keys := []key{primary}
+	fb := ""
+	if fallback != nil {
+		keys = append(keys, *fallback)
+		fb = "  fallback {\n    method = method.aes_gcm." + fallback.name + "\n  }\n"
+	}
+	var b strings.Builder
+	for _, k := range keys {
+		p := string(hclwrite.TokensForValue(cty.StringVal(k.passphrase)).Bytes())
+		fmt.Fprintf(&b, "key_provider \"pbkdf2\" %q {\n  passphrase = %s\n}\nmethod \"aes_gcm\" %q {\n  keys = key_provider.pbkdf2.%s\n}\n", k.name, p, k.name, k.name)
+	}
+	for _, target := range []string{"state", "plan"} {
+		fmt.Fprintf(&b, "%s {\n  method   = method.aes_gcm.%s\n  enforced = true\n%s}\n", target, primary.name, fb)
+	}
+	return b.String()
 }
 
 // Open reads the unit's root (contract rules 1 and 2 checked), writes its backend configuration and
 // initialises it on its state: init -reconfigure -backend-config=<file>, its own TF_DATA_DIR.
 func Open(c Config) (*Unit, error) {
+	u, err := Prepare(c)
+	if err != nil {
+		return nil, err
+	}
+	r := u.runner(nil, nil)
+	log := u.Log("init")
+	if err := r.Run(u.Name()+": OpenTofu init", log, u.header("init"), u.initArgs...); err != nil {
+		return nil, Failed(&Logged{Path: log, Err: fmt.Errorf("%s: OpenTofu's init failed: %w", u.Name(), err)})
+	}
+	return u, nil
+}
+
+// Prepare is Open without the init: the root read and checked, its backend configuration written.
+// Rekey initialises such a unit itself, once per encryption.
+func Prepare(c Config) (*Unit, error) {
 	if err := model.ValidSlug(c.Slug); err != nil {
 		return nil, err
 	}
@@ -152,14 +182,9 @@ func Open(c Config) (*Unit, error) {
 			u.secrets = append(u.secrets, v)
 		}
 	}
-	r := u.runner(nil, nil)
-	log := u.Log("init")
-	args := []string{"init", "-input=false", "-reconfigure", "-backend-config=" + backend}
+	u.initArgs = []string{"init", "-input=false", "-reconfigure", "-backend-config=" + backend}
 	if c.LockReadOnly {
-		args = append(args, "-lockfile=readonly")
-	}
-	if err := r.Run(u.Name()+": OpenTofu init", log, u.header("init"), args...); err != nil {
-		return nil, Failed(&Logged{Path: log, Err: fmt.Errorf("%s: OpenTofu's init failed: %w", u.Name(), err)})
+		u.initArgs = append(u.initArgs, "-lockfile=readonly")
 	}
 	return u, nil
 }

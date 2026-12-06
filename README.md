@@ -85,6 +85,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 |---|---|
 | `create`, `add`, `remove` | a deployment, an optional unit or an instance of a repeated one (its options, its release inputs: `--input`); removed in reverse order |
 | `reconfigure`, `credentials` | later values and changed options; the `.env` credentials given again |
+| `rekey` | every state written again with a new `STATE_PASSPHRASE` (the old one as `STATE_PASSPHRASE_OLD`) |
 | `release`, `upgrade` | a product's release fetched, its signature checked, pinned by digest; units moved to their pins |
 | `stop`, `start` | power, per unit |
 | `check` | per box: `status --json`, the descriptor's check, closed ports, kits |

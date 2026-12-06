@@ -43,6 +43,7 @@ own names only where neither has one.
 | One VM module per cloud, shared by every product | the VM's OpenTofu is written once |
 | The provider comes from a filesystem mirror the tool fills, verified against the provider's signing key | the canonical OpenTofu mechanism, with no manual step |
 | State encryption through `TF_ENCRYPTION`, key provider and method named `pbkdf2.state` and `aes_gcm.state` | the canonical channel; roots carry no passphrase variable; a state carried from another tool opens with the same names |
+| A passphrase rotation writes each state twice, under `state_next` then `state` again, with `state pull` piped into `state push`, while every other command is refused | a state opens only under the key provider name it was written with, so the old passphrase must keep `state` while the new one writes; a second pass gives the fixed name back. A pull and push rewrites a state without planning, applying or needing variables (an apply would also apply what changed since); OpenTofu writes a state read through a fallback even when nothing changed. Refusing the rest keeps a state half rotated from meeting a run that opens it with one passphrase |
 | Ordering units and passing outputs is the tool's own, with Terragrunt's semantics | Terragrunt does not carry ephemeral kit codes between applies, a question per plan, or backups over SSH |
 | Secrets reach OpenTofu only as `TF_VAR_*` or a 0600 var-file | `-var` shows in the process list |
 | Names are read from each box's release, never derived | the release serves them |

@@ -3,6 +3,15 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.2.0]
+
+- `rekey <slug>… | --all` rotates the state passphrase: with the new one as `STATE_PASSPHRASE` and
+  the old one as `STATE_PASSPHRASE_OLD`, every state is written again with the new one (nothing
+  planned or applied; a run stopped is taken up by the next), the state's backup written with the
+  old one is deleted; `--all` then takes `STATE_PASSPHRASE_OLD` out of `.env` and seals the
+  operator's files again. While `STATE_PASSPHRASE_OLD` is set, every other command that opens a
+  unit is refused.
+
 ## [0.1.0] - 2026-12-06
 
 - First release: stacks of Stowage releases on Scaleway and TrueNAS SCALE, each unit a product's

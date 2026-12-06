@@ -85,6 +85,9 @@ func Load(home, cache string) (*App, error) {
 	if n := len(vals.Get("STATE_PASSPHRASE")); n < unit.MinPassphrase {
 		return nil, fmt.Errorf("STATE_PASSPHRASE: %d characters at least", unit.MinPassphrase)
 	}
+	if old := vals.Get("STATE_PASSPHRASE_OLD"); old != "" && old == vals.Get("STATE_PASSPHRASE") {
+		return nil, fmt.Errorf("STATE_PASSPHRASE_OLD is STATE_PASSPHRASE: the old passphrase goes in STATE_PASSPHRASE_OLD, the new one in STATE_PASSPHRASE")
+	}
 	if s := vals.Get("SSH_SOURCES"); s != "" {
 		if err := ValidSSHSources(env.List(s)); err != nil {
 			return nil, err
@@ -356,8 +359,19 @@ func (a *App) Open(ctx context.Context, dep *model.Deployment, stack *model.Stac
 }
 
 func (a *App) open(ctx context.Context, dep *model.Deployment, stack *model.Stack, ref model.Ref, private bool) (o *Opened, err error) {
+	return a.openFor(ctx, dep, stack, ref, private, false)
+}
+
+// openFor is open; for rekey, the unit is prepared and not initialised (rekey initialises it once
+// per encryption). Every open but rekey's is refused while STATE_PASSPHRASE_OLD is set.
+func (a *App) openFor(ctx context.Context, dep *model.Deployment, stack *model.Stack, ref model.Ref, private, rekey bool) (o *Opened, err error) {
 	if dep.Cloud != a.P.Name() {
 		return nil, fmt.Errorf("%s is on %s; .env's PROVIDER is %s", dep.Slug, dep.Cloud, a.P.Name())
+	}
+	if !rekey {
+		if err := a.notRekeying(); err != nil {
+			return nil, err
+		}
 	}
 	inst, err := dep.Get(ref)
 	if err != nil {
@@ -421,7 +435,11 @@ func (a *App) open(ctx context.Context, dep *model.Deployment, stack *model.Stac
 	if err != nil {
 		return nil, err
 	}
-	u, err := unit.Open(unit.Config{Slug: dep.Slug, Ref: ref, Root: filepath.Join(work, filepath.FromSlash(rel)),
+	opener := unit.Open
+	if rekey {
+		opener = unit.Prepare
+	}
+	u, err := opener(unit.Config{Slug: dep.Slug, Ref: ref, Root: filepath.Join(work, filepath.FromSlash(rel)),
 		Source: filepath.Join(dir, filepath.FromSlash(rel)), Cache: a.Cache,
 		Provider: a.P, Layout: a.Layout, Passphrase: a.Env.Get("STATE_PASSPHRASE"), Yes: a.Yes, CLIConfig: cli, LocalState: a.LocalState, LockReadOnly: inst.Dev == nil})
 	if err != nil {
