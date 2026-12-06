@@ -3,7 +3,10 @@
 Every operation that changes anything works the same way: it plans, shows the plan's resources
 (`+` made, `~` changed, `±` replaced, `-` destroyed), asks, and applies exactly the plan it showed
 (`-y`, `--yes`, applies without asking; `-v`, `--verbose`, streams OpenTofu's whole output
-besides the log). OpenTofu's output goes to `.cache/logs/<time>-<slug>-<unit>-<run>.log`.
+besides the log). Without a terminal to ask on, a command that applies plans (`create`, `add`,
+`reconfigure`, `credentials`, `upgrade`, `stop`, `start`, `adopt`, and `remove` and `restore`,
+which ask for the slug) is refused before it does anything unless `--yes` is given, even one that
+would find nothing to change (a scheduled `upgrade --all` or `start` gives `--yes`). OpenTofu's output goes to `.cache/logs/<time>-<slug>-<unit>-<run>.log`.
 One Ctrl-C stops a run gracefully; a second does nothing.
 
 Nothing secret is written to the store. An interrupted operation is resumed by running it again:
@@ -407,6 +410,23 @@ The tool's `.env` keys:
 | `STOWAGE` | the `stowage` binary: a name is looked up on `PATH` (default `stowage`); a path with a `/`, the operator directory's when relative |
 | `AGE_RECIPIENTS` | the age recipients the operator's files and the backup identity are sealed for (comma-separated, 1 to 15): post-quantum keys (`age1pq1…`, `age-keygen -pq` makes one) or classic ones (`age1…`), never both kinds (refused, naming the classic keys to replace), of the backup identity's kind ([Store](#store)) |
 | `AGE_IDENTITY_FILE` | the age identity that opens them (default `~/.config/sops/age/keys.txt`) |
+
+With `AGE_RECIPIENTS` set, every file `.env` names that is sealed with the operator's files
+(`SSH_KEY_FILE`, `RELEASE_PUBLIC_KEY_FILES`, a product's `operator_file` key) is written relative to
+the operator's directory, inside it, or as `~/…`, since another machine's `bootstrap` writes the
+files back there. One written otherwise (absolute, or leaving the operator's directory with `..`)
+cannot be sealed: `backup` refuses it (`not backed up: the operator's files …`, naming every such
+key), and the commands that seal after their changes (`create`, `add`, `reconfigure`, `restore`,
+`remove`) warn of each, before they change anything, then go on: the tool's keys and every recorded
+deployment's products' keys as they begin, a product a `create` makes its first unit of as that
+unit is opened.
+
+The operator's directory holds secrets in clear: `.env`, the options' operator files (such as a
+generated password, named by the descriptors' `operator_file`; written 0600), the SSH key when it
+lies there, and `STATE_STORE=local`'s `.state/` (0600 files in 0700 directories). Keep `.env` and
+the key 0600 too (stowage-deploy writes neither). An operator's directory kept in git ignores them
+(`.gitignore`: `.env`, each operator file's name, `.state/`, `.cache/`); the store keeps the sealed
+copy.
 
 The binary reads, besides `.env`: `STOWAGE_DEPLOY_HOME`, the operator's directory (default: the
 first directory from the working directory up holding `.env` or `.env.example`, else the working

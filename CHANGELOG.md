@@ -31,6 +31,11 @@ released (a pushed `v*` tag publishes it).
   failed backup or import removes what it stored.
 - One run at a time changes a deployment: each such command takes the deployment's lock in the
   store, and refuses while another holds it, naming it; `unlock` takes away a lock a run gone left.
+- Without a terminal, a command that applies plans is refused before it does anything unless
+  `--yes` is given. With `AGE_RECIPIENTS` set, a file `.env` names for the sealed operator's files
+  that the seal cannot take (outside the operator's directory and `~/`) is warned of before
+  `create`, `add`, `reconfigure`, `restore` and `remove` change anything, not only after them, and
+  every such file is named at once.
 - Each release's `SHA256SUMS` is signed keyless by the release workflow with cosign (ECDSA P-384,
   SHA-384): a Sigstore bundle beside it, checked with `cosign verify-blob` as README's Install
   shows.

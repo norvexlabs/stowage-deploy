@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
 	"github.com/norvexlabs/stowage-deploy/internal/remote/fake"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
+	"github.com/norvexlabs/stowage-deploy/internal/ui"
 	"github.com/norvexlabs/stowage-deploy/internal/unit"
 )
 
@@ -691,6 +694,118 @@ func TestAnUpgradeMakingARepeatedUnitTakeAKeptSecretIsRefused(t *testing.T) {
 	for _, c := range fl.f.Commands("192.0.2.10") {
 		if strings.Contains(c, "updates") || strings.Contains(c, "backup") {
 			t.Fatalf("asked before the refusal: %s", c)
+		}
+	}
+}
+
+// writes counts a store's writes, its runs' locks aside: what a command changed in it.
+type writes struct {
+	store.Store
+	mu sync.Mutex
+	n  int
+}
+
+func (w *writes) count(key string) {
+	if !strings.HasSuffix(key, "/lock") {
+		w.mu.Lock()
+		w.n++
+		w.mu.Unlock()
+	}
+}
+func (w *writes) now() int { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+func (w *writes) Put(ctx context.Context, k string, b []byte) error {
+	w.count(k)
+	return w.Store.Put(ctx, k, b)
+}
+func (w *writes) PutNew(ctx context.Context, k string, b []byte) error {
+	w.count(k)
+	return w.Store.PutNew(ctx, k, b)
+}
+func (w *writes) Delete(ctx context.Context, k string) error {
+	w.count(k)
+	return w.Store.Delete(ctx, k)
+}
+func (w *writes) PutFrom(ctx context.Context, k string, r io.Reader, n int64) error {
+	w.count(k)
+	return w.Store.PutFrom(ctx, k, r, n)
+}
+
+// With AGE_RECIPIENTS set, what the seal after a run could not take — the tool's absolute
+// SSH_KEY_FILE (the seal's own list, every deployment's products included), an absolute
+// operator_file key of a product a create opens before recording it — is warned of by create,
+// add, reconfigure, restore and remove before they write anything to the store, each once; none
+// is refused; stop, which seals nothing, says nothing. warnf is this package's: not parallel.
+func TestTheCommandsThatSealWarnBeforeTheyChangeAnythingOfWhatTheSealCouldNotTake(t *testing.T) {
+	fl := newFlows(t)
+	ctx := context.Background()
+	w := &writes{Store: fl.a.Store}
+	fl.a.Store = w
+	type warning struct {
+		msg    string
+		writes int
+	}
+	var warned []warning
+	warnf = func(f string, a ...any) { warned = append(warned, warning{fmt.Sprintf(f, a...), w.now()}) }
+	t.Cleanup(func() { warnf = ui.Warn })
+	envFile := filepath.Join(fl.a.Home, ".env")
+	good, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha := filepath.Join(fl.a.Home, "..", "products", "alpha", "stowage-deploy.yaml")
+	d, err := os.ReadFile(alpha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, alpha, strings.Replace(string(d), "env:\n", "env:\n  ALPHA_CA: { var: alpha_ca, file: base64, operator_file: true, optional: true }\n", 1))
+	ssh := "SSH_KEY_FILE=" + filepath.Join(fl.a.Home, "keys", "id") + ": give it relative"
+	pub := "SSH_KEY_FILE=" + filepath.Join(fl.a.Home, "keys", "id.pub") + ": give it relative"
+	ca := "ALPHA_CA=/etc/alpha-ca.pem: give it relative"
+	all := []string{ssh, pub, ca}
+	bad := strings.Replace(string(good), "SSH_KEY_FILE=keys/id\n", "SSH_KEY_FILE="+filepath.Join(fl.a.Home, "keys", "id")+"\n", 1) + "ALPHA_CA=/etc/alpha-ca.pem\n"
+	for _, c := range []struct {
+		name  string
+		setup func() error
+		run   func() error
+		want  []string
+	}{
+		// alpha's package opened for the first time by this create: its key warned of as its unit opens.
+		{"create", nil, func() error {
+			return fl.a.Create(ctx, "acme", CreateOpts{Stack: "pair", Options: Given{"size": {"small"}}})
+		}, all},
+		// acme recorded: its product's key is the seal's own list's, warned of up front.
+		{"add", nil, func() error { return fl.a.Add(ctx, "acme", "app", "", CreateOpts{}) }, all},
+		{"reconfigure", nil, func() error { return fl.a.Reconfigure(ctx, "acme", Given{}) }, all},
+		{"restore", func() error {
+			// A backup refuses what it cannot seal: taken with .env as the seal takes it.
+			writeFile(t, envFile, string(good))
+			fl.armBackups()
+			if err := fl.createStaged("ccme", nil); err != nil {
+				return err
+			}
+			return fl.a.Backup(ctx, []string{"ccme"}, BackupOpts{})
+		}, func() error { return fl.a.Restore(ctx, "ccme", RestoreOpts{}) }, all},
+		{"stop", nil, func() error { return fl.a.Power(ctx, "acme", "off") }, nil},
+		{"remove", nil, func() error { return fl.a.Remove(ctx, "ccme", "", "") }, all},
+	} {
+		if c.setup != nil {
+			if err := c.setup(); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+		}
+		writeFile(t, envFile, bad)
+		warned = nil
+		start := w.now()
+		if err := c.run(); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if len(warned) != len(c.want) {
+			t.Fatalf("%s: warned %+v, want %q", c.name, warned, c.want)
+		}
+		for i, want := range c.want {
+			if !strings.Contains(warned[i].msg, want) || warned[i].writes != start {
+				t.Errorf("%s: warning %d %+v, want %q before any write (%d)", c.name, i, warned[i], want, start)
+			}
 		}
 	}
 }

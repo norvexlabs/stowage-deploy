@@ -30,6 +30,7 @@ func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
 	}
 	r := a.newRun(ctx, dep, stack)
 	defer r.close()
+	r.sealing()
 	refs, err := r.refs(false)
 	if err != nil {
 		return err

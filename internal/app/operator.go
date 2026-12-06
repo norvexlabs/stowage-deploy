@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,9 +10,11 @@ import (
 	"strings"
 
 	"github.com/norvexlabs/stowage-deploy/internal/env"
+	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/provider"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
+	"github.com/norvexlabs/stowage-deploy/internal/ui"
 )
 
 func userHome() string {
@@ -30,20 +33,18 @@ func (a *App) OperatorFiles(ctx context.Context) ([]string, error) {
 
 // operatorFiles is OperatorFiles and the options' operator file patterns they may be of.
 func (a *App) operatorFiles(ctx context.Context) ([]string, []string, error) {
-	data, err := os.ReadFile(filepath.Join(a.Home, ".env"))
-	if err != nil {
-		return nil, nil, err
-	}
-	raw, err := env.Raw(".env", data)
+	raw, err := a.rawEnv()
 	if err != nil {
 		return nil, nil, err
 	}
 	var names []string
+	var bad []error // every name the seal cannot take, each named
 	pats := map[string]bool{}
 	add := func(what, v string) error {
 		n, err := operator.FileName(v)
 		if err != nil {
-			return fmt.Errorf("%s=%s: %w", what, v, err)
+			bad = append(bad, fmt.Errorf("%s=%s: %w", what, v, err))
+			return nil
 		}
 		names = append(names, n)
 		return nil
@@ -91,8 +92,8 @@ func (a *App) operatorFiles(ctx context.Context) ([]string, []string, error) {
 			if err != nil {
 				return nil, nil, err
 			}
-			for k, e := range d.Env {
-				if e.OperatorFile && raw[k] != "" {
+			for _, k := range sortedNames(d.Env) {
+				if e := d.Env[k]; e.OperatorFile && raw[k] != "" {
 					if err := add(k, raw[k]); err != nil {
 						return nil, nil, err
 					}
@@ -112,6 +113,9 @@ func (a *App) operatorFiles(ctx context.Context) ([]string, []string, error) {
 			}
 		}
 	}
+	if len(bad) > 0 {
+		return nil, nil, errors.Join(bad...)
+	}
 	sort.Strings(names)
 	var patterns []string
 	for p := range pats {
@@ -119,6 +123,77 @@ func (a *App) operatorFiles(ctx context.Context) ([]string, []string, error) {
 	}
 	sort.Strings(patterns)
 	return names, patterns, nil
+}
+
+// rawEnv is .env's values as written: a leading ~/ kept, as the seal names the files.
+func (a *App) rawEnv() (map[string]string, error) {
+	data, err := os.ReadFile(filepath.Join(a.Home, ".env"))
+	if err != nil {
+		return nil, err
+	}
+	return env.Raw(".env", data)
+}
+
+// warnf says a warning; a test replaces it to read them.
+var warnf = ui.Warn
+
+// sealing makes r a run whose operator's files are sealed after it (create, add, reconfigure,
+// restore, remove): with AGE_RECIPIENTS set, what the seal after it would refuse is warned of
+// before the run changes anything — the seal's own list (operatorFiles: the tool's keys, every
+// recorded deployment's products), and a product a create opens before it is recorded, as its
+// unit is opened — so the seal's warning after the run is never the first. Nothing is refused for
+// it.
+func (r *run) sealing() {
+	if r.a.Env.Get("AGE_RECIPIENTS") == "" {
+		return
+	}
+	raw, err := r.a.rawEnv()
+	if err != nil {
+		warnf("the operator's files: %v", err)
+		return
+	}
+	r.sealRaw, r.sealWarned = raw, map[string]bool{}
+	if _, _, err := r.a.operatorFiles(r.ctx); err != nil {
+		var each []string
+		if j, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, e := range j.Unwrap() {
+				each = append(each, e.Error())
+			}
+		} else {
+			each = []string{err.Error()}
+		}
+		r.warnSeal(each)
+	}
+}
+
+// sealableProduct warns, when r seals, of d's operator_file keys the seal could not take.
+func (r *run) sealableProduct(d *model.Descriptor) {
+	if r.sealRaw != nil {
+		r.warnSeal(sealProblems(r.sealRaw, d))
+	}
+}
+
+func (r *run) warnSeal(problems []string) {
+	for _, p := range problems {
+		if !r.sealWarned[p] {
+			r.sealWarned[p] = true
+			warnf("the operator's files will not be sealed after this run: %s", p)
+		}
+	}
+}
+
+// sealProblems is each operator_file key of d whose file raw (.env as written) names so the seal
+// could not take it: "KEY=value: why", as operatorFiles refuses it.
+func sealProblems(raw map[string]string, d *model.Descriptor) []string {
+	var out []string
+	for _, k := range sortedNames(d.Env) {
+		if v := raw[k]; d.Env[k].OperatorFile && v != "" {
+			if _, err := operator.FileName(v); err != nil {
+				out = append(out, fmt.Sprintf("%s=%s: %v", k, v, err))
+			}
+		}
+	}
+	return out
 }
 
 // SealOperator seals the operator's files, with their manifest, for AGE_RECIPIENTS in the store.

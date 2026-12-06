@@ -159,6 +159,9 @@ func drCmds(ctx context.Context) []*cobra.Command {
 				if len(p.flags) > 0 {
 					return fmt.Errorf("usage: stowage-deploy upgrade <slug>… | --all [--product P] [--no-backup]")
 				}
+				if err := confirmable(); err != nil {
+					return err
+				}
 				a, err := loadFlows()
 				if err != nil {
 					return err
@@ -177,6 +180,9 @@ func drCmds(ctx context.Context) []*cobra.Command {
 				delete(p.flags, "drop")
 				if len(p.pos) != 1 || len(p.flags) > 0 {
 					return fmt.Errorf("usage: stowage-deploy adopt <slug> [--drop '<unit>: <address>: <KEY>']…")
+				}
+				if err := confirmable(); err != nil {
+					return err
 				}
 				a, err := loadFlows()
 				if err != nil {

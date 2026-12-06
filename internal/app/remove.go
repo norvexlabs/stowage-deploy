@@ -35,6 +35,7 @@ func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error
 	}
 	r := a.newRun(ctx, dep, stack)
 	defer r.close()
+	r.sealing()
 	all, err := r.refs(true)
 	if err != nil {
 		return err

@@ -31,6 +31,10 @@ type run struct {
 	stack *model.Stack
 
 	opened map[string]*Opened
+	// sealRaw is .env as written, for a run that seals the operator's files after it (sealing),
+	// and sealWarned the problems it warned of, each once.
+	sealRaw    map[string]string
+	sealWarned map[string]bool
 	// extra is this run's values per unit: secret options, overrides.
 	extra map[string]unit.Inputs
 	// options is this run's options by name (a handoff's answer may name one).
@@ -90,6 +94,7 @@ func (r *run) open(ref model.Ref) (*Opened, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.sealableProduct(o.Descriptor)
 	r.opened[ref.String()] = o
 	return o, nil
 }

@@ -147,6 +147,7 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 		}
 	}
 	defer r.close()
+	r.sealing()
 	var boxes map[string]map[string]*setBox
 	var bid *operator.BackupKey
 	if set != nil {
@@ -368,6 +369,7 @@ func (a *App) Add(ctx context.Context, slug, unitName, instance string, o Create
 	r := a.newRun(ctx, dep, stack)
 	r.resume = true // the deployment's own operator files are its
 	defer r.close()
+	r.sealing()
 	resolved, err := a.prepare(r, []model.Ref{{Unit: unitName, Name: instance}}, nil, o, nil)
 	if err != nil {
 		return err

@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"encoding/base64"
-	"github.com/norvexlabs/stowage-deploy/internal/remote/fake"
-	"github.com/norvexlabs/stowage-deploy/internal/testutil"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,8 +16,10 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/mirror/mirrortest"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/provider/localtest"
+	"github.com/norvexlabs/stowage-deploy/internal/remote/fake"
 	"github.com/norvexlabs/stowage-deploy/internal/roots"
 	"github.com/norvexlabs/stowage-deploy/internal/stowagecli"
+	"github.com/norvexlabs/stowage-deploy/internal/testutil"
 	"github.com/norvexlabs/stowage-deploy/internal/unit"
 )
 
@@ -739,5 +739,44 @@ func TestTheOrderIsAskedOfMadeBoxesAlone(t *testing.T) {
 	delete(d.Units["hub"].Settings, "power") // applied, yet its state holds no boxes output: the contract broken
 	if _, err := a.orderChecked(r, "acme", model.Ref{Unit: "hub"}, d.Units["hub"].Pin); err == nil || !strings.Contains(err.Error(), "contract rule 4") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// sealProblems: an operator_file key of a descriptor whose file .env writes so the seal could not
+// take it (absolute, or leaving the operator's directory) is named; ~/… and a path inside pass; a
+// key the descriptor does not mark operator_file never counts.
+func TestSealProblemsNameWhatTheSealCouldNotTake(t *testing.T) {
+	t.Parallel()
+	d, err := model.ParseDescriptor("d", []byte(`format: 1
+product: alpha
+location_var: zone
+roots: { local: r }
+installers: { hub: alpha-hub-installer }
+env:
+  CA: { var: ca, file: base64, operator_file: true }
+  KEY: { var: key, file: base64, operator_file: true, optional: true }
+  NOTE: { var: note, optional: true }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		raw  map[string]string
+		want []string
+	}{
+		{map[string]string{"CA": "~/ca.pem", "KEY": "keys/k.pem", "NOTE": "/etc/note"}, nil},
+		{map[string]string{"CA": "/etc/ca.pem", "KEY": "../k.pem", "NOTE": "/etc/note"},
+			[]string{"CA=/etc/ca.pem: give it relative", "KEY=../k.pem: give it relative"}},
+	} {
+		got := sealProblems(c.raw, d)
+		if len(got) != len(c.want) {
+			t.Errorf("%v: got %q, want %q", c.raw, got, c.want)
+			continue
+		}
+		for i := range got {
+			if !strings.HasPrefix(got[i], c.want[i]) {
+				t.Errorf("%v: got %q, want %q", c.raw, got[i], c.want[i])
+			}
+		}
 	}
 }

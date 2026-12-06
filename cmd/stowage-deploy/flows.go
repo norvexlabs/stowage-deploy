@@ -107,6 +107,16 @@ func loadFlows() (*app.App, error) {
 	return a, nil
 }
 
+// confirmable refuses a command that applies plans when no one can confirm them (no terminal and no
+// --yes), before it does anything: refused at its first plan, it would leave what it made before
+// (the backup identity, a generated secret, a begun deployment).
+func confirmable() error {
+	if !yes && !ui.Prompting {
+		return fmt.Errorf("no terminal to confirm its plans on: give --yes to apply them without asking")
+	}
+	return nil
+}
+
 // createOpts reads create's and add's flags: the tool's, then every other one an option.
 func createOpts(a *args) (app.CreateOpts, error) {
 	var o app.CreateOpts
@@ -167,6 +177,9 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 				if err != nil {
 					return err
 				}
+				if err := confirmable(); err != nil {
+					return err
+				}
 				a, err := loadFlows()
 				if err != nil {
 					return err
@@ -186,6 +199,9 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 				}
 				o, err := createOpts(p)
 				if err != nil {
+					return err
+				}
+				if err := confirmable(); err != nil {
 					return err
 				}
 				a, err := loadFlows()
@@ -257,6 +273,9 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 				if len(p.pos) != 1 {
 					return fmt.Errorf("usage: stowage-deploy reconfigure <slug> [options]")
 				}
+				if err := confirmable(); err != nil {
+					return err
+				}
 				a, err := loadFlows()
 				if err != nil {
 					return err
@@ -273,6 +292,9 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 				}
 				if len(p.flags) > 0 {
 					return fmt.Errorf("usage: stowage-deploy credentials <slug>… | --all")
+				}
+				if err := confirmable(); err != nil {
+					return err
 				}
 				a, err := loadFlows()
 				if err != nil {
@@ -306,6 +328,9 @@ func powerCmd(ctx context.Context, name, want, short string) *cobra.Command {
 	return &cobra.Command{
 		Use: name + " <slug>", Short: short, Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, in []string) error {
+			if err := confirmable(); err != nil {
+				return err
+			}
 			a, err := loadFlows()
 			if err != nil {
 				return err

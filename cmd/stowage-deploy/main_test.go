@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/norvexlabs/stowage-deploy/internal/provider"
+	"github.com/norvexlabs/stowage-deploy/internal/ui"
 )
 
 // Every command of docs/operations.md is registered.
@@ -128,6 +129,32 @@ func TestHelpOfACommandThatReadsItsOwnFlags(t *testing.T) {
 		}
 		if !strings.Contains(string(out), "stowage-deploy "+args[0]) {
 			t.Fatalf("%v: %q", args, out)
+		}
+	}
+}
+
+// A command that applies plans, with no terminal and no --yes, is refused before it loads anything
+// (here no operator's directory exists: the refusal is the guard's); with --yes it goes on to load.
+func TestACommandThatAppliesIsRefusedWithNoOneToConfirm(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("STOWAGE_DEPLOY_HOME", t.TempDir())
+	prompting := ui.Prompting
+	ui.Prompting = false
+	t.Cleanup(func() { ui.Prompting = prompting; yes = false })
+	for _, args := range [][]string{{"create", "acme"}, {"add", "acme", "app"}, {"reconfigure", "acme"}, {"credentials", "acme"},
+		{"start", "acme"}, {"stop", "acme"}, {"upgrade", "acme"}, {"adopt", "acme"}} {
+		yes = false
+		root := newRoot()
+		root.SetArgs(args)
+		root.SetOut(io.Discard)
+		if err := run(root); err == nil || !strings.Contains(err.Error(), "no terminal to confirm its plans on: give --yes") {
+			t.Errorf("%v: %v", args, err)
+		}
+		root = newRoot()
+		root.SetArgs(append([]string{"--yes"}, args...))
+		root.SetOut(io.Discard)
+		if err := run(root); err == nil || strings.Contains(err.Error(), "no terminal") {
+			t.Errorf("%v --yes: %v (want the load's refusal: no .env)", args, err)
 		}
 	}
 }
