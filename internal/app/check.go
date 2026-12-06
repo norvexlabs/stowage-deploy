@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/norvexlabs/stowage-deploy/internal/tofu"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 )
 
@@ -58,6 +59,9 @@ func (a *App) Check(ctx context.Context, slug string) ([]CheckLine, error) {
 	}
 	stack, err := a.Stack(dep.Stack)
 	if err != nil {
+		return nil, err
+	}
+	if err := tofu.Look(); err != nil {
 		return nil, err
 	}
 	r := a.newRun(ctx, dep, stack)

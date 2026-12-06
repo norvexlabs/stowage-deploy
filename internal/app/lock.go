@@ -11,6 +11,7 @@ import (
 
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
+	"github.com/norvexlabs/stowage-deploy/internal/tofu"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 )
 
@@ -31,6 +32,19 @@ func (h lockHolder) String() string {
 // held already is refused, naming its holder. The func returned releases it: the object deleted,
 // if it is still this run's. A slug that is none is refused first: it never names a key.
 func (a *App) lock(ctx context.Context, slug, command string) (func(), error) {
+	if err := model.ValidSlug(slug); err != nil {
+		return nil, err
+	}
+	// Before the lock, and so before anything a run takes (a backup's set time): each command
+	// taking it here runs OpenTofu.
+	if err := tofu.Look(); err != nil {
+		return nil, err
+	}
+	return a.takeLock(ctx, slug, command)
+}
+
+// takeLock is lock for a command that runs no OpenTofu (backup import).
+func (a *App) takeLock(ctx context.Context, slug, command string) (func(), error) {
 	if err := model.ValidSlug(slug); err != nil {
 		return nil, err
 	}

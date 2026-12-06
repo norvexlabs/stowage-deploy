@@ -36,6 +36,9 @@ released (a pushed `v*` tag publishes it).
   that the seal cannot take (outside the operator's directory and `~/`) is warned of before
   `create`, `add`, `reconfigure`, `restore` and `remove` change anything, not only after them, and
   every such file is named at once.
+- A command that runs OpenTofu with no executable `tofu` on `PATH` is refused before it takes
+  anything (a backup's set time among it), naming the `PATH` searched and why; `backup --all`
+  says it once.
 - Each release's `SHA256SUMS` is signed keyless by the release workflow with cosign (ECDSA P-384,
   SHA-384): a Sigstore bundle beside it, checked with `cosign verify-blob` as README's Install
   shows.

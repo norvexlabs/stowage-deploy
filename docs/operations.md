@@ -6,7 +6,12 @@ Every operation that changes anything works the same way: it plans, shows the pl
 besides the log). Without a terminal to ask on, a command that applies plans (`create`, `add`,
 `reconfigure`, `credentials`, `upgrade`, `stop`, `start`, `adopt`, and `remove` and `restore`,
 which ask for the slug) is refused before it does anything unless `--yes` is given, even one that
-would find nothing to change (a scheduled `upgrade --all` or `start` gives `--yes`). OpenTofu's output goes to `.cache/logs/<time>-<slug>-<unit>-<run>.log`.
+would find nothing to change (a scheduled `upgrade --all` or `start` gives `--yes`). The commands
+that run OpenTofu (`tofu`, 1.13 or later) — `create`, `add`, `remove`, `reconfigure`, `credentials`,
+`upgrade`, `stop`, `start`, `check`, `backup`, `restore`, `adopt`, `tf` — are refused before they
+take anything when `PATH` holds no executable `tofu`, naming the `PATH` searched and why (a
+scheduled job's `PATH` is bare: give it the directory, as a nightly `backup` needs); `backup
+import` runs none. OpenTofu's output goes to `.cache/logs/<time>-<slug>-<unit>-<run>.log`.
 One Ctrl-C stops a run gracefully; a second does nothing.
 
 Nothing secret is written to the store. An interrupted operation is resumed by running it again:
@@ -240,7 +245,9 @@ restored by the stowage-deploy that wrote it; upgrade, then back up.
 **Local state** (`STATE_STORE=local`: tests, trials, or a deployment this machine alone runs): every key above is a file under
 `STATE_DIR` (default `.state` in the operator's directory; a relative one is the operator
 directory's), 0600 in 0700 directories, backups included (on this machine alone: a copy of them
-elsewhere is the operator's to make), written whole (a temporary file renamed); a state is
+elsewhere is the operator's to make), written whole (a temporary file renamed); a removed key's
+directory stays, empty when it held nothing else (a failed backup's set directory: no key, never
+read as a set); a state is
 OpenTofu's local backend's, still encrypted. The cloud's state keys (Scaleway's `STATE_BUCKET`,
 TrueNAS's `STATE_S3_*`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY`, both clouds'
 `STATE_LOCK`) are then neither needed nor read. Each unit runs on OpenTofu's local backend: the

@@ -23,6 +23,7 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/remote"
 	"github.com/norvexlabs/stowage-deploy/internal/remote/fake"
 	"github.com/norvexlabs/stowage-deploy/internal/roots"
+	"github.com/norvexlabs/stowage-deploy/internal/tofu"
 )
 
 // armBackups gives every fake box a backup (age objects for the backup identity), a secrets export
@@ -784,5 +785,53 @@ func TestAnUpgradeNeedsTheNewReleaseAlone(t *testing.T) {
 	}
 	if v := fl.dep("acme").Units["hub"].Pin.Version; v != "2026.12.4" {
 		t.Fatalf("at %s", v)
+	}
+}
+
+// With no tofu on PATH, a backup is refused before it writes anything to the store — no set time
+// claimed — naming the program, the PATH it looked in and why; check too. backup import, which runs
+// no OpenTofu, still imports. tofu.Binary is a package variable: not parallel.
+func TestACommandRunningOpenTofuIsRefusedWithoutItBeforeItWritesAnything(t *testing.T) {
+	fl := newFlows(t)
+	ctx := context.Background()
+	if err := fl.createStaged("acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	w := &writes{Store: fl.a.Store}
+	fl.a.Store = w
+	bin := tofu.Binary
+	tofu.Binary = "no-such-tofu-here"
+	t.Cleanup(func() { tofu.Binary = bin })
+	_, _, err := fl.a.backupOne(ctx, "acme", BackupOpts{})
+	if err == nil || !strings.Contains(err.Error(), "OpenTofu (no-such-tofu-here) cannot be run from PATH=") || !strings.Contains(err.Error(), "executable file not found") {
+		t.Fatalf("got %v", err)
+	}
+	if n := w.now(); n != 0 {
+		t.Fatalf("%d writes to the store before the refusal", n)
+	}
+	if _, err := fl.a.Check(ctx, "acme"); err == nil || !strings.Contains(err.Error(), "cannot be run from PATH") {
+		t.Fatalf("check: %v", err)
+	}
+	// Refused once, as a whole: not each deployment "not backed up".
+	if err := fl.a.Backup(ctx, nil, BackupOpts{All: true}); err == nil || !strings.HasPrefix(err.Error(), "OpenTofu (no-such-tofu-here) cannot be run from PATH") || strings.Contains(err.Error(), "not backed up") {
+		t.Fatalf("backup --all: %v", err)
+	}
+	if n := w.now(); n != 0 {
+		t.Fatalf("%d writes to the store before the refusal", n)
+	}
+	// A path given: named itself, no PATH searched.
+	tofu.Binary = filepath.Join(t.TempDir(), "tofu")
+	if _, err := fl.a.Check(ctx, "acme"); err == nil || !strings.Contains(err.Error(), "OpenTofu "+tofu.Binary+" cannot be run: ") || strings.Contains(err.Error(), "PATH=") {
+		t.Fatalf("a path: %v", err)
+	}
+	tofu.Binary = "no-such-tofu-here"
+
+	dir := t.TempDir()
+	old, _ := age.GenerateX25519Identity()
+	idf := filepath.Join(dir, "old.txt")
+	writeFile(t, idf, old.String()+"\n")
+	fl.armBackups()
+	if _, err := fl.a.Import(ctx, "bcme", ImportOpts{Stack: "staged", Identity: idf, Boxes: importBoxes(t, dir, old.Recipient(), "2026.12.3-r1", "hub", "edge")}); err != nil {
+		t.Fatalf("backup import without tofu: %v", err)
 	}
 }

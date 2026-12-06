@@ -51,6 +51,18 @@ func (r *Runner) Ran() [][]string {
 // Binary is the tofu program run.
 var Binary = "tofu"
 
+// Look refuses a run before it begins when Binary cannot be found (a scheduled job's PATH is
+// often bare), naming it, rather than at its first OpenTofu command.
+func Look() error {
+	if _, err := exec.LookPath(Binary); err != nil {
+		if strings.ContainsRune(Binary, os.PathSeparator) {
+			return fmt.Errorf("OpenTofu %s cannot be run: %w (stowage-deploy runs it: OpenTofu 1.13 or later)", Binary, err)
+		}
+		return fmt.Errorf("OpenTofu (%s) cannot be run from PATH=%s: %w (stowage-deploy runs it: install OpenTofu 1.13 or later, or give its directory in PATH, which a cron job's leaves bare)", Binary, os.Getenv("PATH"), err)
+	}
+	return nil
+}
+
 func (r *Runner) cmd(ctx context.Context, args ...string) *exec.Cmd {
 	argv := append([]string{"-chdir=" + r.Root}, args...)
 	r.mu.Lock()

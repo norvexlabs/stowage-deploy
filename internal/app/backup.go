@@ -17,6 +17,7 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
 	"github.com/norvexlabs/stowage-deploy/internal/spool"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
+	"github.com/norvexlabs/stowage-deploy/internal/tofu"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 	"github.com/norvexlabs/stowage-deploy/internal/unit"
 )
@@ -66,6 +67,10 @@ type BackupOpts struct {
 // a restore holds under way is skipped and counted failed (it goes without its backups).
 func (a *App) Backup(ctx context.Context, slugs []string, o BackupOpts) error {
 	if err := targetArgs(slugs, o.All); err != nil {
+		return err
+	}
+	// Once for every deployment named, before any is backed up.
+	if err := tofu.Look(); err != nil {
 		return err
 	}
 	var failed []string
