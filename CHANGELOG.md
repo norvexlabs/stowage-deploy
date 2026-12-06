@@ -26,3 +26,6 @@ released (a pushed `v*` tag publishes it).
   create, add and reconfigure, recorded per unit and given to its root's `inputs` variable.
 - One run at a time changes a deployment: each such command takes the deployment's lock in the
   store, and refuses while another holds it, naming it; `unlock` takes away a lock a run gone left.
+- Each release's `SHA256SUMS` is signed keyless by the release workflow with cosign (ECDSA P-384,
+  SHA-384): a Sigstore bundle beside it, checked with `cosign verify-blob` as README's Install
+  shows.

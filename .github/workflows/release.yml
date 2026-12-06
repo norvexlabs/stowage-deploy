@@ -41,19 +41,18 @@ jobs:
       # GoReleaser's configuration and a snapshot release (unsigned), proven before the publish job.
       - run: make release-check
 
-  # Builds the archives with GoReleaser, signs the checksums with the release key and publishes the
-  # release as github-actions (GITHUB_TOKEN). It runs no test and no script of the repository. The
-  # environment `release` holds the signing secrets and admits only v* tags.
+  # Builds the archives with GoReleaser, signs the checksums keyless with cosign (an ephemeral
+  # P-384 key; the certificate names this workflow and the tag, the signature is recorded in
+  # Sigstore's public transparency log) and publishes the release as github-actions (GITHUB_TOKEN).
+  # It runs no test and no script of the repository, and holds no secret.
   publish:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    environment: release
     permissions:
       contents: write     # the release and its assets
+      id-token: write     # the signing identity of the checksums' signature
     env:
-      # The release key (README.md, Release); keys/norvexlabs-gpg-public.asc is its public half.
-      GPG_FINGERPRINT: 686D3351040F9F4463D9D3AC0C705E9BAA4F4981
       TAG: ${{ github.ref_name }}
       GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
@@ -97,18 +96,9 @@ jobs:
             ""|true) ;;
             *) echo "release $TAG: already published, or more than one ($drafts)"; exit 1 ;;
           esac
-      # The secret key is imported into the runner's own keyring; it must be the release key, whose
-      # public half is the one in keys/.
-      - name: import the release key
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-        run: |
-          [ -n "$GPG_PRIVATE_KEY" ] || { echo "the GPG_PRIVATE_KEY secret is not set (environment release)"; exit 1; }
-          gpg --batch --import <<<"$GPG_PRIVATE_KEY"
-          gpg --batch --with-colons --list-secret-keys "$GPG_FINGERPRINT" | grep -qx "fpr:::::::::$GPG_FINGERPRINT:" ||
-            { echo "GPG_PRIVATE_KEY is not the key $GPG_FINGERPRINT"; exit 1; }
-          pub="$(gpg --batch --with-colons --show-keys keys/norvexlabs-gpg-public.asc | awk -F: '$1 == "fpr" {print $10; exit}')"
-          [ "$pub" = "$GPG_FINGERPRINT" ] || { echo "keys/norvexlabs-gpg-public.asc is $pub, not $GPG_FINGERPRINT"; exit 1; }
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.6
       # The notes are the tag's own CHANGELOG.md entry, up to the next entry or a link definition.
       - name: notes
         run: |
@@ -121,15 +111,21 @@ jobs:
           args: release --clean --release-notes ${{ runner.temp }}/notes.md
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PASSPHRASE: ${{ secrets.PASSPHRASE }}
-      # The draft holds every archive in the checksums, the checksums signed by the key in keys/.
-      # Only then is it published.
+      # The draft holds every archive in the checksums, and the checksums' bundle verifies as a user
+      # verifies it (README.md, Install), by this workflow at this tag, with a SHA-384 digest and a
+      # P-384 certificate key. Only then is it published.
       - name: verify the signature and the checksums
         run: |
           v="${TAG#v}"
           sums="dist/stowage-deploy_${v}_SHA256SUMS"
-          gpg --batch --dearmor < keys/norvexlabs-gpg-public.asc > "$RUNNER_TEMP/release.gpg"
-          gpgv --keyring "$RUNNER_TEMP/release.gpg" "$sums.sig" "$sums"
+          cosign verify-blob "$sums" --bundle "$sums.sigstore.json" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          [ "$(jq -r .messageSignature.messageDigest.algorithm "$sums.sigstore.json")" = SHA2_384 ] ||
+            { echo "the signature's digest is not SHA-384"; exit 1; }
+          jq -r '.verificationMaterial | (.certificate // .x509CertificateChain.certificates[0]).rawBytes' "$sums.sigstore.json" | base64 -d |
+            openssl x509 -inform DER -noout -text | grep -q 'NIST CURVE: P-384' ||
+            { echo "the signing certificate's key is not P-384"; exit 1; }
           n="$(grep -c "  stowage-deploy_${v}_[a-z0-9]*_[a-z0-9]*\.tar\.gz\$" "$sums")" || true
           set -- dist/stowage-deploy_"${v}"_*.tar.gz
           [ "$n" = 4 ] && [ "$n" = "$#" ] || { echo "$sums lists $n archives, dist holds $# (want linux and darwin, amd64 and arm64)"; exit 1; }

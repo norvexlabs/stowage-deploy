@@ -1,8 +1,8 @@
 # The release: an archive per platform (stowage-deploy_<version>_<os>_<arch>.tar.gz, the binary,
-# README.md and LICENSE), stowage-deploy_<version>_SHA256SUMS over them, and its detached
-# signature stowage-deploy_<version>_SHA256SUMS.sig by the release key (GPG_FINGERPRINT; its
-# passphrase PASSPHRASE on gpg's standard input). The release is left a draft: the workflow
-# verifies the signature with the key in keys/ and publishes it.
+# README.md and LICENSE), stowage-deploy_<version>_SHA256SUMS over them, and its Sigstore bundle
+# stowage-deploy_<version>_SHA256SUMS.sigstore.json: signed keyless by cosign with an ephemeral
+# ECDSA P-384 key (SHA-384), the certificate naming the release workflow and the tag. The release
+# is left a draft: the workflow verifies the bundle and publishes it.
 version: 2
 project_name: stowage-deploy
 builds:
@@ -28,19 +28,14 @@ checksum:
   algorithm: sha256
 signs:
   - artifacts: checksum
-    stdin: "{{ .Env.PASSPHRASE }}"
+    cmd: cosign
+    signature: "${artifact}.sigstore.json"
     args:
-      - "--batch"
-      - "--pinentry-mode"
-      - "loopback"
-      - "--passphrase-fd"
-      - "0"
-      - "--local-user"
-      - "{{ .Env.GPG_FINGERPRINT }}"
-      - "--output"
-      - "${signature}"
-      - "--detach-sign"
-      - "${artifact}"
+      - sign-blob
+      - --yes
+      - --signing-algorithm=ecdsa-sha2-384-nistp384
+      - --bundle=${signature}
+      - ${artifact}
 release:
   draft: true
   replace_existing_draft: true

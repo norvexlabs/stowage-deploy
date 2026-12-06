@@ -36,13 +36,15 @@ On the operator's machine:
 ## Install
 
 Each release on GitHub carries `stowage-deploy_<version>_<os>_<arch>.tar.gz` for linux and darwin,
-amd64 and arm64, and `stowage-deploy_<version>_SHA256SUMS`, signed by the Norvex Labs release key
-(`keys/norvexlabs-gpg-public.asc`, fingerprint `686D3351040F9F4463D9D3AC0C705E9BAA4F4981`):
+amd64 and arm64, `stowage-deploy_<version>_SHA256SUMS` and its Sigstore bundle
+`stowage-deploy_<version>_SHA256SUMS.sigstore.json`: the checksums signed keyless by this
+repository's release workflow from the release's tag (ECDSA P-384, SHA-384), checked with cosign v3:
 
 ```sh
 v=0.1.0 os=linux arch=amd64
-gpg --dearmor < norvexlabs-gpg-public.asc > norvexlabs.gpg
-gpgv --keyring ./norvexlabs.gpg stowage-deploy_${v}_SHA256SUMS.sig stowage-deploy_${v}_SHA256SUMS
+cosign verify-blob stowage-deploy_${v}_SHA256SUMS --bundle stowage-deploy_${v}_SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/norvexlabs/stowage-deploy/.github/workflows/release.yml@refs/tags/v${v} \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 sha256sum --check --ignore-missing stowage-deploy_${v}_SHA256SUMS
 tar -xzf stowage-deploy_${v}_${os}_${arch}.tar.gz stowage-deploy && install -m 0755 stowage-deploy ~/.local/bin/
 stowage-deploy version
