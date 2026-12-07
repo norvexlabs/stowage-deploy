@@ -3,7 +3,7 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
-## [0.2.3]
+## [0.2.3] - 2026-12-07
 
 - `remove` removes a unit whose box's install failed: its protection lift planned to make that
   install again (absent from the state, or held tainted), which failed the same way, so the remove
