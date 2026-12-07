@@ -9,8 +9,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -230,5 +232,168 @@ func TestAStreamFlowsAndALocalFailureIsThisMachines(t *testing.T) {
 	_, err = echo.Stream(context.Background(), tg, "true", &failReader{n: 3}, io.Discard)
 	if err == nil || errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "reading what the box is given: source gone") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A session has every option a run has, the pinned key alone in a private known_hosts file (0600,
+// removed after), a terminal asked of the box (-t) only when there is one here (-T otherwise), the
+// command's words after the address; stdin, stdout and stderr flow through, and the remote
+// command's exit status is the session's; ssh's own failure (255) is the link's.
+func TestASessionHasTheRunsTrustAndTheCommandsStatus(t *testing.T) {
+	s := SSH{Bin: script(t, t.TempDir(), "ssh", `[ "$1" = -G ] && exit 0
+printf '%s\n' "$@" > "$0.args"
+for a in "$@"; do case "$a" in UserKnownHostsFile=*) f=${a#UserKnownHostsFile=\"}; f=${f%\"}; stat -c %a "$f" > "$0.mode"; cat "$f" > "$0.kh";; esac; done
+cat; echo err >&2; exit "${FAKE_EXIT:-0}"`)}
+	tg := Target{Address: "192.0.2.13", User: "ops", KeyFile: "/k", HostKey: "192.0.2.13 ssh-ed25519 AAAAC3Nz= c"}
+	read := func(ext string) string { b, _ := os.ReadFile(s.Bin + ext); return string(b) }
+	for _, tty := range []bool{true, false} {
+		var out, errb bytes.Buffer
+		t.Setenv("FAKE_EXIT", "0")
+		code, err := s.Session(context.Background(), tg, tty, []string{"journalctl", "-u", "x"}, strings.NewReader("typed"), &out, &errb)
+		if err != nil || code != 0 || out.String() != "typed" || errb.String() != "err\n" {
+			t.Fatalf("tty %v: %d %v %q %q", tty, code, err, out.String(), errb.String())
+		}
+		args := strings.Split(strings.TrimSuffix(read(".args"), "\n"), "\n")
+		if term := map[bool]string{true: "-t", false: "-T"}[tty]; args[0] != term {
+			t.Fatalf("tty %v: %s, want %s", tty, args[0], term)
+		}
+		want := SSH{Bin: s.Bin}.Argv(tg, "KH", "journalctl")[1:] // the program itself is not among its arguments
+		want = append(want[:len(want)-1], "journalctl", "-u", "x")
+		if tty {
+			want[0] = "-t"
+		}
+		for n := range want {
+			if strings.HasPrefix(want[n], "UserKnownHostsFile=") {
+				want[n] = args[n]
+			}
+		}
+		if strings.Join(args, " ") != strings.Join(want, " ") {
+			t.Fatalf("tty %v:\n got %q\nwant %q", tty, args, want)
+		}
+		if read(".mode") != "600\n" || read(".kh") != HostKeyAlias+" ssh-ed25519 AAAAC3Nz=\n" {
+			t.Fatalf("known_hosts %q, mode %q", read(".kh"), read(".mode"))
+		}
+		for _, a := range args {
+			if f, ok := strings.CutPrefix(a, "UserKnownHostsFile="); ok {
+				if _, err := os.Stat(filepath.Dir(strings.Trim(f, `"`))); !os.IsNotExist(err) {
+					t.Fatalf("the known_hosts file's directory is left: %v", err)
+				}
+			}
+		}
+	}
+	t.Setenv("FAKE_EXIT", "7")
+	if code, err := s.Session(context.Background(), tg, false, nil, strings.NewReader(""), io.Discard, io.Discard); err != nil || code != 7 {
+		t.Fatalf("%d %v", code, err)
+	}
+	if args := read(".args"); !strings.HasSuffix(args, "--\n192.0.2.13\n") {
+		t.Fatalf("a login shell given a command: %q", args)
+	}
+	t.Setenv("FAKE_EXIT", "255")
+	if _, err := s.Session(context.Background(), tg, false, []string{"true"}, strings.NewReader(""), io.Discard, io.Discard); !errors.Is(err, ErrUnreachable) ||
+		!strings.Contains(err.Error(), "ssh exited 255: the box did not answer, or the command itself exited 255") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := s.Session(context.Background(), Target{Address: "192.0.2.13", User: "ops", KeyFile: "/k"}, false, nil, nil, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "no host key for 192.0.2.13") {
+		t.Fatalf("a session without a pinned key: %v", err)
+	}
+}
+
+// An interrupt this process receives during a session is passed to ssh, and the session ends when
+// ssh does: this process is not ended by it, so the known_hosts file is removed. ssh exits 255 on an
+// interrupt, which is the interrupt's status (130), never the link's failure.
+func TestASessionPassesAnInterruptToSSH(t *testing.T) {
+	// Not parallel: the interrupt is the process's, and every session running would take it.
+	s := SSH{Bin: script(t, t.TempDir(), "ssh", `[ "$1" = -G ] && exit 0
+trap 'exit 255' INT; touch "$0.ready"; while :; do sleep 0.01; done`)}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			if _, err := os.Stat(s.Bin + ".ready"); err == nil {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+				return
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	// Bounded: an interrupt not passed on leaves ssh running until the deadline kills it.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	code, err := s.Session(ctx, Target{Address: "192.0.2.14", User: "ops", KeyFile: "/k", HostKey: "x ssh-ed25519 AAAA"}, false, nil, nil, io.Discard, io.Discard)
+	if err != nil || code != 130 {
+		t.Fatalf("%d %v", code, err)
+	}
+}
+
+// ssh ended by a signal of its own is the session's status 128 + the signal's number, never an
+// error of the link.
+func TestASessionEndedByASignalIsItsStatus(t *testing.T) {
+	t.Parallel()
+	s := SSH{Bin: script(t, t.TempDir(), "ssh", `[ "$1" = -G ] && exit 0; kill -TERM $$`)}
+	code, err := s.Session(context.Background(), Target{Address: "192.0.2.15", User: "ops", KeyFile: "/k", HostKey: "x ssh-ed25519 AAAA"}, false, nil, nil, io.Discard, io.Discard)
+	if err != nil || code != 143 {
+		t.Fatalf("%d %v", code, err)
+	}
+}
+
+// An interrupt that comes while ssh reads its options (ssh -G) is caught and passed to ssh as it
+// starts: the session's status is the interrupt's, and the known_hosts file is removed.
+func TestAnInterruptWhileSSHReadsItsOptionsEndsTheSession(t *testing.T) {
+	// Not parallel: the interrupt is the process's, and every session running would take it.
+	// probe is a fake ssh -G that waits, before it ends with exit, for the interrupt to be delivered.
+	probe := func(exit string) SSH {
+		return SSH{Bin: script(t, t.TempDir(), "ssh", `if [ "$1" = -G ]; then printf '%s\n' "$@" > "$0.g"; touch "$0.probing"
+n=0; while [ ! -e "$0.go" ] && [ $n -lt 500 ]; do sleep 0.01; n=$((n+1)); done; exit `+exit+`; fi
+trap 'exit 255' INT; while :; do sleep 0.01; done`)}
+	}
+	// interrupt sends this process an interrupt once s is probing, and lets the probe end once the
+	// signal is delivered: the runtime gives it to every channel notified in one pass, the session's
+	// among them (registered before its probe).
+	interrupt := func(s SSH) {
+		seen := make(chan os.Signal, 1)
+		signal.Notify(seen, os.Interrupt)
+		go func() {
+			defer signal.Stop(seen)
+			for i := 0; i < 500; i++ {
+				if _, err := os.Stat(s.Bin + ".probing"); err == nil {
+					_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+					select {
+					case <-seen:
+					case <-time.After(5 * time.Second):
+					}
+					_ = os.WriteFile(s.Bin+".go", nil, 0o600)
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+	}
+	// Bounded: a session the interrupt does not reach runs until the deadline kills it.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s := probe("0")
+	interrupt(s)
+	code, err := s.Session(ctx, Target{Address: "192.0.2.16", User: "ops", KeyFile: "/k", HostKey: "x ssh-ed25519 AAAA"}, false, nil, nil, io.Discard, io.Discard)
+	if err != nil || code != 130 {
+		t.Fatalf("%d %v", code, err)
+	}
+	g, _ := os.ReadFile(s.Bin + ".g")
+	for _, a := range strings.Split(string(g), "\n") {
+		if f, ok := strings.CutPrefix(a, "UserKnownHostsFile="); ok {
+			if _, err := os.Stat(filepath.Dir(strings.Trim(f, `"`))); !os.IsNotExist(err) {
+				t.Fatalf("the known_hosts file's directory is left: %v", err)
+			}
+		}
+	}
+	// ssh -G ended by the terminal's interrupt too: the interrupt's status, never ssh -G's refusal.
+	s = probe("255")
+	interrupt(s)
+	code, err = s.Session(context.Background(), Target{Address: "192.0.2.17", User: "ops", KeyFile: "/k", HostKey: "x ssh-ed25519 AAAA"}, false, nil, nil, io.Discard, io.Discard)
+	if err != nil || code != 130 {
+		t.Fatalf("%d %v", code, err)
 	}
 }

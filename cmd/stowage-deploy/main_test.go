@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/norvexlabs/stowage-deploy/internal/provider"
+	"github.com/norvexlabs/stowage-deploy/internal/tofu"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 )
 
@@ -28,7 +30,7 @@ func TestEveryDocumentedCommandIsRegistered(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"create", "add", "remove", "reconfigure", "credentials", "release", "upgrade", "stop", "start",
-		"check", "backup", "restore", "adopt", "list", "show", "logs", "tf", "templates", "bootstrap"} {
+		"check", "backup", "restore", "adopt", "list", "show", "logs", "tf", "ssh", "templates", "bootstrap"} {
 		if !have[name] {
 			t.Errorf("%s is not registered", name)
 		}
@@ -111,7 +113,7 @@ func TestACommandLineIsReadWithAProductsOptions(t *testing.T) {
 
 // -h or --help to a command that reads its own flags prints that command's help, and succeeds.
 func TestHelpOfACommandThatReadsItsOwnFlags(t *testing.T) {
-	for _, args := range [][]string{{"adopt", "--help"}, {"release", "-h"}, {"tf", "--help"}} {
+	for _, args := range [][]string{{"adopt", "--help"}, {"release", "-h"}, {"tf", "--help"}, {"ssh", "-h"}} {
 		root := newRoot()
 		root.SetArgs(args)
 		r, w, err := os.Pipe() // a command's help is printed on standard error
@@ -155,6 +157,60 @@ func TestACommandThatAppliesIsRefusedWithNoOneToConfirm(t *testing.T) {
 		root.SetOut(io.Discard)
 		if err := run(root); err == nil || strings.Contains(err.Error(), "no terminal") {
 			t.Errorf("%v --yes: %v (want the load's refusal: no .env)", args, err)
+		}
+	}
+}
+
+// ssh's command line: the slug, the box or none, the remote command's words after -- untouched (its
+// flags too); -y and -v before the slug taken, as tf takes them, and refused after it; -h anywhere
+// before -- is the help; anything else refused with the usage.
+func TestSSHsCommandLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"acme":                               "acme||",
+		"-v acme base/hub":                   "acme|base/hub|",
+		"acme -- journalctl -u x --since 1h": "acme||journalctl -u x --since 1h",
+		"acme base/hub -- -- ls":             "acme|base/hub|-- ls",
+	} {
+		slug, box, cmd, err := sshArgs(strings.Fields(in))
+		if got := slug + "|" + box + "|" + strings.Join(cmd, " "); err != nil || got != want {
+			t.Errorf("%q: %q %v, want %q", in, got, err, want)
+		}
+	}
+	for in, want := range map[string]string{
+		"":                          "usage: stowage-deploy ssh",
+		"acme a b":                  "usage: stowage-deploy ssh",
+		"acme --":                   "nothing after --",
+		"acme -t":                   "-t: a command's words go after --",
+		"--x acme":                  "--x: no such flag",
+		"acme base/hub ls -l":       "usage: stowage-deploy ssh",
+		"acme -v":                   "-v goes before the slug",
+		"acme base/hub --yes -- ls": "--yes goes before the slug",
+	} {
+		if _, _, _, err := sshArgs(strings.Fields(in)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", in, err, want)
+		}
+	}
+	t.Cleanup(func() { yes, verbose, tofu.Verbose = false, false, false })
+	yes, verbose, tofu.Verbose = false, false, false
+	if _, _, _, err := sshArgs([]string{"-y", "--verbose", "acme"}); err != nil || !yes || !verbose || !tofu.Verbose {
+		t.Fatalf("-y -v not taken: %v %v %v %v", err, yes, verbose, tofu.Verbose)
+	}
+	for _, in := range []string{"--help", "acme -h", "acme base/hub --help -- ls"} {
+		if _, _, _, err := sshArgs(strings.Fields(in)); !errors.Is(err, errHelp) {
+			t.Fatalf("%q: %v", in, err)
+		}
+	}
+	if _, _, cmd, err := sshArgs(strings.Fields("acme -- ls --help")); err != nil || strings.Join(cmd, " ") != "ls --help" {
+		t.Fatalf("a command's --help taken: %q %v", cmd, err)
+	}
+}
+
+// A remote command's exit status other than 0 is the process's; any other error is 1, an interrupt
+// 130.
+func TestARemoteStatusIsTheProcesss(t *testing.T) {
+	for err, want := range map[error]int{fmt.Errorf("x: %w", exitStatus(7)): 7, exitStatus(255): 255, errors.New("refused"): 1, ui.ErrInterrupted: 130} {
+		if got := exit(err); got != want {
+			t.Errorf("%v: %d, want %d", err, got, want)
 		}
 	}
 }

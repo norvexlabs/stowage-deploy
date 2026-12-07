@@ -131,8 +131,38 @@ the power its server is given: what the install does with it is
 ## 6. Deletion protection
 
 A box's install refuses destroy and replace while `deletion_protection` is true. stowage-deploy
-lifts it with an ordinary apply of the whole unit with `deletion_protection = false`, never with
-`-target`.
+reads a resource's protection by that name alone: a `deletion_protection` attribute at any depth
+of its values (the provider's installs hold it at the top). A restore lifts it with an apply of
+the whole unit with `deletion_protection = false` that does nothing else: every change an update
+in place turning a `deletion_protection` from true to false (and values the provider computes
+again); any other plan is refused, naming each other change.
+
+A remove lifts it with the same plan, applied as it is when it does nothing else. Otherwise it
+applies protection changes alone, with the updates in place they need. A refusal comes before
+anything of that unit is applied; in a whole deployment's remove, the units after it in the stack
+are lifted first (reverse order) and stay lifted, the error naming them:
+
+- a plan that destroys or replaces an object the state holds protected is refused: one tainted (an apply that made it failed) is untainted by
+  `stowage-deploy tf <slug> <unit> [<name>] untaint '<address>'`, then lifted in place; another
+  (its destroy, a replacement its configuration forces, or a deposed object: one a
+  create-before-destroy replacement left behind, which no apply lifts) is taken out of the state
+  by `stowage-deploy tf <slug> <unit> [<name>] state rm '<address>'`: OpenTofu forgets it, a
+  deposed object with its current one, and what they made is the operator's to delete by hand;
+- otherwise it is planned again with `-target` of each resource it updates in place turning its
+  protection off (none: nothing is applied). That plan's updates in place (a target's, or what
+  `-target` takes with it: an input changed since the unit's last apply) are applied with the
+  lift, shown in its plan. One that creates, replaces, destroys or forgets anything (a target's
+  dependency the state lacks, made again) is refused, naming that change and the way out: apply
+  it alone first (`stowage-deploy tf <slug> <unit> [<name>] apply -target='<address>'…`, which a
+  remove under way allows; given what a run gives, it makes that alone, where the unit's whole apply would also try what failed; never a target's own change, which its protection refuses),
+  or, when it cannot be made, take each target the state records as needing it out of the state
+  (`tf … state rm`, forgotten as above). An unprotected deposed object's delete is not counted:
+  OpenTofu deletes it, as the destroy would.
+
+What the remove's lift leaves out (a resource the state lacks, a box whose install failed; a
+resource unprotected) is the destroy's: one absent is nothing to destroy. A `boxes` output a lift
+planned again or doing more than the protection cannot read (unknown, or left out by `-target`)
+is no refusal; one it reads is checked as rule 4 says.
 
 ## 7. Restore keeps addresses
 

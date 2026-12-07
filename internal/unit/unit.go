@@ -359,6 +359,9 @@ type PlanOpts struct {
 	Kind plan.Kind
 	// Replace is the addresses a restore replaces (-replace=).
 	Replace []string
+	// Target is the addresses a lift (kind plan.Lift) applies alone, with what they depend on
+	// (-target=).
+	Target []string
 	// Expect is what the product's descriptor says of the plan (its boxes, its sealed resources).
 	Expect plan.Expect
 	// NoRefresh plans with -refresh=false (a lost box answers nothing).
@@ -418,6 +421,9 @@ func (u *Unit) Plan(in Inputs, o PlanOpts) (*Planned, error) {
 	for _, a := range o.Replace {
 		args = append(args, "-replace="+a)
 	}
+	for _, a := range o.Target {
+		args = append(args, "-target="+a)
+	}
 	log := u.Log("apply")
 	if err := r.Run(u.Name()+": planning", log, u.header("apply"), args...); err != nil {
 		return refuse(Failed(&Logged{Path: log, Err: fmt.Errorf("%s: its plan failed: %w", u.Name(), err)}))
@@ -434,6 +440,7 @@ func (u *Unit) Plan(in Inputs, o PlanOpts) (*Planned, error) {
 	if o.Kind == plan.Restore {
 		e.Replace = append([]string{}, o.Replace...)
 	}
+	e.Target = append([]string{}, o.Target...)
 	boxes, err := plan.Check(p, o.Kind, e)
 	if err != nil {
 		return refuse(fmt.Errorf("%s: %w", u.Name(), err))

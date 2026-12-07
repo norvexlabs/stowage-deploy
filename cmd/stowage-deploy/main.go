@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/norvexlabs/stowage-deploy/internal/app"
 	"github.com/norvexlabs/stowage-deploy/internal/tofu"
@@ -72,14 +74,30 @@ func run(root *cobra.Command) error {
 	return err
 }
 
+// exitStatus is a remote command's exit status other than 0, which stowage-deploy exits with: the
+// command said what went wrong itself.
+type exitStatus int
+
+func (e exitStatus) Error() string { return fmt.Sprintf("the command exited %d", int(e)) }
+
 func main() {
 	if err := run(newRoot()); err != nil {
-		ui.Fail("%v", err)
-		if errors.Is(err, ui.ErrInterrupted) {
-			os.Exit(130)
-		}
-		os.Exit(1)
+		os.Exit(exit(err))
 	}
+}
+
+// exit is the process's exit status for a run's error, which it says unless it is a remote
+// command's status: that status itself; 130 for an interrupt; 1 otherwise.
+func exit(err error) int {
+	var st exitStatus
+	if errors.As(err, &st) {
+		return int(st)
+	}
+	ui.Fail("%v", err)
+	if errors.Is(err, ui.ErrInterrupted) {
+		return 130
+	}
+	return 1
 }
 
 // commands is every command of docs/operations.md, in the help's groups.
@@ -102,7 +120,7 @@ func newRoot() *cobra.Command {
 	// signal, which would cut a store call or a run off mid-way.
 	ctx := context.Background()
 
-	root.AddCommand(listCmd(ctx), showCmd(ctx), logsCmd(), tfCmd(ctx), templatesCmd(), versionCmd())
+	root.AddCommand(listCmd(ctx), showCmd(ctx), logsCmd(), tfCmd(ctx), sshCmd(ctx), templatesCmd(), versionCmd())
 	root.AddCommand(flowCmds(ctx)...)
 	root.AddCommand(drCmds(ctx)...)
 	return root
@@ -277,6 +295,84 @@ func tfCmd(ctx context.Context) *cobra.Command {
 				return err
 			}
 			return a.Tofu(ctx, args[0], args[1:])
+		},
+	}
+}
+
+const sshUsage = "usage: stowage-deploy ssh <slug> [<unit>[.<name>]/<box>] [-- <command>…]"
+
+// sshArgs reads ssh's command line: the slug, the box ("": the deployment's one made box), and the
+// remote command's words after "--" (none: a login shell). -y and -v before the slug are taken
+// as tf takes them (-v streams OpenTofu's whole output as the units' states are read), and refused
+// after it; -h or --help anywhere before "--" is errHelp; any other flag before "--" is refused.
+func sshArgs(in []string) (slug, box string, cmd []string, err error) {
+	for len(in) > 0 && strings.HasPrefix(in[0], "-") && in[0] != "--" {
+		switch in[0] {
+		case "-h", "--help":
+			return "", "", nil, errHelp
+		case "-y", "--yes":
+			yes = true
+		case "-v", "--verbose":
+			verbose, tofu.Verbose = true, true
+		default:
+			return "", "", nil, fmt.Errorf("%s (%s: no such flag)", sshUsage, in[0])
+		}
+		in = in[1:]
+	}
+	pos := in
+	if i := slices.Index(in, "--"); i >= 0 {
+		pos, cmd = in[:i], in[i+1:]
+		if len(cmd) == 0 {
+			return "", "", nil, fmt.Errorf("%s (nothing after --: leave it out for a login shell)", sshUsage)
+		}
+	}
+	for _, p := range pos {
+		switch {
+		case p == "-h" || p == "--help":
+			return "", "", nil, errHelp
+		case p == "-y" || p == "--yes" || p == "-v" || p == "--verbose":
+			return "", "", nil, fmt.Errorf("%s (%s goes before the slug)", sshUsage, p)
+		case strings.HasPrefix(p, "-"):
+			return "", "", nil, fmt.Errorf("%s (%s: a command's words go after --)", sshUsage, p)
+		}
+	}
+	switch len(pos) {
+	case 1:
+		return pos[0], "", cmd, nil
+	case 2:
+		return pos[0], pos[1], cmd, nil
+	}
+	return "", "", nil, fmt.Errorf("%s", sshUsage)
+}
+
+func sshCmd(ctx context.Context) *cobra.Command {
+	return &cobra.Command{
+		Use: "ssh <slug> [<box>] [-- <command>…]", Short: "a shell on a box, or one command there, over the pinned SSH",
+		Long: "The box as check names it, <unit>[.<name>]/<box>; left out, the deployment's one box\n" +
+			"made and powered on.\n" +
+			"SSH_KEY_FILE and the box's host key from its unit's state are the only trust. A terminal\n" +
+			"is allocated on the box when standard input and output are one here. The command's exit\n" +
+			"status is stowage-deploy's.",
+		// The remote command's flags pass through untouched.
+		DisableFlagParsing: true,
+		RunE: func(_ *cobra.Command, in []string) error {
+			slug, box, cmd, err := sshArgs(in)
+			if err != nil {
+				return err
+			}
+			a, err := load()
+			if err != nil {
+				return err
+			}
+			tty := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+			code, err := a.SSH(ctx, slug, box, tty, cmd, os.Stdin, os.Stdout, os.Stderr)
+			if err != nil {
+				return err
+			}
+			if code != 0 {
+				return exitStatus(code)
+			}
+			return nil
 		},
 	}
 }

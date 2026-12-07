@@ -1,6 +1,7 @@
 // Package remote is everything stowage-deploy runs that reaches a box: a command on the box over
-// SSH (Stowage's machine interface, a descriptor's check or identity), and `<ctl_path> vm kit
-// take` run on this machine. Each is an interface, so the flows run against a fake in tests.
+// SSH (Stowage's machine interface, a descriptor's check or identity), the operator's own session
+// on a box (Shell: a login shell or one command, ssh's), and `<ctl_path> vm kit take` run on this
+// machine. Each is an interface, so the flows run against a fake in tests.
 package remote
 
 import (
@@ -11,10 +12,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -68,23 +71,44 @@ var (
 	keyB64Re  = regexp.MustCompile(`^[A-Za-z0-9+/]+=*$`)
 )
 
-// hostKey is t's pinned key as its own known_hosts line, under HostKeyAlias: the state's line read
-// as <host> <type> <key> [comment], a type or key that is not one refused.
+// ParseHostKey reads a state's host key line as <host> <type> <base64 key> [comment], on one line:
+// its type and key, ok false for a line that is not one key. It is the one rule of what can be
+// pinned.
+func ParseHostKey(line string) (keyType, key string, ok bool) {
+	f := strings.Fields(line)
+	if len(f) < 3 || !keyTypeRe.MatchString(f[1]) || !keyB64Re.MatchString(f[2]) || strings.ContainsAny(line, "\r\n") {
+		return "", "", false
+	}
+	return f[1], f[2], true
+}
+
+// hostKey is t's pinned key as its own known_hosts line, under HostKeyAlias (ParseHostKey's).
 func hostKey(t Target) (string, error) {
-	f := strings.Fields(t.HostKey)
-	if len(f) < 3 || !keyTypeRe.MatchString(f[1]) || !keyB64Re.MatchString(f[2]) || strings.ContainsAny(t.HostKey, "\r\n") {
+	typ, key, ok := ParseHostKey(t.HostKey)
+	if !ok {
 		return "", fmt.Errorf("no host key for %s in its unit's state (a known_hosts line: <host> <type> <base64 key>)", t.Address)
 	}
-	return HostKeyAlias + " " + f[1] + " " + f[2] + "\n", nil
+	return HostKeyAlias + " " + typ + " " + key + "\n", nil
 }
 
 // Argv is the ssh command line running cmd on t, its pinned key read from knownHosts.
 func (s SSH) Argv(t Target, knownHosts, cmd string) []string {
+	return s.argv(t, knownHosts, false, cmd)
+}
+
+// argv is the ssh command line reaching t, its pinned key read from knownHosts: a terminal
+// allocated on the box (-t) when tty, none (-T) otherwise; cmd, given, is the remote command (none:
+// the user's login shell). Every run on a box, a session included, has these options alone.
+func (s SSH) argv(t Target, knownHosts string, tty bool, cmd ...string) []string {
 	bin := s.Bin
 	if bin == "" {
 		bin = "ssh"
 	}
-	return []string{bin, "-T",
+	term := "-T"
+	if tty {
+		term = "-t"
+	}
+	return append([]string{bin, term,
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=yes",
 		// Quoted: ssh splits an option's value at white space, into several files.
@@ -105,7 +129,7 @@ func (s SSH) Argv(t Target, knownHosts, cmd string) []string {
 		"-l", t.User,
 		"-i", t.KeyFile,
 		"-o", "IdentitiesOnly=yes",
-		"--", t.Address, cmd}
+		"--", t.Address}, cmd...)
 }
 
 // Run runs cmd on t over ssh. ssh's own failure (its exit 255) is ErrUnreachable.
@@ -125,29 +149,11 @@ func (s SSH) Run(ctx context.Context, t Target, cmd string, stdin []byte) (Resul
 // failure to read stdin or write stdout here is neither the link's nor the box's: it ends the
 // command and is returned as this machine's.
 func (s SSH) Stream(ctx context.Context, t Target, cmd string, stdin io.Reader, stdout io.Writer) (Result, error) {
-	line, err := hostKey(t)
+	argv, done, err := s.prepare(ctx, t, false, cmd)
 	if err != nil {
 		return Result{}, err
 	}
-	if t.User == "" || keyPathChar(t.KeyFile) >= 0 || strings.HasPrefix(t.Address, "-") || strings.HasPrefix(t.User, "-") {
-		return Result{}, fmt.Errorf("ssh %s@%s with key %s: a user, an address that is no option, and a key file whose path holds no %%, $, \" or \\", t.User, t.Address, t.KeyFile)
-	}
-	dir, err := os.MkdirTemp("", "stowage-deploy-ssh-")
-	if err != nil {
-		return Result{}, err
-	}
-	defer os.RemoveAll(dir)
-	kh := filepath.Join(dir, "known_hosts")
-	if strings.ContainsAny(kh, `%$"\`) {
-		return Result{}, fmt.Errorf(`the private known_hosts file %s is in the system's temporary directory, whose path holds a ", %%, $ or \, which ssh reads as quoting or expands: set TMPDIR to a directory without one`, kh)
-	}
-	if err := os.WriteFile(kh, []byte(line), 0o600); err != nil {
-		return Result{}, err
-	}
-	argv, err := s.probe(ctx, t, s.Argv(t, kh, cmd))
-	if err != nil {
-		return Result{}, err
-	}
+	defer done()
 	// A local failure ends ssh at once: the box never acts on an input cut short.
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -183,6 +189,112 @@ func (s SSH) Stream(ctx context.Context, t Target, cmd string, stdin io.Reader, 
 		return res, fmt.Errorf("%w: %s@%s: %v: %s", ErrUnreachable, t.User, t.Address, err, strings.TrimSpace(errb.String()))
 	}
 	return res, nil
+}
+
+// prepare is the ssh command line reaching t (argv's), its pinned key written to a private
+// known_hosts file (0600, in a directory of its own that done removes), its options probed. A
+// target with no host key, no user, an address read as an option or a key file ssh would expand is
+// refused before anything is written.
+func (s SSH) prepare(ctx context.Context, t Target, tty bool, cmd ...string) (argv []string, done func(), err error) {
+	line, err := hostKey(t)
+	if err != nil {
+		return nil, nil, err
+	}
+	if t.User == "" || keyPathChar(t.KeyFile) >= 0 || strings.HasPrefix(t.Address, "-") || strings.HasPrefix(t.User, "-") {
+		return nil, nil, fmt.Errorf("ssh %s@%s with key %s: a user, an address that is no option, and a key file whose path holds no %%, $, \" or \\", t.User, t.Address, t.KeyFile)
+	}
+	dir, err := os.MkdirTemp("", "stowage-deploy-ssh-")
+	if err != nil {
+		return nil, nil, err
+	}
+	done = func() { _ = os.RemoveAll(dir) }
+	kh := filepath.Join(dir, "known_hosts")
+	if strings.ContainsAny(kh, `%$"\`) {
+		done()
+		return nil, nil, fmt.Errorf(`the private known_hosts file %s is in the system's temporary directory, whose path holds a ", %%, $ or \, which ssh reads as quoting or expands: set TMPDIR to a directory without one`, kh)
+	}
+	if err := os.WriteFile(kh, []byte(line), 0o600); err != nil {
+		done()
+		return nil, nil, err
+	}
+	if argv, err = s.probe(ctx, t, s.argv(t, kh, tty, cmd...)); err != nil {
+		done()
+		return nil, nil, err
+	}
+	return argv, done, nil
+}
+
+// Shell is an operator's own session on a box: a login shell, or one command.
+type Shell interface {
+	// Session runs cmd on t (none: the user's login shell), a terminal allocated on the box when
+	// tty, with this process's stdin, stdout and stderr, and returns the remote command's exit
+	// status. ssh's own failure (its exit 255) is ErrUnreachable.
+	Session(ctx context.Context, t Target, tty bool, cmd []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+}
+
+// Session runs ssh on t with the options and the pinned key every run has, connected to stdin,
+// stdout and stderr as they are (a terminal stays one). ssh joins cmd's words with spaces, and the
+// box's shell reads them. An interrupt, a hang-up, a quit or a termination this process receives
+// from the moment Session is called is passed to ssh (one while ssh -G reads the options, as ssh
+// starts: it ends before it connects), and the
+// session ends when ssh does, so the known_hosts file is removed whatever ends it. A session ended
+// by a signal, passed on or ssh's own, is 128 + its number (as a shell says it), never the link's
+// failure: ssh exits 255 on an interrupt.
+func (s SSH) Session(ctx context.Context, t Target, tty bool, cmd []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	sig := make(chan os.Signal, 4)
+	signal.Notify(sig, os.Interrupt, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	argv, done, err := s.prepare(ctx, t, tty, cmd...)
+	if err != nil {
+		select {
+		case got := <-sig: // the terminal's interrupt ended ssh -G too
+			return signalStatus(got), nil
+		default:
+		}
+		return 0, err
+	}
+	defer done()
+	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	c.Stdin, c.Stdout, c.Stderr = stdin, stdout, stderr
+	if err := c.Start(); err != nil {
+		return 0, err
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- c.Wait() }()
+	var passed os.Signal
+	for {
+		select {
+		case got := <-sig:
+			passed = got
+			_ = c.Process.Signal(got)
+		case err := <-ended:
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) {
+				if err != nil {
+					return 0, fmt.Errorf("ssh %s@%s: %w", t.User, t.Address, err)
+				}
+				return 0, nil
+			}
+			if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				return signalStatus(ws.Signal()), nil
+			}
+			switch {
+			case ee.ExitCode() == 255 && passed != nil:
+				return signalStatus(passed), nil
+			case ee.ExitCode() == 255:
+				return 255, fmt.Errorf("%w: %s@%s: ssh exited 255: the box did not answer, or the command itself exited 255 (ssh's message, if any, above)", ErrUnreachable, t.User, t.Address)
+			}
+			return ee.ExitCode(), nil
+		}
+	}
+}
+
+// signalStatus is the exit status a shell gives a command a signal ended: 128 + its number.
+func signalStatus(s os.Signal) int {
+	if n, ok := s.(syscall.Signal); ok {
+		return 128 + int(n)
+	}
+	return 128 + int(syscall.SIGINT)
 }
 
 // localWriter is the command's standard output written here: its first failure kept, and the

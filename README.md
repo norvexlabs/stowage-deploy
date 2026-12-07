@@ -93,6 +93,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 | `adopt` | a deployment another tool made, taken up at its products' pins |
 | `list`, `show`, `logs`, `templates` | deployments, a deployment's boxes, the runs' logs, the products' templates |
 | `tf` | OpenTofu itself on a unit's state |
+| `ssh` | a shell on a deployment's box, or one command there, trusting its pinned host key alone |
 | `unlock` | a deployment's lock, left by a run gone, taken away |
 | `bootstrap` | this machine an operator's again, from the sealed operator files |
 | `version` | this stowage-deploy's version |

@@ -3,6 +3,33 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.2.3]
+
+- `remove` removes a unit whose box's install failed: its protection lift planned to make that
+  install again (absent from the state, or held tainted), which failed the same way, so the remove
+  never reached the destroy and the install had to be taken out of the state by hand. The lift
+  now applies protection changes alone: the whole plan when it does nothing else, else only what
+  it lifts (`-target`) with the updates in place that plan holds, nothing when that is none; the
+  rest is the destroy's. A plan that would destroy or replace a protected object (a deposed one
+  included), or a targeted one that would create, replace, destroy or forget anything, is refused
+  before anything of that unit is applied (units lifted before it stay lifted, the error naming
+  them), naming its fix: `stowage-deploy tf … untaint` for a tainted one, `tf … apply -target`
+  of what a targeted lift needs, else `tf … state rm`, which forgets it (what it made is deleted
+  by hand).
+- `tf` gives `plan`, `apply` and the other commands that read variables what an ordinary run
+  gives the unit, the kits its record names taken included: without them, a box a kit made
+  planned reserved, its install destroyed (an apply refused by its protection).
+- A protection is a `deletion_protection` attribute, read by that name: a restore's protection
+  lift no longer takes another boolean turned from true to false for one, and refuses it.
+
+### Added
+
+- `ssh <slug> [<box>] [-- <command>…]`: a shell on a deployment's box, or one command there, with
+  the trust every run has (`SSH_KEY_FILE` and the box's host key pinned from its unit's state);
+  the box named as `check` names it, left out when the deployment has one box made and powered on;
+  the command's exit status is stowage-deploy's (128 + the signal's number for a session a signal
+  ends).
+
 ## [0.2.2] - 2026-12-06
 
 - A `take` handoff gives the box's `vm kit take` the public key beside `SSH_KEY_FILE`, which it

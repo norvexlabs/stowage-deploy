@@ -8,7 +8,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -20,6 +22,12 @@ import (
 type Plan struct {
 	ResourceChanges []ResourceChange        `json:"resource_changes"`
 	OutputChanges   map[string]OutputChange `json:"output_changes"`
+	// PriorState is the state the plan was made from, as OpenTofu refreshed it.
+	PriorState struct {
+		Values *struct {
+			Root stateModule `json:"root_module"`
+		} `json:"values"`
+	} `json:"prior_state"`
 	// Variables is the root's variables as the plan was made with them.
 	Variables map[string]struct {
 		Value json.RawMessage `json:"value"`
@@ -32,7 +40,10 @@ type ResourceChange struct {
 	Mode    string `json:"mode"`
 	Type    string `json:"type"`
 	Deposed string `json:"deposed"`
-	Change  struct {
+	// ActionReason is why OpenTofu plans the action: replace_because_tainted for a resource the
+	// state holds tainted.
+	ActionReason string `json:"action_reason"`
+	Change       struct {
 		Actions      []string        `json:"actions"`
 		Before       json.RawMessage `json:"before"`
 		After        json.RawMessage `json:"after"`
@@ -186,44 +197,273 @@ func (p *Plan) ChangedOutputs() []string {
 	return out
 }
 
-// LiftOnly refuses a plan that does anything but turn protections off: every change an update in
-// place whose values differ only by booleans going from true to false (a box's deletion
-// protection), nothing unknown until applied. Each other change is named.
-func (p *Plan) LiftOnly() error {
-	var bad []string
+// Protection is the attribute that protects a resource from its destroy: the provider's installs'
+// deletion_protection (an attribute of that name at any depth of a resource's values).
+const Protection = "deletion_protection"
+
+// Extra is one change a plan makes beyond turning protections off: its resource's address, and
+// what it does ("<action> <address>", an update with the first path it changes otherwise).
+type Extra struct{ Address, What string }
+
+// Beyond is the changes the plan makes beyond turning protections off, sorted: every change but an
+// update in place whose values differ only by a deletion_protection going from true to false and
+// by values the provider computes again (absent from after, unknown until applied).
+func (p *Plan) Beyond() []Extra {
+	var bad []Extra
 	for _, rc := range p.ResourceChanges {
 		if !rc.changes() {
 			continue
 		}
 		if rc.action() != "update" {
-			bad = append(bad, rc.action()+" "+rc.Address)
+			bad = append(bad, Extra{rc.Address, rc.what()})
 			continue
 		}
 		var before, after, unknown any
 		if json.Unmarshal(rc.Change.Before, &before) != nil || json.Unmarshal(rc.Change.After, &after) != nil {
-			bad = append(bad, "update "+rc.Address+" (unreadable)")
+			bad = append(bad, Extra{rc.Address, "update " + rc.Address + " (unreadable)"})
 			continue
 		}
 		if len(rc.Change.AfterUnknown) > 0 {
 			_ = json.Unmarshal(rc.Change.AfterUnknown, &unknown)
 		}
 		if path, ok := onlyLifted("", before, after, unknown); !ok {
-			bad = append(bad, "update "+rc.Address+" ("+path+")")
+			bad = append(bad, Extra{rc.Address, "update " + rc.Address + " (" + path + ")"})
 		}
 	}
-	if len(bad) > 0 {
-		sort.Strings(bad)
-		return fmt.Errorf("lifting the protection changes more than the protection: %s", strings.Join(bad, ", "))
+	sortExtras(bad)
+	return bad
+}
+
+// what is "<action> <address>", and a deposed object's key: "delete <address> (deposed <key>)".
+func (rc ResourceChange) what() string {
+	if rc.Deposed != "" {
+		return rc.action() + " " + rc.Address + " (deposed " + rc.Deposed + ")"
+	}
+	return rc.action() + " " + rc.Address
+}
+
+// Makes is the changes the plan makes that create, replace, destroy or forget a resource (a
+// forgotten one leaves the state, never destroyed: what it made stays), sorted: what a remove's
+// targeted lift must not do. A deposed object's delete is none: a lift refuses one held protected
+// before it targets (Protected), and an unprotected one is deleted as the destroy would.
+func (p *Plan) Makes() []Extra {
+	var out []Extra
+	for _, rc := range p.ResourceChanges {
+		if rc.Mode != "managed" || rc.Deposed != "" {
+			continue
+		}
+		a := rc.Change.Actions
+		switch {
+		case slices.Contains(a, "forget"):
+			out = append(out, Extra{rc.Address, rc.what() + " (out of the state, never destroyed: delete by hand what it made)"})
+		case slices.Contains(a, "create") || slices.Contains(a, "delete"):
+			out = append(out, Extra{rc.Address, rc.what()})
+		}
+	}
+	sortExtras(out)
+	return out
+}
+
+// sortExtras sorts extras by address, then by what they do.
+func sortExtras(e []Extra) {
+	sort.Slice(e, func(i, j int) bool {
+		if e[i].Address != e[j].Address {
+			return e[i].Address < e[j].Address
+		}
+		return e[i].What < e[j].What
+	})
+}
+
+// LiftOnly refuses a plan that does anything but turn protections off (Beyond), naming each other
+// change.
+func (p *Plan) LiftOnly() error {
+	if bad := p.Beyond(); len(bad) > 0 {
+		var what []string
+		for _, e := range bad {
+			what = append(what, e.What)
+		}
+		return fmt.Errorf("lifting the protection changes more than the protection: %s", strings.Join(what, ", "))
 	}
 	return nil
+}
+
+// Held is a resource object the state holds protected that the plan destroys, alone or in a
+// replacement.
+type Held struct {
+	Address string
+	// Deposed is the key of a deposed object (one a create_before_destroy replacement left behind,
+	// its delete failed), "" for the current one.
+	Deposed string
+	// Tainted: the plan replaces it because the state holds it tainted.
+	Tainted bool
+	// What is "<action> <address>", with a deposed object's key.
+	What string
+}
+
+// Protected is the resource objects the state holds protected (a deletion_protection true in the
+// plan's before) that the plan destroys or replaces, a deposed object's delete included, sorted
+// by address, then deposed key: a destroy their protection refuses.
+func (p *Plan) Protected() []Held {
+	var out []Held
+	for _, rc := range p.ResourceChanges {
+		if rc.Mode != "managed" || !slices.Contains(rc.Change.Actions, "delete") {
+			continue
+		}
+		var before any
+		if json.Unmarshal(rc.Change.Before, &before) != nil || !holds(before, true) {
+			continue
+		}
+		out = append(out, Held{Address: rc.Address, Deposed: rc.Deposed, Tainted: rc.Deposed == "" && rc.ActionReason == "replace_because_tainted", What: rc.what()})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Address != out[j].Address {
+			return out[i].Address < out[j].Address
+		}
+		return out[i].Deposed < out[j].Deposed
+	})
+	return out
+}
+
+// Lifts is the resources the plan updates in place turning a deletion_protection from true to
+// false, sorted: a lift's targets.
+func (p *Plan) Lifts() []string {
+	var out []string
+	for _, rc := range p.ResourceChanges {
+		if rc.Mode != "managed" || rc.Deposed != "" || rc.action() != "update" {
+			continue
+		}
+		var before, after any
+		if json.Unmarshal(rc.Change.Before, &before) == nil && json.Unmarshal(rc.Change.After, &after) == nil && turnsOff(before, after) {
+			out = append(out, rc.Address)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// holds is whether v holds a deletion_protection of value want at any depth.
+func holds(v any, want bool) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			if b, ok := e.(bool); ok && k == Protection && b == want {
+				return true
+			}
+			if holds(e, want) {
+				return true
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if holds(e, want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// turnsOff is whether a deletion_protection true in a is false at the same place in b.
+func turnsOff(a, b any) bool {
+	switch x := a.(type) {
+	case map[string]any:
+		y, _ := b.(map[string]any)
+		for k, v := range x {
+			if bv, ok := v.(bool); ok && k == Protection {
+				if av, ok := y[k].(bool); ok && bv && !av {
+					return true
+				}
+				continue
+			}
+			if turnsOff(v, y[k]) {
+				return true
+			}
+		}
+	case []any:
+		y, _ := b.([]any)
+		for i, v := range x {
+			if i < len(y) && turnsOff(v, y[i]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Needing is those of targets whose lift needs one of extras (Makes: never a deposed object): a
+// target that is one of them (replaced), or whose prior state's depends_on (whole: what it depends
+// on through others too, and what the configuration makes it depend on now) names one by its
+// address without instance keys, sorted; none when no target is found to need one.
+func (p *Plan) Needing(targets []string, extras []Extra) []string {
+	of := map[string]bool{}
+	self := map[string]bool{}
+	for _, e := range extras {
+		of[configAddress(e.Address)] = true
+		self[e.Address] = true
+	}
+	want := map[string]bool{}
+	for _, t := range targets {
+		want[t] = true
+	}
+	found := map[string]bool{}
+	for _, t := range targets {
+		if self[t] {
+			found[t] = true
+		}
+	}
+	var walk func(m stateModule)
+	walk = func(m stateModule) {
+		for _, r := range m.Resources {
+			if r.Mode != "managed" || !want[r.Address] {
+				continue
+			}
+			for _, d := range r.DependsOn {
+				if of[configAddress(d)] {
+					found[r.Address] = true
+					break
+				}
+			}
+		}
+		for _, c := range m.Children {
+			walk(c)
+		}
+	}
+	if p.PriorState.Values != nil {
+		walk(p.PriorState.Values.Root)
+	}
+	return slices.Sorted(maps.Keys(found))
+}
+
+// configAddress is a resource instance's address without its instance keys (module.a["x"].t.n[0]
+// → module.a.t.n), as a state's depends_on names it. A key's quoted string may hold brackets.
+func configAddress(addr string) string {
+	var b strings.Builder
+	depth, quoted, escaped := 0, false, false
+	for _, c := range addr {
+		switch {
+		case depth == 0 && c == '[':
+			depth = 1
+		case depth == 0:
+			b.WriteRune(c)
+		case escaped:
+			escaped = false
+		case quoted && c == '\\':
+			escaped = true
+		case c == '"':
+			quoted = !quoted
+		case !quoted && c == ']':
+			depth = 0
+		}
+	}
+	return b.String()
 }
 
 // isTrue is whether an after_unknown part says the whole value is unknown until applied.
 func unknownWhole(u any) bool { b, ok := u.(bool); return ok && b }
 
-// onlyLifted is whether a and b differ only by booleans true in a and false in b, and by values
-// the provider computes again (absent from b, unknown until applied in u); else the first path
-// that differs otherwise.
+// onlyLifted is whether a and b differ only by a deletion_protection true in a and false in b, and
+// by values the provider computes again (absent from b, unknown until applied in u); else the first
+// path that differs otherwise.
 func onlyLifted(path string, a, b, u any) (string, bool) {
 	switch x := a.(type) {
 	case map[string]any:
@@ -232,13 +472,13 @@ func onlyLifted(path string, a, b, u any) (string, bool) {
 			return path, false
 		}
 		um, _ := u.(map[string]any)
-		for k := range x {
+		for _, k := range slices.Sorted(maps.Keys(x)) {
 			if _, ok := y[k]; !ok && !unknownWhole(um[k]) {
 				return path + "." + k, false
 			}
 		}
-		for k, v := range y {
-			if p, ok := onlyLifted(path+"."+k, x[k], v, um[k]); !ok {
+		for _, k := range slices.Sorted(maps.Keys(y)) {
+			if p, ok := onlyLifted(path+"."+k, x[k], y[k], um[k]); !ok {
 				return p, false
 			}
 		}
@@ -260,7 +500,7 @@ func onlyLifted(path string, a, b, u any) (string, bool) {
 		}
 		return "", true
 	case bool:
-		if y, ok := b.(bool); ok && (x == y || (x && !y)) {
+		if y, ok := b.(bool); ok && (x == y || (x && !y && strings.HasSuffix(path, "."+Protection))) {
 			return "", true
 		}
 		return path, false
@@ -502,6 +742,12 @@ const (
 	Restore
 	// Destroy destroys the whole unit (remove).
 	Destroy
+	// Lift is a remove's protection lift. One that does more than turn protections off (Beyond) is
+	// planned again with -target of what it lifts, or refused: either way its boxes output is not
+	// what is applied, so one it cannot read (rule 4: unknown, or, with -target, left out as
+	// depending on what is not targeted) is no refusal, and none is returned. Otherwise it is
+	// checked as an ordinary plan's.
+	Lift
 )
 
 // Expect is what the product's descriptor says of a unit's plan.
@@ -514,15 +760,21 @@ type Expect struct {
 	Exact bool
 	// Replace is a restore's -replace list: the one thing it may destroy (contract rule 7).
 	Replace []string
+	// Target is a lift's -target list.
+	Target []string
 }
 
-// Check checks a plan of kind against the contract and returns its boxes (none for a destroy).
+// Check checks a plan of kind against the contract and returns its boxes (none for a destroy, nor
+// for a lift whose boxes output it cannot read and need not: see Lift).
 func Check(p *Plan, kind Kind, e Expect) (map[string]Box, error) {
 	if kind == Destroy {
 		return nil, nil
 	}
 	boxes, err := p.Boxes()
 	if err != nil {
+		if kind == Lift && (len(e.Target) > 0 || len(p.Beyond()) > 0) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	if e.Boxes != nil {
@@ -623,10 +875,11 @@ func (p *Plan) Names() map[[2]string]string {
 // stateModule is a module of `tofu show -json` (a state): its resources and its children.
 type stateModule struct {
 	Resources []struct {
-		Address string `json:"address"`
-		Mode    string `json:"mode"`
-		Type    string `json:"type"`
-		Values  struct {
+		Address   string   `json:"address"`
+		Mode      string   `json:"mode"`
+		Type      string   `json:"type"`
+		DependsOn []string `json:"depends_on"`
+		Values    struct {
 			Name *string `json:"name"`
 		} `json:"values"`
 	} `json:"resources"`

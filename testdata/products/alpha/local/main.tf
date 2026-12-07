@@ -83,14 +83,14 @@ resource "terraform_data" "credentials" {
 }
 
 resource "terraform_data" "install" {
-  input = { installer = var.installers["hub"], version = var.release_version, protected = var.deletion_protection }
+  input = { installer = var.installers["hub"], version = var.release_version, deletion_protection = var.deletion_protection }
   provisioner "local-exec" {
     command     = "test -z \"$PROOF\" || printf %s \"$CODE\" | sha256sum > \"$PROOF/hub.code.sha256\""
     environment = { CODE = lookup(var.join_codes, "hub", ""), PROOF = var.proof_dir == null ? "" : var.proof_dir }
   }
   provisioner "local-exec" {
     when    = destroy
-    command = self.input.protected ? "echo 'hub: deletion protection is on' >&2; exit 1" : "true"
+    command = self.input.deletion_protection ? "echo 'hub: deletion protection is on' >&2; exit 1" : "true"
   }
 }
 

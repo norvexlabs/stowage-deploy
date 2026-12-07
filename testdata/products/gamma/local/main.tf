@@ -90,10 +90,10 @@ resource "terraform_data" "hub_server" {
 }
 
 resource "terraform_data" "hub_install" {
-  input = { installer = var.installers["hub"], protected = var.deletion_protection }
+  input = { installer = var.installers["hub"], deletion_protection = var.deletion_protection }
   provisioner "local-exec" {
     when    = destroy
-    command = self.input.protected ? "echo 'hub: deletion protection is on' >&2; exit 1" : "true"
+    command = self.input.deletion_protection ? "echo 'hub: deletion protection is on' >&2; exit 1" : "true"
   }
 }
 
@@ -110,14 +110,14 @@ resource "terraform_data" "edge_server" {
 
 resource "terraform_data" "edge_install" {
   count = local.edge_made ? 1 : 0
-  input = { installer = var.installers["edge"], protected = var.deletion_protection }
+  input = { installer = var.installers["edge"], deletion_protection = var.deletion_protection }
   provisioner "local-exec" {
     command     = "test -z \"$KIT\" || test -z \"$P\" || { sha256sum < \"$KIT\" > \"$P/edge.kit.sha256\" && printf %s \"$CODE\" | sha256sum > \"$P/edge.code.sha256\" && stat -c '%a' \"$KIT\" \"$(dirname \"$KIT\")\" | tr '\\n' ' ' > \"$P/edge.kit.mode\"; }"
     environment = { KIT = var.edge_kits["edge"], CODE = lookup(var.edge_codes, "edge", ""), P = local.proof }
   }
   provisioner "local-exec" {
     when    = destroy
-    command = self.input.protected ? "echo 'edge: deletion protection is on' >&2; exit 1" : "true"
+    command = self.input.deletion_protection ? "echo 'edge: deletion protection is on' >&2; exit 1" : "true"
   }
 }
 
@@ -156,7 +156,7 @@ output "ids" {
 }
 # Whether the hub's install is protected (what a restore lifts).
 output "protected" {
-  value = terraform_data.hub_install.input.protected
+  value = terraform_data.hub_install.input.deletion_protection
 }
 output "restore" {
   value = { pending = var.restore_pending, exported = nonsensitive(var.secrets_export == null ? [] : sort(keys(var.secrets_export))) }

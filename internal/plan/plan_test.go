@@ -1,6 +1,8 @@
 package plan
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -273,14 +275,14 @@ func upd(addr, before, after string) string {
 
 // A protection lift changes protections from true to false, in place, and nothing else.
 func TestALiftChangesTheProtectionAlone(t *testing.T) {
-	ok := mustParse(t, []byte(`{"resource_changes": [`+upd("a.install", `{"input": {"protected": true, "v": "1"}}`, `{"input": {"protected": false, "v": "1"}}`)+`]}`))
+	ok := mustParse(t, []byte(`{"resource_changes": [`+upd("a.install", `{"input": {"deletion_protection": true, "v": "1"}}`, `{"input": {"deletion_protection": false, "v": "1"}}`)+`]}`))
 	if err := ok.LiftOnly(); err != nil {
 		t.Fatal(err)
 	}
 	// A value the provider computes again (absent from after, unknown until applied) is no change
 	// of the operator's.
 	computed := `{"mode": "managed", "address": "a.install", "type": "t", "change": {"actions": ["update"],
-	  "before": {"input": {"protected": true}, "output": {"protected": true}}, "after": {"input": {"protected": false}},
+	  "before": {"input": {"deletion_protection": true}, "output": {"deletion_protection": true}}, "after": {"input": {"deletion_protection": false}},
 	  "after_unknown": {"output": true}}}`
 	if err := mustParse(t, []byte(`{"resource_changes": [`+computed+`]}`)).LiftOnly(); err != nil {
 		t.Fatal(err)
@@ -290,15 +292,173 @@ func TestALiftChangesTheProtectionAlone(t *testing.T) {
 		t.Fatal("a value dropped, not unknown, taken")
 	}
 	for want, res := range map[string]string{
-		"input.v":                upd("a.install", `{"input": {"protected": true, "v": "1"}}`, `{"input": {"protected": false, "v": "2"}}`),
-		"input.protected":        upd("a.install", `{"input": {"protected": false}}`, `{"input": {"protected": true}}`),
-		"delete,create a.server": rc("a.server", "t", "delete", "create"),
-		"create a.new":           rc("a.new", "t", "create"),
+		"input.v":                   upd("a.install", `{"input": {"deletion_protection": true, "v": "1"}}`, `{"input": {"deletion_protection": false, "v": "2"}}`),
+		"input.deletion_protection": upd("a.install", `{"input": {"deletion_protection": false}}`, `{"input": {"deletion_protection": true}}`),
+		"input.protected":           upd("a.install", `{"input": {"protected": true}}`, `{"input": {"protected": false}}`),
+		"triggers[0]":               upd("a.probe", `{"triggers": [true]}`, `{"triggers": [false]}`),
+		"delete,create a.server":    rc("a.server", "t", "delete", "create"),
+		"create a.new":              rc("a.new", "t", "create"),
 	} {
 		err := mustParse(t, []byte(`{"resource_changes": [`+res+`]}`)).LiftOnly()
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v", want, err)
 		}
+	}
+}
+
+// change is a resource change of actions from before to after, its reason given (none when empty).
+func change(address, reason, before, after string, actions ...string) string {
+	return `{"mode": "managed", "address": "` + address + `", "type": "t", "action_reason": "` + reason + `", "change": {"actions": ["` +
+		strings.Join(actions, `","`) + `"], "before": ` + before + `, "after": ` + after + `}}`
+}
+
+// What a remove's lift reads of its plan: Beyond is every change but an update turning
+// deletion_protection off, each with its address; Protected the resources the state holds
+// protected (a deletion_protection true at any depth) that the plan destroys or replaces, tainted
+// or not, a deposed object's delete included (never taken for tainted), never one unprotected
+// (another boolean, in an object or a list), nor one updated; Lifts the updates turning a
+// deletion_protection off, never another boolean, nor a replacement.
+func TestALiftReadsWhatItLiftsAndWhatItWouldDestroy(t *testing.T) {
+	t.Parallel()
+	on, off := `{"input": {"deletion_protection": true}}`, `{"input": {"deletion_protection": false}}`
+	p := mustParse(t, []byte(`{"resource_changes": [`+strings.Join([]string{
+		change("t.install", "", on, off, "update"),
+		change("t.listed", "", `{"l": [{"deletion_protection": true}]}`, `{"l": [{"deletion_protection": false}]}`, "update"),
+		change("t.other", "", `{"protected": true}`, `{"protected": false}`, "update"),
+		change("t.tainted", "replace_because_tainted", on, off, "delete", "create"),
+		change("t.replaced", "replace_because_cannot_update", on, off, "create", "delete"),
+		change("t.orphan", "", on, `null`, "delete"),
+		change("t.free", "", `{"triggers": [true]}`, `{"triggers": [false]}`, "delete", "create"),
+		change("t.flag", "", `{"enabled": true}`, `{"enabled": false}`, "delete", "create"),
+		`{"mode": "managed", "address": "t.install", "deposed": "0001", "type": "t", "change": {"actions": ["delete"], "before": ` + on + `, "after": null}}`,
+		rc("t.new", "t", "create"),
+	}, ",")+`]}`))
+	var beyond []string
+	for _, e := range p.Beyond() {
+		beyond = append(beyond, e.Address)
+	}
+	if got := strings.Join(beyond, " "); got != "t.flag t.free t.install t.new t.orphan t.other t.replaced t.tainted" {
+		t.Errorf("beyond %s", got)
+	}
+	var held []string
+	for _, h := range p.Protected() {
+		held = append(held, fmt.Sprintf("%s:%v:%s", h.Address, h.Tainted, h.What))
+	}
+	if got := strings.Join(held, " "); got != "t.install:false:delete t.install (deposed 0001) t.orphan:false:delete t.orphan t.replaced:false:create,delete t.replaced t.tainted:true:delete,create t.tainted" {
+		t.Errorf("protected %s", got)
+	}
+	if got := strings.Join(p.Lifts(), " "); got != "t.install t.listed" {
+		t.Errorf("lifts %s", got)
+	}
+}
+
+// Makes is what a remove's targeted lift must not do, sorted by address: a create, a replacement
+// either way round, a destroy, a forget (named as never destroyed); never an update in place, a
+// no-op, a data source's read, nor a deposed object's delete. Beyond names a deposed object by its
+// key; Protected takes a forget for no destroy, and a protected deposed object's delete for one.
+func TestMakesIsWhatATargetedLiftMustNotDo(t *testing.T) {
+	t.Parallel()
+	on := `{"deletion_protection": true}`
+	p := mustParse(t, []byte(`{"resource_changes": [`+strings.Join([]string{
+		rc("t.new", "t", "create"), rc("t.cbd", "t", "create", "delete"), rc("t.repl", "t", "delete", "create"), rc("t.gone", "t", "delete"),
+		rc("t.drift", "t", "update"), rc("t.same", "t", "no-op"),
+		change("t.out", "", on, `null`, "forget"),
+		`{"mode": "data", "address": "data.t.x", "type": "t", "change": {"actions": ["read"]}}`,
+		`{"mode": "managed", "address": "t.drift", "deposed": "0001", "type": "t", "change": {"actions": ["delete"], "before": ` + on + `, "after": null}}`,
+	}, ",")+`]}`))
+	var makes []string
+	for _, e := range p.Makes() {
+		makes = append(makes, e.What)
+	}
+	if got := strings.Join(makes, "; "); got != "create,delete t.cbd; delete t.gone; create t.new; forget t.out (out of the state, never destroyed: delete by hand what it made); delete,create t.repl" {
+		t.Errorf("makes %s", got)
+	}
+	var beyond []string
+	for _, e := range p.Beyond() {
+		beyond = append(beyond, e.What)
+	}
+	if !slices.Contains(beyond, "delete t.drift (deposed 0001)") {
+		t.Errorf("beyond %v: the deposed object not named by its key", beyond)
+	}
+	if held := p.Protected(); len(held) != 1 || held[0].Address != "t.drift" || held[0].Deposed != "0001" || held[0].Tainted {
+		t.Errorf("protected %v: a forget taken for a destroy, or the deposed object protected not taken", held)
+	}
+}
+
+// A lift's other change is named by its first path in sorted order, whatever the map's order.
+func TestALiftNamesItsFirstOtherChangeInOrder(t *testing.T) {
+	t.Parallel()
+	for range 50 {
+		err := mustParse(t, []byte(`{"resource_changes": [`+upd("a.x", `{"a": 1, "b": 1, "c": 1, "d": 1}`, `{"a": 2, "b": 2, "c": 2, "d": 2}`)+`]}`)).LiftOnly()
+		if err == nil || !strings.Contains(err.Error(), "update a.x (.a)") {
+			t.Fatalf("got %v", err)
+		}
+	}
+}
+
+// Needing is the targets whose lift needs one of the extra changes: a target that is one, or whose
+// prior state's depends_on names one by its address without instance keys (a quoted key may hold
+// brackets), child modules included; none found, none.
+func TestNeedingIsTheTargetsWhoseLiftNeedsTheExtra(t *testing.T) {
+	t.Parallel()
+	res := func(address string, deps ...string) string {
+		d := `[]`
+		if len(deps) > 0 {
+			d = `["` + strings.Join(deps, `","`) + `"]`
+		}
+		return `{"address": "` + address + `", "mode": "managed", "type": "t", "depends_on": ` + d + `}`
+	}
+	p := mustParse(t, []byte(`{"resource_changes": [], "prior_state": {"values": {"root_module": {"resources": [`+strings.Join([]string{
+		res("t.agent", "module.vm.t.server"), res("t.edge", "t.gate"), res("t.self"), res("t.other", "module.vm.t.server"),
+	}, ",")+`], "child_modules": [{"resources": [`+res(`module.vm[\"a]b\"].t.install[0]`, "module.vm.t.server")+`]}]}}}}`))
+	targets := []string{`module.vm["a]b"].t.install[0]`, "t.agent", "t.edge", "t.self"}
+	extra := []Extra{{Address: `module.vm["a]b"].t.server[0]`}, {Address: "t.self"}}
+	if got := strings.Join(p.Needing(targets, extra), " "); got != `module.vm["a]b"].t.install[0] t.agent t.self` {
+		t.Fatalf("needing %s", got)
+	}
+	if got := p.Needing([]string{"t.edge"}, []Extra{{Address: "t.unknown"}}); len(got) != 0 {
+		t.Fatalf("needing, none found: %v", got)
+	}
+	for addr, want := range map[string]string{
+		`module.vm["a]b"].t.server[0]`: "module.vm.t.server",
+		`t.x["q\"]"]`:                  "t.x",
+		"t.plain":                      "t.plain",
+	} {
+		if got := configAddress(addr); got != want {
+			t.Errorf("configAddress(%s) = %s, want %s", addr, got, want)
+		}
+	}
+}
+
+// A lift's plan may plan its boxes output unknown, or (planned again with -target) leave it out:
+// no refusal, and no boxes, when it is targeted or does more than turn protections off; otherwise
+// refused as an ordinary plan's. One it reads is checked as an ordinary plan's.
+func TestALiftChecksTheBoxesItReads(t *testing.T) {
+	t.Parallel()
+	none := mustParse(t, []byte(`{"resource_changes": []}`))
+	if boxes, err := Check(none, Lift, Expect{Target: []string{"a.x"}}); err != nil || boxes != nil {
+		t.Fatalf("a targeted lift without its boxes output: %v, %v", boxes, err)
+	}
+	if _, err := Check(none, Lift, Expect{}); err == nil {
+		t.Fatal("a lift doing nothing beyond the protection taken without its boxes output")
+	}
+	unknown := func(res string) *Plan { return mustParse(t, planJSON(res, `{"hub": {}}`, `{"hub": {"made": true}}`)) }
+	if boxes, err := Check(unknown(rc("a.x", "t", "create")), Lift, Expect{}); err != nil || boxes != nil {
+		t.Fatalf("a lift doing more, its box's made unknown: %v, %v", boxes, err)
+	}
+	if _, err := Check(unknown(upd("a.x", `{"deletion_protection": true}`, `{"deletion_protection": false}`)), Lift, Expect{}); err == nil || !strings.Contains(err.Error(), "boxes.hub.made is unknown until applied") {
+		t.Fatalf("a lift doing nothing more, its box's made unknown: %v", err)
+	}
+	read := planJSON(rc("module.hub.stowage_vm_install.vm", "stowage_vm_install", "update"), `{"hub": `+box+`}`, `{}`)
+	if boxes, err := Check(mustParse(t, read), Lift, Expect{Boxes: []string{"hub"}}); err != nil || len(boxes) != 1 {
+		t.Fatalf("a lift whose boxes are read: %v, %v", boxes, err)
+	}
+	if _, err := Check(mustParse(t, read), Lift, Expect{Boxes: []string{"app"}}); err == nil || !strings.Contains(err.Error(), "box hub is none of the product's") {
+		t.Fatalf("a lift's box none of the product's: %v", err)
+	}
+	stray := planJSON(rc("module.edge.stowage_vm_install.vm", "stowage_vm_install", "update"), `{"hub": `+box+`}`, `{}`)
+	if _, err := Check(mustParse(t, stray), Lift, Expect{}); err == nil || !strings.Contains(err.Error(), "in no box's remake") {
+		t.Fatalf("a lift's stray install: %v", err)
 	}
 }
 

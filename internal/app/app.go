@@ -46,6 +46,8 @@ type App struct {
 	// Remote runs commands on boxes; Taker gives a kit to a running box from here.
 	Remote remote.Runner
 	Taker  remote.Taker
+	// Shell is the operator's own session on a box (ssh).
+	Shell remote.Shell
 	// Releases takes releases and their OpenTofu packages from the registry, signatures checked
 	// (stowage resolve and fetch).
 	Releases stowagecli.Releases
@@ -109,7 +111,7 @@ func Load(home, cache string) (*App, error) {
 		return nil, err
 	}
 	a := &App{Home: home, Cache: cache, Env: vals, P: p, Store: st, LocalState: local, Layout: store.Layout{Prefix: prefix},
-		Remote: remote.SSH{}, Taker: remote.Ctl{}, Here: PublicAddress, ReadyTimeout: 10 * time.Minute, ReadyEvery: 10 * time.Second, StreamIdle: StreamIdle, BoxWork: BoxWork,
+		Remote: remote.SSH{}, Taker: remote.Ctl{}, Shell: remote.SSH{}, Here: PublicAddress, ReadyTimeout: 10 * time.Minute, ReadyEvery: 10 * time.Second, StreamIdle: StreamIdle, BoxWork: BoxWork,
 		Dial: DialTCP, Mirror: mirror.New(filepath.Join(cache, "mirror"))}
 	if a.Releases, err = a.releases(); err != nil {
 		return nil, err
@@ -823,11 +825,11 @@ func (a *App) Tofu(ctx context.Context, slug string, args []string) error {
 		return err
 	}
 	defer os.RemoveAll(o.private)
-	return o.Tofu(func() (unit.Inputs, error) {
-		wired, err := a.Wired(ctx, o)
-		if err != nil {
-			return nil, err
-		}
-		return a.Inputs(o, wired)
-	}, rest...)
+	// The variables a run gives the unit (its options, its wired outputs, the kits the record names
+	// taken by its boxes), so a plan or an apply here plans what an ordinary run would: without the
+	// kits, a box a kit made would plan reserved, its install destroyed.
+	r := a.newRun(ctx, d, s)
+	defer r.close()
+	r.opened[ref.String()] = o
+	return o.Tofu(func() (unit.Inputs, error) { return r.inputs(o) }, rest...)
 }

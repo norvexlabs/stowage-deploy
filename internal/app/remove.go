@@ -18,9 +18,9 @@ import (
 )
 
 // Remove removes a deployment (unitName ""), one of its units, or an instance of a repeated unit:
-// each state, in the reverse order, its boxes' protection lifted by an ordinary apply of the whole
-// unit (deletion_protection = false, never -target), then destroyed; its state deleted, then its
-// record. The secrets exports and backups are kept.
+// each state, in the reverse order, its boxes' protection lifted (deletion_protection = false,
+// protection changes alone: liftOne), then destroyed; its state deleted, then its record. The
+// secrets exports and backups are kept.
 func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error {
 	release, err := a.lock(ctx, slug, "remove")
 	if err != nil {
@@ -294,9 +294,27 @@ func (r *run) keptByKit(ref model.Ref) error {
 	return nil
 }
 
-// liftOne lifts one state's protection by an ordinary apply, and returns the inputs it gave, which
-// its destroy gives too (nil when the state holds nothing), and whether the lift ran (a root that
-// declares deletion_protection).
+// errReplan stops a lift whose plan does more than turn protections off: it is planned again with
+// -target of what it lifts.
+var errReplan = errors.New("planned again")
+
+// errNoLift stops a lift whose plan does more than turn protections off and lifts none: nothing is
+// applied.
+var errNoLift = errors.New("no protection to lift")
+
+// liftOne lifts one state's protection, and returns the inputs it gave, which its destroy gives too
+// (nil when the state holds nothing), and whether a lift was applied (a root that declares
+// deletion_protection, a plan that lifts one). The lift applies protection changes alone: a plan
+// that does nothing else (plan.Beyond) is applied whole; otherwise only the resources it updates in
+// place turning their protection off are applied (-target), with the in-place updates that plan
+// holds, none at all when there are none, and what it would make, replace or destroy besides is
+// left to the destroy (a resource absent, a box whose install failed, is nothing to destroy). It
+// is refused, before anything of the unit is applied, naming the command that clears it, when the
+// plan destroys or replaces an object the state holds protected (its destroy would refuse:
+// untainted, a tainted one is lifted in place; a deposed one, which no apply lifts, or another,
+// taken out of the state with its address, is forgotten), or when the targeted plan creates,
+// replaces, destroys or forgets anything (applied alone first with -target, it is done; else the
+// targets the state records as needing it, taken out of the state, are forgotten).
 func (r *run) liftOne(ref model.Ref) (unit.Inputs, bool, error) {
 	o, err := r.open(ref)
 	if err != nil {
@@ -313,10 +331,134 @@ func (r *run) liftOne(ref model.Ref) (unit.Inputs, bool, error) {
 	if !o.Declares("deletion_protection") {
 		return in, false, nil
 	}
-	if _, err := o.Change(in, unit.PlanOpts{Expect: o.Expect()}, "its protection lifted"); err != nil {
-		return nil, false, err
+	tf := "stowage-deploy tf " + r.dep.Slug + " " + ref.Unit
+	if ref.Name != "" {
+		tf += " " + ref.Name
 	}
-	return in, true, nil
+	forget := func(addrs []string, deposed bool) string { return forgetHint(tf, addrs, deposed) }
+	var targets []string
+	opts := unit.PlanOpts{Kind: plan.Lift, Expect: o.Expect()}
+	opts.Before = func(p *unit.Planned) error {
+		if opts.Target != nil {
+			// The targeted lift: its in-place updates (a target's or what -target pulls in, such as an
+			// input changed since the unit's last apply) are applied with it, shown in its plan.
+			makes := p.Plan.Makes()
+			if len(makes) == 0 {
+				return nil
+			}
+			var what []string
+			for _, e := range makes {
+				what = append(what, e.What)
+			}
+			return fmt.Errorf("%s: %s", o.Name(), targetedHint(tf, what, makes, opts.Target, p.Plan.Needing(opts.Target, makes)))
+		}
+		if len(p.Plan.Beyond()) == 0 {
+			return nil
+		}
+		if held := p.Plan.Protected(); len(held) > 0 {
+			// An address with an object the lift cannot reach (a deposed one, or one destroyed or
+			// replaced otherwise) is forgotten whole by state rm: untainting its current object first
+			// would change nothing.
+			var did, tainted, other []string
+			deposed := false
+			for _, h := range held {
+				did = append(did, h.What)
+				if !h.Tainted && !slices.Contains(other, h.Address) {
+					other = append(other, h.Address)
+				}
+				deposed = deposed || h.Deposed != ""
+			}
+			for _, h := range held {
+				if h.Tainted && !slices.Contains(other, h.Address) {
+					tainted = append(tainted, tf+" untaint "+shellQuote(h.Address))
+				}
+			}
+			var fix []string
+			if len(tainted) > 0 {
+				fix = append(fix, fmt.Sprintf("untaint what its state holds tainted first (%s): the lift then updates %s in place", strings.Join(tainted, "; "), plural(len(tainted), "it", "them")))
+			}
+			if len(other) > 0 {
+				fix = append(fix, forget(other, deposed))
+			}
+			return fmt.Errorf("%s: its lift would %s, which its state holds protected: %s",
+				o.Name(), strings.Join(did, ", "), strings.Join(fix, "; "))
+		}
+		if targets = p.Plan.Lifts(); len(targets) == 0 {
+			return errNoLift
+		}
+		return errReplan
+	}
+	for {
+		_, err := o.Change(in, opts, "its protection lifted")
+		switch {
+		case errors.Is(err, errReplan):
+			opts.Target = targets
+			continue
+		case errors.Is(err, errNoLift):
+			ui.Ok("%s: no protection to lift", o.Name())
+			return in, false, nil
+		case err != nil:
+			return nil, false, err
+		}
+		return in, true, nil
+	}
+}
+
+// forgetHint is the state rm way out for addrs (tf is the unit's `stowage-deploy tf …` prefix): it
+// forgets each address's objects, its deposed ones with it.
+func forgetHint(tf string, addrs []string, deposed bool) string {
+	quoted := make([]string, len(addrs))
+	for i, a := range addrs {
+		quoted[i] = shellQuote(a)
+	}
+	it := plural(len(addrs), "it", "them")
+	with := ""
+	if deposed {
+		with = " (the deposed objects with the current ones)"
+	}
+	return fmt.Sprintf("take %s out of the state first (%s state rm %s): OpenTofu then forgets %s%s, and the remove destroys nothing of %s, so delete by hand what %s made",
+		it, tf, strings.Join(quoted, " "), it, with, it, strings.Join(addrs, ", "))
+}
+
+// targetedHint is the refusal of a targeted lift whose plan also does what (makes: what it
+// creates, replaces, destroys or forgets), need the targets the state records as needing it.
+// Applying those changes alone first (tf … apply -target, given what a run gives, which a remove
+// under way does not refuse) leaves the lift nothing more to do; never a target's own change (tf
+// gives it deletion_protection = true, which refuses its replacement or destroy), each address
+// once. Else, or when that cannot be done, the targets needing it are forgotten.
+func targetedHint(tf string, what []string, makes []plan.Extra, targets, need []string) string {
+	var apply []string
+	for _, e := range makes {
+		if !slices.Contains(apply, e.Address) && !slices.Contains(targets, e.Address) {
+			apply = append(apply, e.Address)
+		}
+	}
+	first := ""
+	if len(apply) > 0 {
+		quoted := make([]string, len(apply))
+		for i, a := range apply {
+			quoted[i] = "-target=" + shellQuote(a)
+		}
+		first = fmt.Sprintf("apply %s first (%s apply %s)", plural(len(apply), "it", "them"), tf, strings.Join(quoted, " "))
+	}
+	// need holds every target among makes (Needing), so with none needed there is one to apply.
+	switch {
+	case len(need) == 0:
+		return fmt.Sprintf("lifting its protection alone would also %s, which no resource its state holds records as needed (its cause is not in the state): %s",
+			strings.Join(what, ", "), first)
+	case first == "":
+		return fmt.Sprintf("lifting the protection of %s alone would also %s: %s", strings.Join(need, ", "), strings.Join(what, ", "), forgetHint(tf, need, false))
+	}
+	return fmt.Sprintf("lifting the protection of %s alone would also %s: %s; or, when that cannot be done, %s",
+		strings.Join(need, ", "), strings.Join(what, ", "), first, forgetHint(tf, need, false))
+}
+
+// plural is one when n is 1, else many.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // removeOne removes one state, its protection lifted by liftOne (which gave in): destroyed, its
