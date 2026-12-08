@@ -302,8 +302,8 @@ elsewhere is the operator's to make), written whole (a temporary file renamed); 
 directory stays, empty when it held nothing else (a failed backup's set directory: no key, never
 read as a set); a state is
 OpenTofu's local backend's, still encrypted. The cloud's state keys (Scaleway's `STATE_BUCKET`,
-TrueNAS's `STATE_S3_*`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY`, both clouds'
-`STATE_LOCK`) are then neither needed nor read. Each unit runs on OpenTofu's local backend: the
+TrueNAS's and vSphere's `STATE_S3_*`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY`,
+the three clouds' `STATE_LOCK`) are then neither needed nor read. Each unit runs on OpenTofu's local backend: the
 root still declares its cloud's empty backend block (contract rule 1), and stowage-deploy writes
 `backend_override.tf` (`terraform { backend "local" {} }`) into the unit's working copy, the
 state's file given by `-backend-config`. Nothing kept there survives this machine: no other
@@ -397,7 +397,9 @@ carried), plans each in order, and records a unit's pin once it is applied (the 
 there are, and a missing key of the cloud's is refused naming it. A deployment is on the cloud it
 was created on: opening one with another `PROVIDER` is refused. Each cloud gives a root its
 account variables (contract rule 3) and passes its keys to OpenTofu in the environment, never on a
-command line; logs redact every value it passes (TrueNAS's endpoint too). The AWS settings of the
+command line; logs redact every value it passes of 4 characters or more (TrueNAS's endpoint and
+vSphere's server too) but a setting that is no secret: vSphere's user (a name such as `root` would
+blank every match) and `VSPHERE_ALLOW_UNVERIFIED_SSL` (`true` or `false`). The AWS settings of the
 operator's shell (`AWS_SESSION_TOKEN`, `AWS_PROFILE`, `AWS_SHARED_CREDENTIALS_FILE`,
 `AWS_CONFIG_FILE`, the role and container credential variables, `AWS_ENDPOINT_URL[_S3]`,
 `AWS_CA_BUNDLE`) are taken out of OpenTofu's environment: the backend signs with the `.env`'s key
@@ -442,6 +444,59 @@ path. The store must honour conditional writes (`If-None-Match`): stowage-deploy
 identity with them (two operators never make two), and the lock file needs them. A stopped run leaves
 nothing on the host that no state records, so `remove` has nothing to clean.
 
+**`vsphere`**: one vCenter, a unit's VM deployed through one of its ESXi hosts onto one of its
+datastores (the location); the states in any S3-compatible store, as TrueNAS's. A lone ESXi host
+without vCenter is not enough (the VM module deploys an OVA). This machine reaches vCenter and the
+ESXi host, each on 443: the OVA's disk is uploaded to the ESXi host itself (the vsphere provider
+writes it to the URL the import's lease names, the host's), its certificate checked as vCenter's.
+
+| Key | |
+|---|---|
+| `VSPHERE_SERVER` | required: vCenter's host name or address, `<host>[:<port>]` (`vc.example.com`, `192.0.2.10:8443`, `[2001:db8::10]`): a DNS name, an IPv4 address or an IPv6 one in brackets, then a port from 1 to 65535 or none (443); no scheme, path or user. A refused value is not shown in the error |
+| `VSPHERE_USER`, `VSPHERE_PASSWORD` | required: vCenter's login (`deploy@vsphere.local`) |
+| `VSPHERE_DATACENTER` | required: the datacenter (its name or path) |
+| `VSPHERE_ESXI_HOST` | required: the ESXi host the release's OVA is deployed through (its name in vCenter) |
+| `VSPHERE_CLUSTER` | the compute cluster whose root resource pool the VM runs in; unset, the ESXi host's own (a host outside any cluster) |
+| `VSPHERE_FOLDER` | the VM folder, relative to the datacenter's VM folder; unset, the datacenter's root |
+| `VSPHERE_DATASTORE` | required: the default location, a datastore's name: not empty, no `/`, no control character (whether vCenter has it, OpenTofu's plan says) |
+| `VSPHERE_NETWORK` | required: the network (port group) the VMs' primary NIC attaches to, by name or path |
+| `VSPHERE_GATEWAY`, `VSPHERE_DNS` | required: the network's IPv4 gateway; its DNS servers, IPv4, comma-separated |
+| `VSPHERE_ALLOW_UNVERIFIED_SSL` | `true` or `false` (default), exactly: accept vCenter's and the ESXi host's certificates unverified (never the store's) |
+| `STATE_S3_ENDPOINT`, `STATE_S3_REGION`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY`, `STATE_LOCK` | as TrueNAS's: the same store, the same refusals, the same backend (the bucket addressed by path) |
+
+Account variables: `datacenter`, `cluster` and `folder` (null when unset), `esxi_host`, `network`,
+`gateway`, `dns` (a list); a product's `.env` or wiring giving a variable of one of these names
+(`cluster` and `folder` included, null when unset) is refused on vSphere, as every variable the tool
+gives (contract rule 3). OpenTofu gets `VSPHERE_SERVER`, `VSPHERE_USER`, `VSPHERE_PASSWORD` and
+`VSPHERE_ALLOW_UNVERIFIED_SSL` (the vsphere provider reads them) and the store's key as `AWS_*`;
+the vsphere provider's other settings are taken out of its environment, so the `.env`'s login is
+the one used: `VSPHERE_VCENTER`, `VSPHERE_PERSIST_SESSION`, `VSPHERE_VIM_SESSION_PATH`,
+`VSPHERE_REST_SESSION_PATH` (a session kept on disk would outlive the `.env`'s login),
+`VSPHERE_VIM_KEEP_ALIVE`, `VSPHERE_API_TIMEOUT`, `VSPHERE_CLIENT_DEBUG`,
+`VSPHERE_CLIENT_DEBUG_PATH` and `VSPHERE_CLIENT_DEBUG_PATH_RUN` (the client's debug log writes the
+login).
+
+The VM module keeps a vSphere VM powered on: `stop` of a unit holding a vSphere box fails at that
+unit's plan (`<slug>/<unit>: its plan failed`, the module's refusal of `power = "off"` in the run's
+log), with nothing of that unit applied; a unit stopped before it in the stop's order (one holding
+no vSphere box) stays stopped.
+
+`remove` cleans nothing on vCenter: what a create or an apply cut short (an interrupt, a lost
+connection) leaves that no state records stays until it is deleted by hand:
+
+- **a VM named as the unit** (its resource name: contract rule 10), in `VSPHERE_FOLDER` (or the
+  datacenter's root), when the cut came during its deployment: vCenter refuses to make a second VM
+  of that name in that folder, so the next create fails until it is gone. If
+  `stowage-deploy tf <slug> <unit> [<name>] state list` lists no `vsphere_virtual_machine`, power
+  the VM off in vCenter and delete it from disk;
+- **a seed ISO**, `seed-<16 hex>.iso` in the datastore's `stowage/` folder, when the cut came during
+  its upload: the one the state records is `tf <slug> <unit> [<name>] state show` of the box's
+  `vsphere_file.seed[0]` (its `destination_file`); delete any other the unit's VM does not mount,
+  in vCenter's datastore browser. `stowage/` itself is never deleted, a destroy included (the
+  vsphere provider deletes no directory);
+- on this machine, a seed ISO the apply built and did not upload, in the module's seed directory
+  (`~/.cache/terraform-stowage-vm/seeds`, 0700): it holds the box's one-time SSH host key; delete it.
+
 ## The operator's directory
 
 | File | Holds |
@@ -455,7 +510,7 @@ The tool's `.env` keys:
 
 | Key | |
 |---|---|
-| `PROVIDER` | the cloud: `scaleway` (default) or `truenas` ([Clouds](#clouds)) |
+| `PROVIDER` | the cloud: `scaleway` (default), `truenas` or `vsphere` ([Clouds](#clouds)) |
 | `STATE_PASSPHRASE` | required, 16 characters at least: the key OpenTofu encrypts each state and plan with (`TF_ENCRYPTION`) |
 | `STATE_PASSPHRASE_OLD` | only while the passphrase is rotated: the one the states were written with, read by `rekey` alone, which takes it out of `.env` once every state is written again (`--all`); set, every other command that opens a unit is refused, naming `rekey --all`; equal to `STATE_PASSPHRASE`, refused at load ([Rotating the state passphrase](#rotating-the-state-passphrase)) |
 | `STATE_PREFIX` | the store's key prefix (default `stowage-deploy`; no space, no leading or trailing `/`) |

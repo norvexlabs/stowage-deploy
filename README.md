@@ -9,7 +9,8 @@ units make a deployment in a stack.
 
 **Status:** pre-1.0. Tested offline (real OpenTofu against fake boxes and fake signed releases),
 and run live on TrueNAS SCALE: the whole cycle below (states on the operator's machine), and
-deployments made fresh and made again from an imported backup set; not yet run on Scaleway. What comes next: [TODO.md](TODO.md).
+deployments made fresh and made again from an imported backup set; not yet run on Scaleway or
+vSphere. What comes next: [TODO.md](TODO.md).
 
 ## The stack, end to end
 
@@ -41,7 +42,7 @@ On the operator's machine:
   `.env` names another binary);
 - `ssh` (OpenSSH), and `gpg` and `gpgv` (GnuPG) for the OpenTofu providers a root needs from GitHub
   ([The provider mirror](docs/operations.md#the-provider-mirror));
-- a cloud account: Scaleway, or a TrueNAS SCALE host with an S3-compatible store
+- a cloud account: Scaleway, or a TrueNAS SCALE host or a vCenter with an S3-compatible store
   ([Clouds](docs/operations.md#clouds)); or `STATE_STORE=local` to keep states on this machine;
 - from the product's vendor: the registry prefix, a pull account, the release public key.
 

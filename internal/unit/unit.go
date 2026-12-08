@@ -173,6 +173,7 @@ func Prepare(c Config) (*Unit, error) {
 		"TF_IN_AUTOMATION=1",
 		"TF_ENCRYPTION=" + Encryption(c.Passphrase),
 	}, c.Provider.TFEnv()...)
+	u.base = append(u.base, c.Provider.TFSettings()...)
 	if c.CLIConfig != "" {
 		u.base = append(u.base, "TF_CLI_CONFIG_FILE="+c.CLIConfig)
 	}

@@ -70,7 +70,7 @@ then):
 | `release_public_key_files` | list(string) | the keys a release is checked against (the root's `stowage` provider block) |
 | `disk_dir` | string | where a release's disk is written before its image is registered |
 | `inputs` | map(string) | the release's inputs `--input` and a template gave the unit, as recorded; `{}` when none. The root gives them to its installs' `inputs`, whose provider refuses a key the release declares no input for, or a secret one, at plan |
-| the cloud's account variables | | as the cloud's provider in stowage-deploy names them (Scaleway: `project`, `bucket`; TrueNAS: `parent_dataset`, `attach`, `gateway`, `dns`, `insecure`: [operations.md](operations.md#clouds)) |
+| the cloud's account variables | | as the cloud's provider in stowage-deploy names them (Scaleway: `project`, `bucket`; TrueNAS: `parent_dataset`, `attach`, `gateway`, `dns`, `insecure`; vSphere: `datacenter`, `cluster`, `esxi_host`, `folder`, `network`, `gateway`, `dns`, the cluster and the folder null when unset: [operations.md](operations.md#clouds)) |
 | the location variable | string | its name from the product descriptor (`location_var`: one for every cloud, or the cloud's) |
 
 Every other variable belongs to the product and is given through its descriptor.

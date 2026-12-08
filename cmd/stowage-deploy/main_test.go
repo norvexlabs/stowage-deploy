@@ -70,7 +70,7 @@ func TestTheBinaryHasItsClouds(t *testing.T) {
 	for _, n := range provider.Names() {
 		have[n] = true
 	}
-	for _, n := range []string{"scaleway", "truenas"} {
+	for _, n := range []string{"scaleway", "truenas", "vsphere"} {
 		if !have[n] {
 			t.Errorf("%s is not registered", n)
 		}

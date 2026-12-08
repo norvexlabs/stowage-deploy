@@ -3,6 +3,18 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.3.0]
+
+### Added
+
+- A `vsphere` cloud (`PROVIDER=vsphere`): a unit's VM made through one vCenter, its location a
+  datastore, its states in an S3-compatible store as on TrueNAS (or on this machine with
+  `STATE_STORE=local`). vCenter's address, login, inventory (datacenter, ESXi host, optional
+  cluster and folder), network, gateway and DNS come from `.env`; vCenter's address and login are
+  redacted from every log, and the vsphere provider's other settings in the shell (a persisted
+  session, a debug log) never reach OpenTofu. A vSphere VM stays powered on: `stop` is refused at
+  its plan by the VM module.
+
 ## [0.2.3] - 2026-12-07
 
 - `remove` removes a unit whose box's install failed: its protection lift planned to make that

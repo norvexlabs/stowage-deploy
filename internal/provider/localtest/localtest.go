@@ -44,6 +44,7 @@ func (l *Local) DefaultLocation() string    { return "here" }
 func (l *Local) CheckLocation(string) error { return nil }
 func (l *Local) TFVars() map[string]any     { return map[string]any{"bucket": "local-disks"} }
 func (l *Local) TFEnv() []string            { return nil }
+func (l *Local) TFSettings() []string       { return nil }
 func (l *Local) DropEnv() []string          { return nil }
 func (l *Local) State() store.Store         { return l.state }
 func (l *Local) Cleanup(_ context.Context, name string) (string, error) {

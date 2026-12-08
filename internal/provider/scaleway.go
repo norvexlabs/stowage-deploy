@@ -42,9 +42,8 @@ func (s *Scaleway) Configure(v env.Values) error {
 	s.stateBucket, s.diskBucket = v.Get("STATE_BUCKET"), v.Get("DISK_BUCKET")
 	var err error
 	if !LocalState(v) {
-		s.lock = v.Or("STATE_LOCK", "true")
-		if s.lock != "true" && s.lock != "false" {
-			return fmt.Errorf("STATE_LOCK=%s: true or false", s.lock)
+		if s.lock, err = flag(v, "STATE_LOCK", "true"); err != nil {
+			return err
 		}
 		if s.state, err = store.NewS3(s.endpoint(), s.region, s.stateBucket, s.access, s.secret); err != nil {
 			return err
@@ -77,6 +76,9 @@ func (s *Scaleway) TFEnv() []string {
 		"AWS_ACCESS_KEY_ID=" + s.access, "AWS_SECRET_ACCESS_KEY=" + s.secret,
 	}
 }
+
+// TFSettings: none.
+func (s *Scaleway) TFSettings() []string { return nil }
 
 // DropEnv: the zone and the project are the root's variables (the unit's zone, the account's
 // project); the provider given them in its environment too warns of two sources each. The shell's

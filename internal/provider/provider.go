@@ -38,6 +38,10 @@ type Provider interface {
 	// TFEnv is the environment OpenTofu runs with for the cloud's provider and the backend
 	// (KEY=VALUE). Its values are secret: they never reach a log or an argument.
 	TFEnv() []string
+	// TFSettings is the environment OpenTofu runs with that holds no secret (a switch, KEY=VALUE):
+	// a value of it may reach a log as it is. A value redacted would blank every match of it
+	// ("true", "false") in a log.
+	TFSettings() []string
 	// DropEnv is the variables of stowage-deploy's own environment OpenTofu must not see (a provider
 	// given a setting twice warns).
 	DropEnv() []string
