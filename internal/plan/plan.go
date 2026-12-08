@@ -80,19 +80,30 @@ func (rc ResourceChange) changes() bool {
 // want (the plan's `power` variable), nothing in it unknown until applied: its record of the
 // power the server is given (rule 5).
 func (rc ResourceChange) powerAlone(want json.RawMessage) bool {
-	if rc.Type != "stowage_vm_install" || rc.action() != "update" || hasTrue(rc.Change.AfterUnknown) {
-		return false
-	}
-	if !sameJSON(want, field(rc.Change.After, "power")) {
+	return rc.Type == "stowage_vm_install" && sameJSON(want, field(rc.Change.After, "power")) && rc.updatesAlone("power")
+}
+
+// ctlPathAlone is whether rc updates a stowage_vm_seed in place in its ctl_path alone: the
+// provider plans the installer of the machine planning (another operator's, a cache emptied) at
+// every plan, -refresh=false included. Any seed of the plan, a box's or not: that path names a
+// program on the planning machine and reaches no box.
+func (rc ResourceChange) ctlPathAlone() bool {
+	return rc.Type == "stowage_vm_seed" && rc.updatesAlone("ctl_path")
+}
+
+// updatesAlone is whether rc is an in-place update, nothing in it unknown, that changes key and
+// nothing else.
+func (rc ResourceChange) updatesAlone(key string) bool {
+	if rc.action() != "update" || hasTrue(rc.Change.AfterUnknown) {
 		return false
 	}
 	var before, after map[string]json.RawMessage
 	if json.Unmarshal(rc.Change.Before, &before) != nil || json.Unmarshal(rc.Change.After, &after) != nil ||
-		before == nil || after == nil || sameJSON(before["power"], after["power"]) {
-		return false // an update whose power does not change changes something else
+		before == nil || after == nil || sameJSON(before[key], after[key]) {
+		return false // an update whose key does not change changes something else
 	}
-	delete(before, "power")
-	delete(after, "power")
+	delete(before, key)
+	delete(after, key)
 	if len(before) != len(after) {
 		return false
 	}
@@ -829,11 +840,14 @@ func Check(p *Plan, kind Kind, e Expect) (map[string]Box, error) {
 			if rc.powerAlone(p.Variables["power"].Value) { // every install is in a box's remake (rule 4, above)
 				continue
 			}
+			if rc.ctlPathAlone() {
+				continue
+			}
 			other = append(other, rc.action()+" "+rc.Address)
 		}
 		if len(other) > 0 {
 			sort.Strings(other)
-			return nil, fmt.Errorf("a power change changes its boxes' servers alone, in place, and their installs' power (contract rule 5); this plan also does: %s — while the boxes run, apply those first (`reconfigure`); while they are stopped, nothing reaches them: undo the stack or .env changes made since the unit was last applied, start it, then make them again and run `reconfigure`", strings.Join(other, ", "))
+			return nil, fmt.Errorf("a power change changes its boxes' servers alone, in place, their installs' power and their seeds' ctl_path (contract rule 5); this plan also does: %s — while the boxes run, apply those first (`reconfigure`); while they are stopped, nothing reaches them: undo the stack or .env changes made since the unit was last applied, start it, then make them again and run `reconfigure`", strings.Join(other, ", "))
 		}
 	case Restore:
 		allowed := map[string]bool{}

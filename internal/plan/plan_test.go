@@ -183,6 +183,31 @@ func TestAPowerPlanMayChangeAnInstallsPowerAlone(t *testing.T) {
 	}
 }
 
+// Rule 5: a seed may change its ctl_path alone in a power plan (the planning machine's installer),
+// nothing else of it and nothing unknown; the same change of any other resource is refused.
+func TestAPowerPlanMayMoveASeedsCtlPathAlone(t *testing.T) {
+	server := rc("module.hub.cloud_server.vm", "cloud_server", "update")
+	seed := func(typ, before, after, unknown string) string {
+		return `{"mode": "managed", "address": "module.hub.module.core[0].` + typ + `.vm", "type": "` + typ + `", "change": {"actions": ["update"], "before": ` + before + `, "after": ` + after + `, "after_unknown": ` + unknown + `}}`
+	}
+	a := `{"ctl_path": "/home/a/.cache/x/notes-stow", "user": "ops"}`
+	b := `{"user": "ops", "ctl_path": "/home/b/.cache/x/notes-stow"}`
+	if _, err := Check(mustParse(t, planJSON(server+","+seed("stowage_vm_seed", a, b, `{}`), `{"hub": `+box+`}`, `{}`)), Power, Expect{}); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]string{
+		"another attribute":  seed("stowage_vm_seed", a, `{"user": "root", "ctl_path": "/home/b/.cache/x/notes-stow"}`, `{}`),
+		"an unknown":         seed("stowage_vm_seed", a, b, `{"user_data": true}`),
+		"no ctl_path change": seed("stowage_vm_seed", a, a, `{}`),
+		"another type":       seed("terraform_data", a, b, `{}`),
+	} {
+		_, err := Check(mustParse(t, planJSON(server+","+change, `{"hub": `+box+`}`, `{}`)), Power, Expect{})
+		if err == nil || !strings.Contains(err.Error(), "rule 5") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
 // Rule 7: a restore replaces what remake names and destroys nothing else (the reserved address,
 // its record).
 func TestARestorePlanDestroysNothingOutsideRemake(t *testing.T) {

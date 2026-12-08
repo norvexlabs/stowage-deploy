@@ -122,9 +122,11 @@ the installer again on a machine whose cache lacks it. stowage-deploy refreshes 
 
 One `power` variable powers every box of the unit. A power change is planned with
 `-refresh=false`, and refused when the plan changes anything other than the unit's `server`
-addresses, with one exception: a box's
-`stowage_vm_install` updated in place whose `power` alone changes, to the plan's `power`, nothing
-in it unknown until the apply. The root gives the install (`norvexlabs/stowage` 0.14.0 or later)
+addresses, with two exceptions: a box's `stowage_vm_install` updated in place whose `power` alone
+changes, to the plan's `power`, nothing in it unknown until the apply; and a `stowage_vm_seed`
+updated in place whose `ctl_path` alone changes, nothing in it unknown, a box's or not: the
+provider plans the installer of the machine planning at every plan, `-refresh=false` included
+(another operator's machine, a cache emptied), and that path reaches no box. The root gives the install (`norvexlabs/stowage` 0.14.0 or later)
 the power its server is given: what the install does with it is
 [`stowage_vm_install`'s `power`](https://github.com/norvexlabs/terraform-provider-stowage/blob/main/docs/resources/vm_install.md).
 
@@ -216,6 +218,7 @@ On the JSON of every plan (`tofu show -json <planfile>`), before applying:
   `stowage_vm_install` the plan deletes is exempt from the remake check;
 - rule 5: a power plan only updates `server` addresses in place (no replace), and each box's
   `stowage_vm_install` in place in its `power` alone, to the plan's `power`, nothing in it
-  unknown;
+  unknown; a `stowage_vm_seed` updated in place in its `ctl_path` alone, nothing in it unknown, is
+  taken too (the provider plans the planning machine's installer at every plan);
 - rule 7: a restore plan destroys or forgets nothing outside `remake`;
 - rule 10: no two units' `names` overlap, and no two units' resources share a name.

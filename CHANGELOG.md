@@ -10,10 +10,16 @@ released (a pushed `v*` tag publishes it).
 - A `vsphere` cloud (`PROVIDER=vsphere`): a unit's VM made through one vCenter, its location a
   datastore, its states in an S3-compatible store as on TrueNAS (or on this machine with
   `STATE_STORE=local`). vCenter's address, login, inventory (datacenter, ESXi host, optional
-  cluster and folder), network, gateway and DNS come from `.env`; vCenter's address and login are
-  redacted from every log, and the vsphere provider's other settings in the shell (a persisted
-  session, a debug log) never reach OpenTofu. A vSphere VM stays powered on: `stop` is refused at
-  its plan by the VM module.
+  cluster and folder), network, gateway and DNS come from `.env`; vCenter's address and password
+  are redacted from every log, and the vsphere provider's other settings in the shell (a persisted
+  session, a debug log) never reach OpenTofu. `stop` and `start` power a vSphere box through the
+  VM module's power resource (terraform-stowage-vm 0.3.0 or later).
+
+### Fixed
+
+- `stop` and `start` run from another operator's machine, or after the provider's cache was
+  emptied, are no longer refused: the plan's seed taking this machine's installer path is the one
+  change besides the power they allow.
 
 ## [0.2.3] - 2026-12-07
 

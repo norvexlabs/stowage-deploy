@@ -499,10 +499,17 @@ the one used: `VSPHERE_VCENTER`, `VSPHERE_PERSIST_SESSION`, `VSPHERE_VIM_SESSION
 `VSPHERE_CLIENT_DEBUG_PATH` and `VSPHERE_CLIENT_DEBUG_PATH_RUN` (the client's debug log writes the
 login).
 
-The VM module keeps a vSphere VM powered on: `stop` of a unit holding a vSphere box fails at that
-unit's plan (`<slug>/<unit>: its plan failed`, the module's refusal of `power = "off"` in the run's
-log), with nothing of that unit applied; a unit stopped before it in the stop's order (one holding
-no vSphere box) stays stopped.
+`stop` and `start` power a vSphere box as any other: its root's power resource
+(terraform-stowage-vm 0.3.0 or later, `norvexlabs/stowage`'s `stowage_vm_power`) asks the guest to
+shut down through VMware Tools and forces the VM off after its timeout, or starts it. The
+installer that runs it is the release's, from one built by Stowage 0.61.0 or later. A box seeded
+from an older release, or a root on terraform-stowage-vm before 0.3.0, refuses `power = "off"` at
+its plan: `stop` then fails at that unit (`<slug>/<unit>: its plan failed`, the module's refusal
+in the run's log), nothing of it applied, while a unit stopped before it in the stop's order stays
+stopped. The fix is the product's root: one on the module 0.3.0 or later that gives the module's
+`power_ctl_path` a newer installer (its README); ask the product's author for a release with one.
+A change to a vSphere VM while it is stopped boots it (vSphere's update powers a VM on) and the
+same apply powers it off again: change a VM while it runs.
 
 `remove` cleans nothing on vCenter: what a create or an apply cut short (an interrupt, a lost
 connection) leaves that no state records stays until it is deleted by hand:
