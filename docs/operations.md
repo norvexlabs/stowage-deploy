@@ -256,9 +256,32 @@ age identity. The archive is encrypted to the operators' public recipients, not 
 who can write the store and knows a recipient could seal one, so what bootstrap writes is limited.
 Outside `~/` it writes only `.env`, `stacks/*.yaml`, `pins/*.env`, the files `.env` names, and
 options' operator files; never `.cache/` or any other dot-directory, whatever the manifest lists.
-It writes nothing from an archive that is incomplete or lists anything else. It never overwrites
-an existing file, and restores a `~/` file only when the sealed `.env` names it, names the key
-whose `.pub` it is, or it is the tool's default SSH key (`SSH_KEY_FILE` unset).
+It writes nothing from an archive that is incomplete or lists anything else. A file already there
+with the sealed content is kept; one already there with other content refuses the whole run,
+nothing written, naming each (`already here and different …: move them away to take the sealed
+ones`). It restores a `~/` file only when the sealed `.env` names it, names the key whose `.pub`
+it is, or it is the tool's default SSH key (`SSH_KEY_FILE` unset).
+
+There is no `.env` yet, so bootstrap reads its keys from the environment alone, never from a
+file: `PROVIDER` (default `scaleway`) and that cloud's keys ([Clouds](#clouds)) — the ones every
+command requires, and its state bucket's or S3 store's unless `STATE_STORE=local` —,
+`STATE_PREFIX` when it is not `stowage-deploy`, `STATE_STORE` and `STATE_DIR` for a local store,
+and `AGE_IDENTITY_FILE` when the identity is not `~/.config/sops/age/keys.txt`. It writes into the
+operator's directory (`STOWAGE_DEPLOY_HOME`, else found as every command finds it: run it in a new,
+empty directory). On Scaleway:
+
+```sh
+mkdir ~/ops && cd ~/ops
+PROVIDER=scaleway SCW_ACCESS_KEY=… SCW_SECRET_KEY=… SCW_DEFAULT_PROJECT_ID=… \
+  STATE_BUCKET=… DISK_BUCKET=… stowage-deploy bootstrap
+stowage-deploy list
+```
+
+The sealed `.env` it writes holds every other key, `STATE_PASSPHRASE` among them, and the options'
+operator files come back with it (a generated administrator's password, say). So what an operator
+keeps off this machine is the age identity and the store's credentials; the operator's directory
+itself holds its secrets in clear ([The operator's directory](#the-operators-directory)) and is
+never the only copy once `AGE_RECIPIENTS` is set.
 
 ## Store
 
@@ -594,6 +617,29 @@ in a working copy of its package, `.cache/work/<digest>[-local]/` (`-local` with
 by every deployment's runs, two at once included; the root contract is checked on the package
 itself. OpenTofu's `init` takes the package's lock file as it is (`-lockfile=readonly`). A unit moves to its product's pin only by `upgrade`, which moves it when
 the pin names another release: version, revision, channel, signer, package or installer. Different products upgrade separately.
+
+### Updating a deployment
+
+A product's pin is one for the operator's directory: every deployment of the product is made at
+it and upgraded to it. Each unit records the release it runs (its `pin` in `deployment.json`), so
+deployments may be at different releases, but the only one `upgrade` moves them to is the
+product's pin: `upgrade` takes no version, and `release` is what chooses it. Updating is two
+steps, choose then apply:
+
+```sh
+stowage-deploy release alpha 1.3.0              # choose: fetched, signature checked, pins/alpha.env written; no deployment touched
+stowage-deploy list                             # ↑: the deployments not at the pin
+stowage-deploy upgrade acme-test                # apply to one: a backup set first, then each unit that moves
+stowage-deploy check acme-test
+stowage-deploy upgrade --all --product alpha    # then the others
+```
+
+Between the two steps, a `create` (or `add`) already makes its units at the new pin. A deployment
+left behind stays at its release, shown `↑`, until it is upgraded; it cannot be moved to another
+release than the pin. `upgrade` never goes back (the boxes refuse a release that does not come
+after theirs): a deployment is taken back by `restore <slug> --set <time>` of the set the upgrade
+made first, which replays it at the set's release. `release` of the earlier version moves the pin
+back for the deployments made or upgraded afterwards.
 
 For development, `--product P --root-dir <path>` points a product's units at a local package
 directory (the product's `opentofu.dir`, holding its `stowage-deploy.yaml`): nothing is fetched,

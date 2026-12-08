@@ -87,7 +87,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 | `create`, `add`, `remove` | a deployment, an optional unit or an instance of a repeated one (its options, its release inputs: `--input`); removed in reverse order |
 | `reconfigure`, `credentials` | later values and changed options; the `.env` credentials given again |
 | `rekey` | every state written again with a new `STATE_PASSPHRASE` (the old one as `STATE_PASSPHRASE_OLD`) |
-| `release`, `upgrade` | a product's release fetched, its signature checked, pinned by digest; units moved to their pins |
+| `release`, `upgrade` | choose, then apply: `release` fetches a product's release, checks its signature and pins it by digest, the one pin every deployment of the product is made and upgraded at (no deployment touched); `upgrade` moves a deployment's units to it, a backup set first ([Updating a deployment](docs/operations.md#updating-a-deployment)) |
 | `stop`, `start` | power, per unit |
 | `check` | per box: `status --json`, the descriptor's check, closed ports, kits |
 | `backup`, `backup import`, `restore` | one set of every box's backup; a set made from backups taken elsewhere; a deployment restored from a set, addresses kept (`create --from-set`: one made from a set) |
@@ -96,7 +96,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 | `tf` | OpenTofu itself on a unit's state |
 | `ssh` | a shell on a deployment's box, or one command there, trusting its pinned host key alone |
 | `unlock` | a deployment's lock, left by a run gone, taken away |
-| `bootstrap` | this machine an operator's again, from the sealed operator files |
+| `bootstrap` | this machine an operator's again, from the sealed operator files (`.env` included), given the cloud's keys in the environment and the age identity ([Bootstrap](docs/operations.md#bootstrap)) |
 | `version` | this stowage-deploy's version |
 
 ## Documentation
