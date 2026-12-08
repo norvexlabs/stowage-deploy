@@ -14,7 +14,23 @@ here (CLAUDE.md); a done item is deleted.
 
 ## Stowage additions
 
-None pending.
+- **Release discovery from the registry alone** (asked of Stowage: `resolve --json` giving the
+  release's changelog, `resolve … latest`, a signed list of the releases after a version in its
+  scheme's order, no project needed). Unblocks `stowage-deploy releases <product>` (what is newer
+  than the pin), `stowage-deploy changelog <product> [<version>] [--to V]` (default: the pin to
+  the latest) and `release` printing the changelog from the current pin before it pins.
+
+## Must
+
+- **One deployment on several clouds**: a cloud per unit, not per deployment, so one deployment
+  runs one product on vSphere (ESX) and another on Scaleway, their handoffs wired as today. To
+  settle: the stack names a unit's cloud and location (the deployment's as the default); `.env`
+  holds the keys of every cloud a stack names, their clashing names (`STATE_BUCKET`, the S3
+  store's keys) told apart; one store for the whole deployment (its states, records, backups and
+  sealed files), whichever cloud holds it; the record's `cloud` and `location` moved per unit,
+  with the record's format raised and an older record read; `PROVIDER`'s check per unit; `remove`,
+  `restore`, `backup`, `rekey` and `adopt` across clouds; a box reaching another cloud's box for a
+  handoff (`SSH_SOURCES`, `PUBLIC_ADDRESS` per cloud).
 
 ## A first start, smooth
 
