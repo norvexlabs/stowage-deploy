@@ -12,6 +12,11 @@ here (CLAUDE.md); a done item is deleted.
 - **Provider:** `ctl_path` guaranteed to be this machine's after a refresh (or given by a data
   source), as the live run shows.
 
+- **Provider:** the install's connection (its key file) read from the configuration or the
+  environment, not the state, as the major providers do: a refresh then needs no path of the
+  machine that last applied, and a key could stay in the operator's directory (`SSH_KEY_FILE` is
+  `~/…` alone until then).
+
 ## Stowage additions
 
 - **Release discovery from the registry alone** (asked of Stowage: `resolve --json` giving the

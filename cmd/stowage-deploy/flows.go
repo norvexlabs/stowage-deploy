@@ -340,7 +340,7 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 						v[k] = val
 					}
 				}
-				return app.Bootstrap(ctx, home(), v)
+				return app.Bootstrap(ctx, home(), "", v)
 			},
 		},
 	}

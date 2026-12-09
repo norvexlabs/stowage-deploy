@@ -58,7 +58,7 @@ then):
 | `unit_name` | string | the instance's name, for a repeated unit only |
 | `power` | `"on"` \| `"off"` | every box of the unit |
 | `ssh_sources` | list(string) | CIDRs SSH answers from; never null, never empty |
-| `ssh_key_file`, `user` | string | the operator's SSH key and the VM's SSH user |
+| `ssh_key_file`, `user` | string | the operator's SSH key (`~/…`, as `.env` writes it), which the root gives the install's `private_key_file` as given, never expanded (ssh expands it on each machine: rule 5 compares the two), and the VM's SSH user |
 | `deletion_protection` | bool | true, except while a restore or a remove lifts it |
 | `installers` | map(string) | box name → installer image by digest |
 | `release_version` | string | the release the boxes run |
@@ -68,7 +68,7 @@ then):
 | `restore_pending` | bool | true from a restore's apply (or a create from a set's first apply) until its backup is restored |
 | `registry_pull_user`, `registry_pull_password` | string | the release registry's pull account (the root's `stowage` provider block) |
 | `release_public_key_files` | list(string) | the keys a release is checked against (the root's `stowage` provider block) |
-| `disk_dir` | string | where a release's disk is written before its image is registered |
+| `disk_dir` | string | where a release's disk is written before its image is registered: `~/…` when it lies under the operator's home directory |
 | `inputs` | map(string) | the release's inputs `--input` and a template gave the unit, as recorded; `{}` when none. The root gives them to its installs' `inputs`, whose provider refuses a key the release declares no input for, or a secret one, at plan |
 | the cloud's account variables | | as the cloud's provider in stowage-deploy names them (Scaleway: `project`, `bucket`; TrueNAS: `parent_dataset`, `attach`, `gateway`, `dns`, `insecure`; vSphere: `datacenter`, `cluster`, `esxi_host`, `folder`, `network`, `gateway`, `dns`, the cluster and the folder null when unset: [operations.md](operations.md#clouds)) |
 | the location variable | string | its name from the product descriptor (`location_var`: one for every cloud, or the cloud's) |
@@ -122,11 +122,15 @@ the installer again on a machine whose cache lacks it. stowage-deploy refreshes 
 
 One `power` variable powers every box of the unit. A power change is planned with
 `-refresh=false`, and refused when the plan changes anything other than the unit's `server`
-addresses, with two exceptions: a box's `stowage_vm_install` updated in place whose `power` alone
-changes, to the plan's `power`, nothing in it unknown until the apply; and a `stowage_vm_seed`
-updated in place whose `ctl_path` alone changes, nothing in it unknown, a box's or not: the
-provider plans the installer of the machine planning at every plan, `-refresh=false` included
-(another operator's machine, a cache emptied), and that path reaches no box. The root gives the install (`norvexlabs/stowage` 0.14.0 or later)
+addresses, with three exceptions, each reaching no box: a box's `stowage_vm_install` updated in
+place whose `power` and `private_key_file` alone change, to the plan's `power` and
+`ssh_key_file`, nothing in it unknown until the apply (the key file moves when a state keeps
+another machine's path); a `stowage_vm_seed` updated in place whose `ctl_path` alone changes,
+nothing in it unknown, a box's or not: the provider plans the installer of the machine planning at
+every plan, `-refresh=false` included (another operator's machine, a cache emptied); and a
+`terraform_data` a box's `remake` names, updated in place whose `input` alone changes, to the
+plan's `disk_dir`, its `output` alone unknown (the VM module's disk directory, which another
+operator's cache may place elsewhere). The root gives the install (`norvexlabs/stowage` 0.14.0 or later)
 the power its server is given: what the install does with it is
 [`stowage_vm_install`'s `power`](https://github.com/norvexlabs/terraform-provider-stowage/blob/main/docs/resources/vm_install.md).
 
@@ -217,8 +221,9 @@ On the JSON of every plan (`tofu show -json <planfile>`), before applying:
 - rule 4: `boxes`' names are known at plan; a made box's `server` is in its `remake`; a
   `stowage_vm_install` the plan deletes is exempt from the remake check;
 - rule 5: a power plan only updates `server` addresses in place (no replace), and each box's
-  `stowage_vm_install` in place in its `power` alone, to the plan's `power`, nothing in it
-  unknown; a `stowage_vm_seed` updated in place in its `ctl_path` alone, nothing in it unknown, is
-  taken too (the provider plans the planning machine's installer at every plan);
+  `stowage_vm_install` in place in its `power` and `private_key_file` alone, to the plan's
+  `power` and `ssh_key_file`, nothing in it unknown; a `stowage_vm_seed` updated in place in its
+  `ctl_path` alone, nothing in it unknown, and a `terraform_data` a box's `remake` names in its
+  `input` alone, to the plan's `disk_dir` (its `output` unknown), are taken too (paths of the planning machine);
 - rule 7: a restore plan destroys or forgets nothing outside `remake`;
 - rule 10: no two units' `names` overlap, and no two units' resources share a name.

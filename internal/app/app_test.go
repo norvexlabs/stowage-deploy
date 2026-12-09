@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"io"
@@ -621,6 +622,90 @@ func TestALocalStateKeepsEverythingUnderStateDir(t *testing.T) {
 		if _, err := Load(home, a.Cache); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", extra, err)
 		}
+	}
+}
+
+// The paths OpenTofu's state keeps are given in a form every operator's machine reads alike:
+// ssh_key_file as .env writes it (~/…, never expanded), disk_dir as ~/… when the cache lies under
+// the home directory (else as it is). SSH_KEY_FILE in another form is refused at load, naming ~/.
+func TestTheStatesPathsAreGivenAsEveryOperatorsMachineReadsThem(t *testing.T) {
+	t.Parallel()
+	home, rel := operatorDir(t)
+	dotenv, err := os.ReadFile(filepath.Join(home, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"keys/id", filepath.Join(home, "keys", "id"), "~/../id", "~/", "~alice/id"} {
+		writeFile(t, filepath.Join(home, ".env"), string(dotenv)+"SSH_KEY_FILE="+bad+"\n")
+		if _, err := Load(home, filepath.Join(home, ".cache")); err == nil || !strings.HasPrefix(err.Error(), "SSH_KEY_FILE="+bad+": ") { // the hints: sshKeyFile's cases below
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	writeFile(t, filepath.Join(home, ".env"), string(dotenv)+"SSH_KEY_FILE=~/.ssh/deploy\n")
+	a := load(t, home, rel)
+	a.Yes = true
+	d := deployment(t, a, nil)
+	s, err := a.Stack("pair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := a.Open(context.Background(), d, s, model.Ref{Unit: "hub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for user, disks := range map[string]string{
+		home:        "~/.cache/disks",                       // the cache under the home: ~/…
+		t.TempDir(): filepath.Join(home, ".cache", "disks"), // elsewhere: as it is
+	} {
+		a.UserHome = user
+		in, err := a.Inputs(hub, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in["ssh_key_file"].V != "~/.ssh/deploy" || in["disk_dir"].V != disks {
+			t.Errorf("home %s: ssh_key_file %v, disk_dir %v (want %s)", user, in["ssh_key_file"].V, in["disk_dir"].V, disks)
+		}
+		if a.SSHKey() != filepath.Join(user, ".ssh", "deploy") {
+			t.Errorf("home %s: this machine's key %s", user, a.SSHKey())
+		}
+	}
+	// A key already under the home directory is named in its ~/ form; one outside it is to move;
+	// ~/.. leaves the home whatever it resolves to.
+	for v, want := range map[string]string{
+		"/home/al/.ssh/k": "set SSH_KEY_FILE=~/.ssh/k, the same file",
+		"keys/k":          "set SSH_KEY_FILE=~/ops/keys/k, the same file",
+		"/srv/k":          "move the key and its .pub under the home directory",
+		"~/../al/k":       "move the key and its .pub under the home directory",
+		"~/.ssh/k.pub":    "the private key the boxes admit, not its .pub: set SSH_KEY_FILE=~/.ssh/k",
+		"/home/al/k.pub":  "set SSH_KEY_FILE=~/k, the same file",
+	} {
+		if _, err := sshKeyFile(v, "/home/al", "/home/al/ops"); err == nil || !strings.Contains(err.Error(), "SSH_KEY_FILE="+v+": "+want) {
+			t.Errorf("%s: %v", v, err)
+		}
+	}
+	// A relative operator's directory is taken from the working directory.
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sshKeyFile("keys/k", filepath.Dir(wd), "ops"); err == nil || !strings.Contains(err.Error(), "set SSH_KEY_FILE=~/"+filepath.Base(wd)+"/ops/keys/k, the same file") {
+		t.Errorf("relative operator's directory: %v", err)
+	}
+	// No home directory known: SSH_KEY_FILE in any form (the default too) is refused, naming HOME.
+	for _, v := range []string{"", "~/.ssh/deploy", "/srv/k", "keys/k"} {
+		if _, err := sshKeyFile(v, "", "/ops"); err == nil || !strings.Contains(err.Error(), "(HOME unset): set HOME") {
+			t.Errorf("%q, no home: %v", v, err)
+		}
+		if v != "" && v[0] != '~' {
+			continue
+		}
+		if got, err := sshKeyFile(v, "/home/al", "/ops"); err != nil || got != cmp.Or(v, "~/.ssh/id_ed25519") {
+			t.Errorf("%q: %q %v", v, got, err)
+		}
+	}
+	writeFile(t, filepath.Join(home, ".env"), string(dotenv)) // none named: the default, as written
+	if a = load(t, home, rel); a.SSHKeyFile != "~/.ssh/id_ed25519" {
+		t.Errorf("default %q", a.SSHKeyFile)
 	}
 }
 

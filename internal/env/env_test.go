@@ -131,3 +131,31 @@ func TestHomeTakesALeadingTildeSlashAlone(t *testing.T) {
 		t.Errorf("no home: %q", got)
 	}
 }
+
+// Tilde writes an absolute path under home as ~/…, anything else as it is: home itself, a sibling
+// sharing home's prefix, a path outside, a relative one, and no home known.
+func TestTildeWritesAPathUnderTheHomeAsTildeSlash(t *testing.T) {
+	t.Parallel()
+	home := filepath.Join(string(filepath.Separator), "home", "al")
+	for in, want := range map[string]string{
+		filepath.Join(home, "ops", ".cache", "disks"): "~/ops/.cache/disks",
+		filepath.Join(home, "d"):                      "~/d",
+		home:                                          home,
+		home + "ice/d":                                home + "ice/d",
+		"/srv/cache/disks":                            "/srv/cache/disks",
+		"ops/.cache":                                  "ops/.cache",
+	} {
+		if got := Tilde(in, home); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	if got := Tilde(filepath.Join(home, "d"), ""); got != filepath.Join(home, "d") {
+		t.Errorf("no home: %q", got)
+	}
+	if got := HomeOf("~/d", home); got != filepath.Join(home, "d") {
+		t.Errorf("HomeOf: %q", got)
+	}
+	if got := HomeOf("~/d", ""); got != "~/d" {
+		t.Errorf("HomeOf, no home: %q", got)
+	}
+}

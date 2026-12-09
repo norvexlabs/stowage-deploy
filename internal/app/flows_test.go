@@ -34,6 +34,7 @@ type flows struct {
 	f     *fake.Fake
 	rel   *releases
 	home  string
+	user  string // the operator's home directory
 	world string
 	mu    sync.Mutex
 	units []*Opened
@@ -51,10 +52,12 @@ func newFlows(t *testing.T) *flows {
 	b, _ := os.ReadFile(filepath.Join(home, ".env"))
 	idf := filepath.Join(t.TempDir(), "keys.txt")
 	writeFile(t, idf, op.String()+"\n")
-	writeFile(t, filepath.Join(home, ".env"), string(b)+"AGE_RECIPIENTS="+op.Recipient().String()+"\nAGE_IDENTITY_FILE="+idf+"\nSSH_KEY_FILE=keys/id\nPUBLIC_ADDRESS=lookup\n")
-	writeFile(t, filepath.Join(home, "keys", "id"), "private")
-	writeFile(t, filepath.Join(home, "keys", "id.pub"), "public")
+	writeFile(t, filepath.Join(home, ".env"), string(b)+"AGE_RECIPIENTS="+op.Recipient().String()+"\nAGE_IDENTITY_FILE="+idf+"\nSSH_KEY_FILE=~/keys/id\nPUBLIC_ADDRESS=lookup\n")
+	user := t.TempDir() // the operator's home directory: SSH_KEY_FILE's ~/
+	writeFile(t, filepath.Join(user, "keys", "id"), "private")
+	writeFile(t, filepath.Join(user, "keys", "id.pub"), "public")
 	a := load(t, home, rel)
+	a.UserHome = user
 	a.Yes = true
 	f := fake.New()
 	a.Remote, a.Taker = f, f
@@ -67,7 +70,7 @@ func newFlows(t *testing.T) *flows {
 		fake.Handoff{Name: "hub-kit", For: "gamma", Ask: []string{"EDGE_ADDRESS"}, Check: true})
 	f.Add("192.0.2.10", "alpha").Describe = fake.Describe("alpha", "alpha", fake.Handoff{Name: "app-kit", For: "beta", Ask: []string{"SIZE"}})
 	f.Add("192.0.2.20", "beta").Describe = fake.Describe("beta", "beta")
-	fl := &flows{t: t, a: a, f: f, rel: rel, home: home, world: filepath.Dir(filepath.Dir(home))}
+	fl := &flows{t: t, a: a, f: f, rel: rel, home: home, user: user, world: filepath.Dir(filepath.Dir(home))}
 	a.onOpen = func(o *Opened) { fl.mu.Lock(); fl.units = append(fl.units, o); fl.mu.Unlock() }
 	return fl
 }
@@ -730,8 +733,8 @@ func (w *writes) PutFrom(ctx context.Context, k string, r io.Reader, n int64) er
 	return w.Store.PutFrom(ctx, k, r, n)
 }
 
-// With AGE_RECIPIENTS set, what the seal after a run could not take — the tool's absolute
-// SSH_KEY_FILE (the seal's own list, every deployment's products included), an absolute
+// With AGE_RECIPIENTS set, what the seal after a run could not take — an SSH_KEY_FILE not ~/…
+// (written after the run loaded .env, which refuses one; named as Load names it), an absolute
 // operator_file key of a product a create opens before recording it — is warned of by create,
 // add, reconfigure, restore and remove before they write anything to the store, each once; none
 // is refused; stop, which seals nothing, says nothing. warnf is this package's: not parallel.
@@ -758,11 +761,10 @@ func TestTheCommandsThatSealWarnBeforeTheyChangeAnythingOfWhatTheSealCouldNotTak
 		t.Fatal(err)
 	}
 	writeFile(t, alpha, strings.Replace(string(d), "env:\n", "env:\n  ALPHA_CA: { var: alpha_ca, file: base64, operator_file: true, optional: true }\n", 1))
-	ssh := "SSH_KEY_FILE=" + filepath.Join(fl.a.Home, "keys", "id") + ": give it relative"
-	pub := "SSH_KEY_FILE=" + filepath.Join(fl.a.Home, "keys", "id.pub") + ": give it relative"
+	ssh := "SSH_KEY_FILE=" + filepath.Join(fl.user, "keys", "id") + ": set SSH_KEY_FILE=~/keys/id, the same file"
 	ca := "ALPHA_CA=/etc/alpha-ca.pem: give it relative"
-	all := []string{ssh, pub, ca}
-	bad := strings.Replace(string(good), "SSH_KEY_FILE=keys/id\n", "SSH_KEY_FILE="+filepath.Join(fl.a.Home, "keys", "id")+"\n", 1) + "ALPHA_CA=/etc/alpha-ca.pem\n"
+	all := []string{ssh, ca}
+	bad := strings.Replace(string(good), "SSH_KEY_FILE=~/keys/id\n", "SSH_KEY_FILE="+filepath.Join(fl.user, "keys", "id")+"\n", 1) + "ALPHA_CA=/etc/alpha-ca.pem\n"
 	for _, c := range []struct {
 		name  string
 		setup func() error

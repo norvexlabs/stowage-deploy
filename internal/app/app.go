@@ -19,6 +19,7 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/mirror"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
+	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
 	"github.com/norvexlabs/stowage-deploy/internal/provider"
 	"github.com/norvexlabs/stowage-deploy/internal/remote"
@@ -34,10 +35,14 @@ const DefaultPrefix = "stowage-deploy"
 // App is stowage-deploy in one operator's directory.
 type App struct {
 	Home, Cache string
-	Env         env.Values
-	P           provider.Provider
-	Store       store.Store
-	Layout      store.Layout
+	// UserHome is the operator's home directory, a ~/ path's (Load refuses to run without one).
+	UserHome string
+	// SSHKeyFile is .env's SSH_KEY_FILE as written (~/…), the default's when it names none.
+	SSHKeyFile string
+	Env        env.Values
+	P          provider.Provider
+	Store      store.Store
+	Layout     store.Layout
 	// LocalState is the directory the states are kept in (STATE_STORE=local), else "".
 	LocalState string
 	// Yes applies without asking.
@@ -73,14 +78,28 @@ type App struct {
 
 // Load reads the operator's .env and opens its cloud and store.
 func Load(home, cache string) (*App, error) {
-	v, err := env.Read(filepath.Join(home, ".env"))
+	name := filepath.Join(home, ".env")
+	data, err := os.ReadFile(name) // read once: the values and SSH_KEY_FILE as written are of one file
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("%s/.env is missing: write it, each key in docs/operations.md (The operator's directory)", home)
 	}
 	if err != nil {
 		return nil, err
 	}
+	v, err := env.Parse(name, data)
+	if err != nil {
+		return nil, err
+	}
 	vals := env.Values(v)
+	raw, err := env.Raw(name, data)
+	if err != nil {
+		return nil, err
+	}
+	user := userHome()
+	key, err := sshKeyFile(raw["SSH_KEY_FILE"], user, home)
+	if err != nil {
+		return nil, err
+	}
 	if err := vals.Require("STATE_PASSPHRASE"); err != nil {
 		return nil, err
 	}
@@ -110,7 +129,7 @@ func Load(home, cache string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Home: home, Cache: cache, Env: vals, P: p, Store: st, LocalState: local, Layout: store.Layout{Prefix: prefix},
+	a := &App{Home: home, Cache: cache, UserHome: user, SSHKeyFile: key, Env: vals, P: p, Store: st, LocalState: local, Layout: store.Layout{Prefix: prefix},
 		Remote: remote.SSH{}, Taker: remote.Ctl{}, Shell: remote.SSH{}, Here: PublicAddress, ReadyTimeout: 10 * time.Minute, ReadyEvery: 10 * time.Second, StreamIdle: StreamIdle, BoxWork: BoxWork,
 		Dial: DialTCP, Mirror: mirror.New(filepath.Join(cache, "mirror"))}
 	if a.Releases, err = a.releases(); err != nil {
@@ -526,7 +545,7 @@ func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs,
 	if src := env.List(a.Env.Get("SSH_SOURCES")); len(src) > 0 {
 		set("ssh_sources", toAny(src))
 	}
-	set("ssh_key_file", a.SSHKey())
+	set("ssh_key_file", a.SSHKeyFile)
 	set("user", a.Env.Or("SSH_USER", "ops"))
 	set("deletion_protection", true)
 	installers := map[string]any{}
@@ -558,7 +577,8 @@ func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs,
 		}
 		set("release_public_key_files", files)
 	}
-	set("disk_dir", filepath.Join(a.Cache, "disks"))
+	// ~/… when it lies there: the module's state keeps it, and another operator's plan sees no change.
+	set("disk_dir", env.Tilde(absolute(filepath.Join(a.Cache, "disks")), a.UserHome))
 	for k, v := range a.P.TFVars() {
 		set(k, v)
 	}
@@ -721,9 +741,46 @@ func (a *App) envInputs(d *model.Descriptor) (unit.Inputs, error) {
 	return in, nil
 }
 
-// SSHKey is the operator's SSH key file.
+// SSHKey is the operator's SSH key file on this machine: SSHKeyFile under UserHome.
 func (a *App) SSHKey() string {
-	return a.path(a.Env.Or("SSH_KEY_FILE", filepath.Join(os.Getenv("HOME"), ".ssh", "id_ed25519")))
+	return env.HomeOf(a.SSHKeyFile, a.UserHome)
+}
+
+// sshKeyFile is SSH_KEY_FILE as .env writes it, the default when empty: a path under the home
+// directory, ~/…, alone, with a home directory known (user); a key already under it (absolute, or
+// relative to the operator's directory dir) is named in its ~/ form. OpenTofu's state keeps it (the
+// install's private_key_file), and a refresh logs in with the state's on whichever operator's
+// machine runs it, each expanding ~/ to its own home, where bootstrap writes the key back: a path
+// of one machine (absolute, or the operator's directory's) would fail on every other.
+func sshKeyFile(v, user, dir string) (string, error) {
+	if v == "" {
+		v = operator.DefaultSSHKey
+	}
+	if user == "" {
+		return "", fmt.Errorf("SSH_KEY_FILE: %s: no home directory is known for the key, written ~/… (HOME unset): set HOME", v)
+	}
+	if r, ok := strings.CutPrefix(v, "~/"); !ok || !filepath.IsLocal(r) {
+		abs := v
+		if !filepath.IsAbs(abs) && !strings.HasPrefix(abs, "~") {
+			abs = absolute(filepath.Join(dir, abs))
+		}
+		if t := env.Tilde(filepath.Clean(abs), user); strings.HasPrefix(t, "~/") && !ok {
+			return "", fmt.Errorf("SSH_KEY_FILE=%s: set SSH_KEY_FILE=%s, the same file written under the home directory: OpenTofu's state keeps the path, and every operator's machine logs in with it from its own home", v, strings.TrimSuffix(t, ".pub"))
+		}
+		return "", fmt.Errorf("SSH_KEY_FILE=%s: move the key and its .pub under the home directory and set SSH_KEY_FILE=~/<path> (bootstrap writes them back there on every operator's machine): OpenTofu's state keeps the path, and every operator's machine logs in with it", v)
+	}
+	if priv, ok := strings.CutSuffix(v, ".pub"); ok {
+		return "", fmt.Errorf("SSH_KEY_FILE=%s: the private key the boxes admit, not its .pub: set SSH_KEY_FILE=%s", v, priv)
+	}
+	return v, nil
+}
+
+// absolute is p made absolute from the working directory, p as it is when that fails.
+func absolute(p string) string {
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return p
 }
 
 func toAny(l []string) []any {

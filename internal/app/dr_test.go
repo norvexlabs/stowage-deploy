@@ -564,14 +564,23 @@ func TestBootstrapNeedsTheStoreAndTheIdentityAlone(t *testing.T) {
 	}
 	fresh := t.TempDir()
 	v := map[string]string{"PROVIDER": "local", "LOCAL_STORE_DIR": fl.a.Env.Get("LOCAL_STORE_DIR"), "AGE_IDENTITY_FILE": fl.a.Env.Get("AGE_IDENTITY_FILE")}
-	if err := Bootstrap(ctx, fresh, v); err != nil {
+	user := t.TempDir() // the second machine's home directory
+	if err := Bootstrap(ctx, fresh, user, v); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{".env", "stacks/staged.yaml", "stacks/pair.yaml", "pins/alpha.env", "pins/gamma.env", "keys/id", "keys/id.pub", "secrets/acme.join"} {
+	for _, f := range []string{".env", "stacks/staged.yaml", "stacks/pair.yaml", "pins/alpha.env", "pins/gamma.env", "secrets/acme.join"} {
 		want, _ := os.ReadFile(filepath.Join(fl.home, f))
 		got, err := os.ReadFile(filepath.Join(fresh, f))
 		if err != nil || !bytes.Equal(got, want) {
 			t.Errorf("%s: %v", f, err)
+		}
+	}
+	// SSH_KEY_FILE (~/keys/id) and its .pub, under the second machine's home.
+	for _, f := range []string{"keys/id", "keys/id.pub"} {
+		want, _ := os.ReadFile(filepath.Join(fl.user, f))
+		got, err := os.ReadFile(filepath.Join(user, f))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("~/%s: %v", f, err)
 		}
 	}
 	if _, err := backup.Parse("x", []byte("{}")); err == nil {

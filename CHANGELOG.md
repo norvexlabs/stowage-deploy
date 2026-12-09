@@ -3,6 +3,23 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.4.0]
+
+### Fixed
+
+- Another operator's machine can plan a deployment that one machine made: the SSH key's path and
+  the disk directory reach the unit's state as `~/…`, never as the creating machine's absolute
+  path, which another machine's refresh failed on (`ssh` could not load that machine's key). A
+  state written before keeps the old path until `reconfigure` is run once from the machine that
+  made the deployment; until then, `stop`, `start` and `remove` take the paths' updates along.
+
+### Changed
+
+- `SSH_KEY_FILE` is written `~/<path>`: a key relative to the operator's directory, absolute or
+  under another user's home is refused at load, naming the `~/` form when the key already lies
+  under the home directory (else: move the key and its `.pub` there), as is a `.pub` (naming the
+  private key beside it), as is any with no home directory known (`HOME` unset).
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

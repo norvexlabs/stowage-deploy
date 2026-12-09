@@ -59,15 +59,15 @@ func (a *App) operatorFiles(ctx context.Context) ([]string, []string, error) {
 			names = append(names, filepath.ToSlash(rel))
 		}
 	}
-	key := raw["SSH_KEY_FILE"]
-	if key == "" {
-		key = operator.DefaultSSHKey
-	}
-	if err := add("SSH_KEY_FILE", key); err != nil {
-		return nil, nil, err
-	}
-	if err := add("SSH_KEY_FILE", key+".pub"); err != nil {
-		return nil, nil, err
+	// SSH_KEY_FILE as Load takes it (~/… alone), its refusal named as Load names it.
+	if key, err := sshKeyFile(raw["SSH_KEY_FILE"], a.UserHome, a.Home); err != nil {
+		bad = append(bad, err)
+	} else {
+		for _, f := range []string{key, key + ".pub"} {
+			if err := add("SSH_KEY_FILE", f); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	for _, k := range env.List(raw["RELEASE_PUBLIC_KEY_FILES"]) {
 		if err := add("RELEASE_PUBLIC_KEY_FILES", k); err != nil {
@@ -202,14 +202,18 @@ func (a *App) SealOperator(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("the operator's files: %w", err)
 	}
-	f := &operator.Files{Dir: a.Home, UserHome: userHome(), Keys: a.keys()}
+	f := &operator.Files{Dir: a.Home, UserHome: a.UserHome, Keys: a.keys()}
 	return f.Seal(ctx, names, patterns)
 }
 
 // Bootstrap makes home an operator's directory again from the store: given the cloud's keys
 // (PROVIDER and its own, STATE_PREFIX) and the operator's age identity (AGE_IDENTITY_FILE) in v,
-// the environment. It needs no .env, descriptor or pin: the archive's manifest names its files.
-func Bootstrap(ctx context.Context, home string, v env.Values) error {
+// the environment. It needs no .env, descriptor or pin: the archive's manifest names its files. A
+// ~/ file is written under user, the user's home directory when "".
+func Bootstrap(ctx context.Context, home, user string, v env.Values) error {
+	if user == "" {
+		user = userHome()
+	}
 	p, err := provider.For(v)
 	if err != nil {
 		return fmt.Errorf("%w — give it in the environment, with the cloud's keys", err)
@@ -219,6 +223,6 @@ func Bootstrap(ctx context.Context, home string, v env.Values) error {
 		return err
 	}
 	a := &App{Home: home, Env: v, P: p, Store: st, Layout: store.Layout{Prefix: v.Or("STATE_PREFIX", DefaultPrefix)}}
-	f := &operator.Files{Dir: home, UserHome: userHome(), Keys: a.keys()}
+	f := &operator.Files{Dir: home, UserHome: user, Keys: a.keys()}
 	return f.Bootstrap(ctx)
 }

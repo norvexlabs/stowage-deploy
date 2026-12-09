@@ -78,9 +78,9 @@ Details:
   `ctl_path` is this machine's. Then `<ctl_path> vm kit take <host> - --kit-code-file /dev/fd/3
   --known-hosts-line … --user … --ssh-key <SSH_KEY_FILE>.pub --no-input`, the kit on stdin and its
   code on fd 3, never in argv or the environment: the ctl's `--ssh-key` takes the public key file
-  and logs in with the private key beside it, `SSH_KEY_FILE`. Before the ctl runs, an
-  `SSH_KEY_FILE` that ends in `.pub` is refused (`set SSH_KEY_FILE=<it without .pub>`), as is one
-  whose path holds `%`, `$`, `"` or `\`, which ssh would read.
+  and logs in with the private key beside it, `SSH_KEY_FILE`. An `SSH_KEY_FILE` that
+  ends in `.pub` is refused at load (`set SSH_KEY_FILE=<it without .pub>`); before the ctl runs, one
+  whose path holds `%`, `$`, `"` or `\`, which ssh would read, is refused.
 - **Kit files** go in the system temp directory (0700 directory, 0600 file), removed after the
   apply.
 - **`kit check`** that cannot reach the box counts as unknown (`2`).
@@ -548,7 +548,7 @@ The tool's `.env` keys:
 | `STATE_DIR` | `STATE_STORE=local`'s directory (default `.state`, the operator directory's when relative); refused with `s3` |
 | `SSH_SOURCES` | the CIDRs the boxes admit SSH from (each written masked, IPv4 `/8` or narrower, IPv6 `/16` or narrower, one at least); every apply gives them |
 | `PUBLIC_ADDRESS` | required by every apply: this machine's address as the boxes see it, which the apply checks `SSH_SOURCES` admits (an apply from elsewhere would shut this machine out of the boxes); `lookup`: asked of `https://1.1.1.1/cdn-cgi/trace` (Cloudflare's resolver, over IPv4, which sees this machine's address) at each apply, a lookup that finds nothing warned of; `none`: not checked. Unset, an apply is refused naming the three; anything else is refused at load |
-| `SSH_KEY_FILE` | the private key the boxes admit (default `~/.ssh/id_ed25519`); its `.pub` beside it |
+| `SSH_KEY_FILE` | the private key the boxes admit, written `~/<path>` (default `~/.ssh/id_ed25519`); its `.pub` beside it. Any other form (relative to the operator's directory, absolute, `~user/…`, leaving the home with `..`) is refused at load, naming its `~/` form when the file already lies under the home directory (`set SSH_KEY_FILE=~/<path>, the same file`), else `move the key and its .pub under the home directory and set SSH_KEY_FILE=~/<path>`; one ending in `.pub` (`set SSH_KEY_FILE=<it without .pub>`); and any, with no home directory known (`HOME` unset): `set HOME` ([Paths in the states](#paths-in-the-states)) |
 | `SSH_USER` | the user on the boxes (default `ops`) |
 | `RELEASE_PUBLIC_KEY_FILES` | required by `release` and by a fetch of a package the cache lost: the release public keys (PEM files, comma-separated, each relative to the operator's directory, absolute or `~/…`; `~/…` with no home directory known, `HOME` unset, is refused: `no home directory is known for its ~/`), the only trust |
 | `REGISTRY_PULL_USER`, `REGISTRY_PULL_PASSWORD` | the registry's pull account (given to `stowage` in a Docker configuration of its own, never an argument; unset: the operator's own Docker login) and to the boxes |
@@ -558,7 +558,7 @@ The tool's `.env` keys:
 | `AGE_IDENTITY_FILE` | the age identity that opens them (default `~/.config/sops/age/keys.txt`) |
 
 With `AGE_RECIPIENTS` set, every file `.env` names that is sealed with the operator's files
-(`SSH_KEY_FILE`, `RELEASE_PUBLIC_KEY_FILES`, a product's `operator_file` key) is written relative to
+(`SSH_KEY_FILE`, always `~/…`; `RELEASE_PUBLIC_KEY_FILES`, a product's `operator_file` key) is written relative to
 the operator's directory, inside it, or as `~/…`, since another machine's `bootstrap` writes the
 files back there. One written otherwise (absolute, or leaving the operator's directory with `..`)
 cannot be sealed: `backup` refuses it (`not backed up: the operator's files …`, naming every such
@@ -566,6 +566,26 @@ key), and the commands that seal after their changes (`create`, `add`, `reconfig
 `remove`) warn of each, before they change anything, then go on: the tool's keys and every recorded
 deployment's products' keys as they begin, a product a `create` makes its first unit of as that
 unit is opened.
+
+### Paths in the states
+
+A unit's state keeps two paths of the operator's machine, and every operator's runs read them
+from it: the SSH key the boxes' installs log in with (the root variable `ssh_key_file`, which a
+refresh uses as the state holds it) and the directory a release's disk is written into
+(`disk_dir`). `ssh_key_file` is given as `.env` writes `SSH_KEY_FILE` (`~/…`), which reads the same
+on every operator's machine: each one's ssh expands it to its own home, where `bootstrap` writes the
+key back. `disk_dir` (`<cache>/disks`) is given as `~/…` when the cache lies under the home
+directory, as it is otherwise; with the cache at another place on another machine (another
+operator's directory, `STOWAGE_DEPLOY_CACHE`), that machine's plans update it in place, which
+reaches no box.
+
+A state written by stowage-deploy 0.3.0 or earlier holds the creating machine's absolute paths:
+another machine's refresh fails (`ssh` cannot load that machine's key). Run `reconfigure <slug>`
+once from the machine that made the deployment: its plan updates the installs'
+`private_key_file` and the disk directory in place (nothing runs on the boxes), and the state
+keeps the new form from then on. `stop` and `start` take those updates too (contract rule 5), and
+`remove` applies them with its protection lift, so a unit stopped before is started as it is. Never
+save another machine's path with `tf … apply -refresh=false`: the first machine then fails instead.
 
 The operator's directory holds secrets in clear: `.env`, the options' operator files (such as a
 generated password, named by the descriptors' `operator_file`; written 0600), the SSH key when it

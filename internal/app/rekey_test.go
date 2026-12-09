@@ -124,7 +124,7 @@ func TestARotatedStatePassphraseIsTakenByRekey(t *testing.T) {
 	}
 	// The sealed .env, as a bootstrap gives it back, holds the new passphrase, and not the old.
 	again := t.TempDir()
-	if err := Bootstrap(ctx, again, env.Values{"PROVIDER": localtest.Name, "LOCAL_STORE_DIR": fl.a.Env.Get("LOCAL_STORE_DIR"),
+	if err := Bootstrap(ctx, again, t.TempDir(), env.Values{"PROVIDER": localtest.Name, "LOCAL_STORE_DIR": fl.a.Env.Get("LOCAL_STORE_DIR"),
 		"AGE_IDENTITY_FILE": fl.a.Env.Get("AGE_IDENTITY_FILE")}); err != nil {
 		t.Fatal(err)
 	}

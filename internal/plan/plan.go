@@ -76,63 +76,112 @@ func (rc ResourceChange) changes() bool {
 	return rc.Mode == "managed" && a != "no-op" && a != "read" && a != ""
 }
 
-// powerAlone is whether the change is a box's install updated in place in its `power` alone, to
-// want (the plan's `power` variable), nothing in it unknown until applied: its record of the
-// power the server is given (rule 5).
-func (rc ResourceChange) powerAlone(want json.RawMessage) bool {
-	return rc.Type == "stowage_vm_install" && sameJSON(want, field(rc.Change.After, "power")) && rc.updatesAlone("power")
+// pathsOnly is whether rc is in a power plan's reach without touching a box (rule 5): its install
+// updated in place in its `power` (to the plan's) and its `private_key_file` (to the plan's
+// `ssh_key_file`, each machine's ~/ form), a seed's ctl_path (the planning machine's installer: the
+// provider plans it at every plan), or a box's terraform_data (one its remake names, the VM
+// module's disk directory) whose input moves to the plan's `disk_dir` (on the planning machine; its
+// output, unknown until applied, follows). A change to a variable the plan does not have is none
+// of these.
+func (p *Plan) pathsOnly(rc ResourceChange, remake map[string]bool) bool {
+	v := func(name string) (json.RawMessage, bool) {
+		js := p.Variables[name].Value
+		return js, len(js) > 0 && string(js) != "null"
+	}
+	switch rc.Type {
+	case "stowage_vm_install":
+		power, okp := v("power")
+		key, okk := v("ssh_key_file")
+		paths := map[string]json.RawMessage{}
+		if okp {
+			paths["power"] = power
+		}
+		if okk {
+			paths["private_key_file"] = key
+		}
+		return len(paths) > 0 && rc.updatesOnly(paths, nil)
+	case "stowage_vm_seed":
+		return rc.updatesOnly(map[string]json.RawMessage{"ctl_path": nil}, nil)
+	case "terraform_data":
+		dir, ok := v("disk_dir")
+		return ok && remake[rc.Address] && rc.updatesOnly(map[string]json.RawMessage{"input": dir}, []string{"output"})
+	}
+	return false
 }
 
-// ctlPathAlone is whether rc updates a stowage_vm_seed in place in its ctl_path alone: the
-// provider plans the installer of the machine planning (another operator's, a cache emptied) at
-// every plan, -refresh=false included. Any seed of the plan, a box's or not: that path names a
-// program on the planning machine and reaches no box.
-func (rc ResourceChange) ctlPathAlone() bool {
-	return rc.Type == "stowage_vm_seed" && rc.updatesAlone("ctl_path")
-}
-
-// updatesAlone is whether rc is an in-place update, nothing in it unknown, that changes key and
-// nothing else.
-func (rc ResourceChange) updatesAlone(key string) bool {
-	if rc.action() != "update" || hasTrue(rc.Change.AfterUnknown) {
+// updatesOnly is whether rc is an in-place update that changes something, each change at one of
+// paths (a dotted path into nested objects) to its value there (nil: any value), present before
+// and after; nothing unknown until applied but the top-level keys of unknown, which are left out of
+// the comparison.
+func (rc ResourceChange) updatesOnly(paths map[string]json.RawMessage, unknown []string) bool {
+	if rc.action() != "update" {
 		return false
 	}
-	var before, after map[string]json.RawMessage
-	if json.Unmarshal(rc.Change.Before, &before) != nil || json.Unmarshal(rc.Change.After, &after) != nil ||
-		before == nil || after == nil || sameJSON(before[key], after[key]) {
-		return false // an update whose key does not change changes something else
-	}
-	delete(before, key)
-	delete(after, key)
-	if len(before) != len(after) {
-		return false
-	}
-	for k, b := range before {
-		a, ok := after[k]
-		if !ok || !sameJSON(a, b) {
+	var u map[string]json.RawMessage
+	if len(rc.Change.AfterUnknown) > 0 {
+		if json.Unmarshal(rc.Change.AfterUnknown, &u) != nil {
 			return false
 		}
 	}
-	return true
-}
-
-// field is the JSON value of key in the object js; nil when js is no object or has none.
-func field(js json.RawMessage, key string) json.RawMessage {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(js, &m) != nil {
-		return nil
+	for k, js := range u {
+		if !slices.Contains(unknown, k) && hasTrue(js) {
+			return false
+		}
 	}
-	return m[key]
+	b, okb := decodeExact(rc.Change.Before)
+	a, oka := decodeExact(rc.Change.After)
+	before, _ := b.(map[string]any)
+	after, _ := a.(map[string]any)
+	if !okb || !oka || before == nil || after == nil {
+		return false
+	}
+	for _, k := range unknown {
+		delete(before, k)
+		delete(after, k)
+	}
+	changed := false
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		keys := strings.Split(path, ".")
+		bv, bok := at(before, keys)
+		av, aok := at(after, keys)
+		if !bok || !aok {
+			if bok != aok {
+				return false // added or taken away: not a value moved
+			}
+			continue
+		}
+		if reflect.DeepEqual(av, bv) {
+			continue
+		}
+		if want := paths[path]; want != nil {
+			if w, ok := decodeExact(want); !ok || !reflect.DeepEqual(w, av) {
+				return false
+			}
+		}
+		parent, _ := at(before, keys[:len(keys)-1])
+		parent.(map[string]any)[keys[len(keys)-1]] = av
+		changed = true
+	}
+	return changed && reflect.DeepEqual(before, after)
 }
 
-// sameJSON is whether two JSON values are equal, whatever their spacing or key order; numbers
-// compared as written (json.Number), never rounded to a float.
-func sameJSON(a, b json.RawMessage) bool {
-	x, okx := decodeExact(a)
-	y, oky := decodeExact(b)
-	return okx && oky && reflect.DeepEqual(x, y)
+// at is the value at keys in v, a path through nested objects, and whether it is there (an empty
+// path is v itself).
+func at(v any, keys []string) (any, bool) {
+	for _, k := range keys {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if v, ok = m[k]; !ok {
+			return nil, false
+		}
+	}
+	return v, true
 }
 
+// decodeExact is a JSON value decoded for comparison: numbers kept as written (json.Number), never
+// rounded to a float; nil for an absent one.
 func decodeExact(js json.RawMessage) (any, bool) {
 	if len(js) == 0 {
 		return nil, true // absent
@@ -837,17 +886,14 @@ func Check(p *Plan, kind Kind, e Expect) (map[string]Box, error) {
 			if servers[rc.Address] && rc.action() == "update" {
 				continue
 			}
-			if rc.powerAlone(p.Variables["power"].Value) { // every install is in a box's remake (rule 4, above)
-				continue
-			}
-			if rc.ctlPathAlone() {
+			if p.pathsOnly(rc, remake) { // every install is in a box's remake (rule 4, above)
 				continue
 			}
 			other = append(other, rc.action()+" "+rc.Address)
 		}
 		if len(other) > 0 {
 			sort.Strings(other)
-			return nil, fmt.Errorf("a power change changes its boxes' servers alone, in place, their installs' power and their seeds' ctl_path (contract rule 5); this plan also does: %s — while the boxes run, apply those first (`reconfigure`); while they are stopped, nothing reaches them: undo the stack or .env changes made since the unit was last applied, start it, then make them again and run `reconfigure`", strings.Join(other, ", "))
+			return nil, fmt.Errorf("a power change changes its boxes' servers alone, in place, their installs' power and the planning machine's paths their states keep (the installs' key file, the seeds' ctl_path, the disk directory) (contract rule 5); this plan also does: %s — while the boxes run, apply those first (`reconfigure`); while they are stopped, nothing reaches them: undo the stack or .env changes made since the unit was last applied, start it, then make them again and run `reconfigure`", strings.Join(other, ", "))
 		}
 	case Restore:
 		allowed := map[string]bool{}

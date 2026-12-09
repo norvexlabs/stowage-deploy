@@ -208,6 +208,60 @@ func TestAPowerPlanMayMoveASeedsCtlPathAlone(t *testing.T) {
 	}
 }
 
+// Rule 5: the paths of the planning machine a state keeps move in a power plan, each to the plan's
+// own variable, nothing else with them: the install's private_key_file (with its power or alone),
+// and the disk directory's terraform_data input (its output unknown until applied) when a box's
+// remake names it. Another value, another attribute, a key taken away, an unknown elsewhere, a
+// plan without the variable, or a terraform_data outside the boxes' remake is refused.
+func TestAPowerPlanMayMoveThePlanningMachinesPaths(t *testing.T) {
+	server := rc("module.hub.cloud_server.vm", "cloud_server", "update")
+	inst := "module.hub.stowage_vm_install.vm"
+	disk := "module.hub.module.core[0].terraform_data.disk_dir[0]"
+	vars := `"variables": {"power": {"value": "off"}, "ssh_key_file": {"value": "~/.ssh/k"}, "disk_dir": {"value": "~/ops/.cache/disks"}}, `
+	noKey := `"variables": {"power": {"value": "off"}, "disk_dir": {"value": "~/ops/.cache/disks"}}, `
+	boxWith := strings.Replace(box, `"module.hub.stowage_vm_seed.vm"]`, `"module.hub.stowage_vm_seed.vm", "`+disk+`"]`, 1)
+	plan := func(vars, change string) []byte {
+		return []byte(`{` + vars + `"resource_changes": [` + server + "," + change + `], "output_changes": {"boxes": {"actions": ["update"], "after": {"hub": ` + boxWith + `}, "after_unknown": {}}}}`)
+	}
+	data := func(address, before, after, unknown string) string {
+		return `{"mode": "managed", "address": "` + address + `", "type": "terraform_data", "change": {"actions": ["update"], "before": ` + before + `, "after": ` + after + `, "after_unknown": ` + unknown + `}}`
+	}
+	// The provider's flattened VM install: power and private_key_file at the top, beside host and user.
+	old := `{"host": "192.0.2.10", "user": "ops", "power": "on", "private_key_file": "/home/alice/.ssh/k"}`
+	moved := `{"host": "192.0.2.10", "user": "ops", "power": "off", "private_key_file": "~/.ssh/k"}`
+	dirOld := `{"input": "/home/alice/ops/.cache/disks", "output": "/home/alice/ops/.cache/disks", "id": "x"}`
+	dirNew := `{"input": "~/ops/.cache/disks", "id": "x"}`
+	for name, change := range map[string]string{
+		"key and power": installChange(inst, "update", old, moved, `{}`),
+		"key alone":     installChange(inst, "update", strings.Replace(old, `"on"`, `"off"`, 1), moved, `{}`),
+		"disk_dir":      data(disk, dirOld, dirNew, `{"output": true}`),
+	} {
+		if _, err := Check(mustParse(t, plan(vars, change)), Power, Expect{}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, c := range map[string][2]string{
+		"another key":           {vars, installChange(inst, "update", old, strings.Replace(moved, "~/.ssh/k", "~/.ssh/other", 1), `{}`)},
+		"key and user":          {vars, installChange(inst, "update", old, strings.Replace(moved, `"ops"`, `"root"`, 1), `{}`)},
+		"key, a new unknown":    {vars, installChange(inst, "update", old, moved, `{"status": true}`)},
+		"key taken away":        {vars, installChange(inst, "update", old, `{"host": "192.0.2.10", "user": "ops", "power": "off"}`, `{}`)},
+		"key to null, no var":   {noKey, installChange(inst, "update", old, `{"host": "192.0.2.10", "user": "ops", "power": "off", "private_key_file": null}`, `{}`)},
+		"key to null, null var": {`"variables": {"power": {"value": "off"}, "ssh_key_file": {"value": null}}, `, installChange(inst, "update", old, `{"host": "192.0.2.10", "user": "ops", "power": "off", "private_key_file": null}`, `{}`)},
+		"dir to null, null var": {`"variables": {"power": {"value": "off"}, "disk_dir": {"value": null}}, `, data(disk, dirOld, `{"input": null, "id": "x"}`, `{"output": true}`)},
+		"no ssh_key_file var":   {noKey, installChange(inst, "update", old, moved, `{}`)},
+		"another dir":           {vars, data(disk, dirOld, `{"input": "~/elsewhere", "id": "x"}`, `{"output": true}`)},
+		"dir and id":            {vars, data(disk, dirOld, `{"input": "~/ops/.cache/disks", "id": "y"}`, `{"output": true}`)},
+		"dir, id unknown":       {vars, data(disk, dirOld, `{"input": "~/ops/.cache/disks"}`, `{"output": true, "id": true}`)},
+		"no disk_dir var":       {`"variables": {"power": {"value": "off"}}, `, data(disk, dirOld, dirNew, `{"output": true}`)},
+		"output alone":          {vars, data(disk, dirOld, `{"input": "/home/alice/ops/.cache/disks", "id": "x"}`, `{"output": true}`)},
+		"not a box's":           {vars, data("terraform_data.marker", dirOld, dirNew, `{"output": true}`)},
+	} {
+		if _, err := Check(mustParse(t, plan(c[0], c[1])), Power, Expect{}); err == nil || !strings.Contains(err.Error(), "rule 5") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
 // Rule 7: a restore replaces what remake names and destroys nothing else (the reserved address,
 // its record).
 func TestARestorePlanDestroysNothingOutsideRemake(t *testing.T) {

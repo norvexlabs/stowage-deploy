@@ -28,6 +28,12 @@ func Read(path string) (map[string]string, error) {
 	return parse(f.Name(), bufio.NewScanner(f), home)
 }
 
+// Parse parses a dotenv's content as Read does, a leading ~/ the home directory's.
+func Parse(name string, data []byte) (map[string]string, error) {
+	home, _ := os.UserHomeDir()
+	return parse(name, bufio.NewScanner(bytes.NewReader(data)), home)
+}
+
 // Raw parses a dotenv's content as Read does, a leading ~/ kept as written: what a value says,
 // wherever the file is read.
 func Raw(name string, data []byte) (map[string]string, error) {
@@ -102,11 +108,33 @@ func Home(p string) string {
 	return homes(p, home)
 }
 
+// HomeOf is p, a leading ~/ home's (home non-empty), else p as it is.
+func HomeOf(p, home string) string {
+	if home == "" {
+		return p
+	}
+	return homes(p, home)
+}
+
 func homes(p, home string) string {
 	if r, ok := strings.CutPrefix(p, "~/"); ok {
 		return filepath.Join(home, r)
 	}
 	return p
+}
+
+// Tilde is p as ~/… when it lies under home (an absolute path, home non-empty), else p as it is:
+// the form a path takes where another operator's machine reads it, each expanding ~/ to its own
+// home.
+func Tilde(p, home string) string {
+	if home == "" || !filepath.IsAbs(p) {
+		return p
+	}
+	rel, err := filepath.Rel(home, p)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return p
+	}
+	return "~/" + filepath.ToSlash(rel)
 }
 
 // List is a comma-separated value, each item trimmed, empty ones dropped.
