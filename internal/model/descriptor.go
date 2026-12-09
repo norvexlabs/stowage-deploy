@@ -68,6 +68,9 @@ type Descriptor struct {
 	Identity      map[string]string   `yaml:"identity"`
 	ClosedPorts   map[string][]int    `yaml:"closed_ports"`
 	Handoffs      map[string]Handoff  `yaml:"handoffs"`
+	// Stacks are the stacks the product offers, each a stack file's content under its name:
+	// `init` writes them to stacks/<name>.yaml.
+	Stacks map[string]yaml.Node `yaml:"stacks"`
 }
 
 // EnvKey maps a .env key to a root variable.
@@ -78,6 +81,8 @@ type EnvKey struct {
 	Optional     bool     `yaml:"optional"`
 	OperatorFile bool     `yaml:"operator_file"`
 	With         []string `yaml:"with"`
+	// Description is the key's meaning, written above it in the .env `init` makes.
+	Description string `yaml:"description"`
 }
 
 // Option is a create (and reconfigure) option mapped to a root variable.
@@ -267,6 +272,27 @@ func ParseDescriptor(name string, data []byte) (*Descriptor, error) {
 	return &d, nil
 }
 
+// Stack is the descriptor's stack name as a stack file's content, checked as one (its `stack`
+// the name it is given under).
+func (d *Descriptor) Stack(name string) ([]byte, error) {
+	n, ok := d.Stacks[name]
+	if !ok {
+		return nil, fmt.Errorf("stacks: no stack %s", name)
+	}
+	b, err := yaml.Marshal(&n)
+	if err != nil {
+		return nil, fmt.Errorf("stacks.%s: %w", name, err)
+	}
+	st, err := ParseStack("stacks."+name, b)
+	if err != nil {
+		return nil, err
+	}
+	if st.Stack != name {
+		return nil, fmt.Errorf("stacks.%s: its stack is %q, not %s", name, st.Stack, name)
+	}
+	return b, nil
+}
+
 // Boxes is the product's boxes, sorted: those it has installers for.
 func (d *Descriptor) Boxes() []string {
 	var out []string
@@ -303,6 +329,16 @@ func (d *Descriptor) Validate() error {
 	bad := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
 	if d.Format != 1 {
 		bad("format: %d, this stowage-deploy reads format 1", d.Format)
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.Stacks)) {
+		if _, err := d.Stack(name); err != nil {
+			bad("%v", err)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(d.Env)) {
+		if strings.ContainsAny(d.Env[k].Description, "\n\r") {
+			bad("env.%s.description: one line", k)
+		}
 	}
 	if !productRe.MatchString(d.Product) {
 		bad("product: %q is not a product name (lower-case letters, digits, dashes)", d.Product)

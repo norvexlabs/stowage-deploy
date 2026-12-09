@@ -21,6 +21,16 @@ func fakeStowage(t *testing.T) (bin, dir string) {
 	dir = t.TempDir()
 	bin = filepath.Join(dir, "stowage")
 	script := `#!/bin/sh
+if [ "$1" = capabilities ]; then
+  echo "$1" >> "` + dir + `/caps"
+  case "$FAKE_CAPS" in
+    old) echo 'stowage: unknown command "capabilities" for "stowage"' >&2; exit 1 ;;
+    broken) echo "cannot read the configuration" >&2; exit 1 ;;
+    "") printf '{"format":1,"stowage_version":"0.62.0","capabilities":["release-discovery"]}' ;;
+    *) printf '%s' "$FAKE_CAPS" ;;
+  esac
+  exit 0
+fi
 printf '%s\n' "$@" > "` + dir + `/args"
 if [ -n "$DOCKER_CONFIG" ]; then
   stat -c %a "$DOCKER_CONFIG" > "` + dir + `/mode"
@@ -56,7 +66,7 @@ func TestStowageIsRunWithTheKeysAndThePullAccountOutOfItsArguments(t *testing.T)
 		t.Fatalf("%+v %v", r, err)
 	}
 	args, _ := os.ReadFile(filepath.Join(dir, "args"))
-	want := "resolve\nr.example:5000/p/notes-installer\n2.0.0\n--key\n/k/a.pub\n--key\n/k/b.pub\n--channel\nstable\n--revision\n3\n--registry-ca\n/k/ca.pem\n--json\n"
+	want := "resolve\nr.example:5000/p/notes-installer\n2.0.0\n--channel\nstable\n--revision\n3\n--key\n/k/a.pub\n--key\n/k/b.pub\n--registry-ca\n/k/ca.pem\n--json\n"
 	if string(args) != want {
 		t.Fatalf("args:\n%s", args)
 	}
@@ -83,7 +93,7 @@ func TestStowageIsRunWithTheKeysAndThePullAccountOutOfItsArguments(t *testing.T)
 		t.Fatalf("%+v %v", r, err)
 	}
 	args, _ = os.ReadFile(filepath.Join(dir, "args"))
-	if string(args) != "fetch\nr.example/p/notes-installer\n2.0.0\nopentofu\n"+out+"\n--key\n/k/a.pub\n--key\n/k/b.pub\n--allow-yanked\n--registry-ca\n/k/ca.pem\n--json\n" {
+	if string(args) != "fetch\nr.example/p/notes-installer\n2.0.0\nopentofu\n"+out+"\n--allow-yanked\n--key\n/k/a.pub\n--key\n/k/b.pub\n--registry-ca\n/k/ca.pem\n--json\n" {
 		t.Fatalf("args:\n%s", args)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "config")); err == nil {
@@ -166,5 +176,89 @@ func TestStowagesRefusalsAndBadAnswers(t *testing.T) {
 	}
 	if _, err := (&CLI{Bin: filepath.Join(t.TempDir(), "nostowage"), Keys: []string{"k"}}).Resolve(context.Background(), w); err == nil || !strings.Contains(err.Error(), "STOWAGE in .env") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A stowage naming no release-discovery, or without the capabilities command, is refused before it
+// is run for a release, naming the Stowage to install; the check runs once per CLI.
+func TestAStowageWithoutReleaseDiscoveryIsRefused(t *testing.T) {
+	for caps, want := range map[string]string{
+		"old": "names no release-discovery capability (stowage capabilities): stowage-deploy needs Stowage 0.62.0 or later",
+		`{"format":1,"stowage_version":"0.70.0","capabilities":["other"]}`: "names no release-discovery capability",
+		`{"format":2,"capabilities":["release-discovery"]}`:                "answer format 2",
+	} {
+		bin, dir := fakeStowage(t)
+		t.Setenv("FAKE_CAPS", caps)
+		t.Setenv("FAKE_EXIT", "0")
+		t.Setenv("FAKE_OUT", answer(`,"installer":"r.example/p/notes-installer@sha256:`+sum+`"`))
+		c := &CLI{Bin: bin, Keys: []string{"/k/a.pub"}}
+		if _, err := c.Resolve(context.Background(), Want{Repo: "r.example/p/notes-installer", Version: "2.0.0"}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", caps, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "args")); err == nil {
+			t.Errorf("%s: resolve was run", caps)
+		}
+	}
+	bin, dir := fakeStowage(t)
+	t.Setenv("FAKE_CAPS", "")
+	c := &CLI{Bin: bin, Keys: []string{"/k/a.pub"}}
+	for range 2 {
+		if _, err := c.Resolve(context.Background(), Want{Repo: "r.example/p/notes-installer", Version: "2.0.0"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "caps")); string(b) != "capabilities\n" {
+		t.Errorf("capabilities asked %q", b)
+	}
+	// A run that could not answer is no answer: said as it failed, and asked again next time.
+	bin, dir = fakeStowage(t)
+	c = &CLI{Bin: bin, Keys: []string{"/k/a.pub"}}
+	t.Setenv("FAKE_CAPS", "broken")
+	if _, err := c.Resolve(context.Background(), Want{Repo: "r.example/p/notes-installer", Version: "2.0.0"}); err == nil || !strings.Contains(err.Error(), "cannot read the configuration") || strings.Contains(err.Error(), "0.62.0") {
+		t.Errorf("broken: %v", err)
+	}
+	t.Setenv("FAKE_CAPS", "")
+	if _, err := c.Resolve(context.Background(), Want{Repo: "r.example/p/notes-installer", Version: "2.0.0"}); err != nil {
+		t.Errorf("asked again: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "caps")); string(b) != "capabilities\ncapabilities\n" {
+		t.Errorf("capabilities asked %q", b)
+	}
+}
+
+// After runs resolve --after with the channel, the keys and --json, and reads its list; latest
+// takes the version the answer names; the changelog is read.
+func TestAfterAndLatest(t *testing.T) {
+	bin, dir := fakeStowage(t)
+	t.Setenv("FAKE_CAPS", "")
+	t.Setenv("FAKE_EXIT", "0")
+	c := &CLI{Bin: bin, Keys: []string{"/k/a.pub"}, CA: "/k/ca.pem"}
+	t.Setenv("FAKE_OUT", `{"format":1,"name":"notes","channel":"stable","after":"1.0.0","releases":[{"version":"1.2.0","revision":2,"yanked":false,"changelog":"fixed"},{"version":"1.3.0","revision":1,"yanked":true}]}`)
+	l, err := c.After(context.Background(), "r.example/p/notes-installer", "stable", "1.0.0")
+	if err != nil || len(l.Releases) != 2 || l.Releases[0].Changelog != "fixed" || !l.Releases[1].Yanked || l.Releases[1].Version != "1.3.0" {
+		t.Fatalf("%+v %v", l, err)
+	}
+	args, _ := os.ReadFile(filepath.Join(dir, "args"))
+	if want := "resolve\nr.example/p/notes-installer\n--after\n1.0.0\n--channel\nstable\n--key\n/k/a.pub\n--registry-ca\n/k/ca.pem\n--json\n"; string(args) != want {
+		t.Errorf("args %q", args)
+	}
+	for out, want := range map[string]string{
+		`{"format":1,"channel":"beta","after":"1.0.0","releases":[]}`:                              "lists beta after",
+		`{"format":1,"channel":"stable","after":"1.0.0","releases":[{"version":"","revision":1}]}`: `lists "" revision 1`,
+		`{"format":2}`: "answer format 2",
+	} {
+		t.Setenv("FAKE_OUT", out)
+		if _, err := c.After(context.Background(), "r.example/p/notes-installer", "stable", "1.0.0"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", out, err)
+		}
+	}
+	t.Setenv("FAKE_OUT", answer(`,"installer":"r.example/p/notes-installer@sha256:`+sum+`","changelog":"notes"`))
+	r, err := c.Resolve(context.Background(), Want{Repo: "r.example/p/notes-installer", Version: Latest, Channel: "stable"})
+	if err != nil || r.Release.Version != "2.0.0" || r.Changelog != "notes" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	// Any other version must be the one answered.
+	if _, err := c.Resolve(context.Background(), Want{Repo: "r.example/p/notes-installer", Version: "1.0.0", Channel: "stable"}); err == nil {
+		t.Error("another version taken")
 	}
 }

@@ -1,4 +1,5 @@
 // Package stowagecli runs Stowage's operator-side commands, `stowage resolve` and `stowage fetch`
+// (once `stowage capabilities` names what stowage-deploy reads)
 // (Stowage's machine interface): a release taken by its signature alone, with the operator's
 // release keys, and its OpenTofu package unpacked by the digest its signed manifest names.
 package stowagecli
@@ -16,8 +17,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Format is the machine interface's format this package reads.
@@ -37,7 +40,38 @@ type Release struct {
 	Installer string `json:"installer,omitempty"`
 	// OpenTofu is the OpenTofu package by digest (fetch's; resolve's when the release has one).
 	OpenTofu string `json:"opentofu,omitempty"`
+	// Changelog is resolve's: the release's section of its project's changelog ("": none).
+	Changelog string `json:"changelog,omitempty"`
 }
+
+// Latest is the version word that asks for the channel's latest release (Want.Version; the
+// channel is then required).
+const Latest = "latest"
+
+// Listed is one release of `stowage resolve --after`'s list.
+type Listed struct {
+	Version   string `json:"version"`
+	Revision  int    `json:"revision"`
+	Yanked    bool   `json:"yanked"`
+	Changelog string `json:"changelog,omitempty"`
+}
+
+// List is `stowage resolve --after`: the channel's releases after a version, in the order of
+// the release's scheme, each signed by a release key.
+type List struct {
+	Name     string   `json:"name"`
+	Channel  string   `json:"channel"`
+	After    string   `json:"after"`
+	Releases []Listed `json:"releases"`
+}
+
+// Capability is the name `stowage capabilities` gives for what stowage-deploy reads of it: resolve's
+// latest, --after and changelog. A stowage without it is refused before it is run for anything.
+const Capability = "release-discovery"
+
+// MinStowage is the first Stowage release naming Capability, for the refusal's fix only: a version
+// is never compared.
+const MinStowage = "0.62.0"
 
 // Want is the release asked for: the installer repository, the version, and the channel and
 // revision when known ("" and 0: Stowage's choice, the one channel holding it and its latest
@@ -55,6 +89,8 @@ type Releases interface {
 	// Fetch unpacks the release's OpenTofu package into dir, which must not exist (its parent
 	// must). On any failure dir is not made.
 	Fetch(ctx context.Context, w Want, dir string) (*Release, error)
+	// After lists the releases of repo on channel after version, each signed by a release key.
+	After(ctx context.Context, repo, channel, version string) (*List, error)
 }
 
 // CLI is the stowage binary, with the operator's keys, registry CA and pull account.
@@ -70,6 +106,10 @@ type CLI struct {
 	User, Pass string
 	// TempDir is where that configuration is written ("": the system's).
 	TempDir string
+
+	capsMu   sync.Mutex
+	capsDone bool  // a definite answer: capable, or a stowage that is not
+	capsErr  error // that answer's refusal (nil: capable)
 }
 
 // Refused is a release Stowage refused (exit 3): its reason and fix are the message.
@@ -117,14 +157,88 @@ var (
 	dockerHosts = regexp.MustCompile(`^[^/\s]+$`)
 )
 
+// After runs `stowage resolve <repo> --after <version> --channel <channel> --json`.
+func (c *CLI) After(ctx context.Context, repo, channel, version string) (*List, error) {
+	what := fmt.Sprintf("stowage resolve %s --after %s", repo, version)
+	b, err := c.exec(ctx, what, []string{"resolve", repo, "--after", version, "--channel", channel}, repo)
+	if err != nil {
+		return nil, err
+	}
+	if err := format(what, b); err != nil {
+		return nil, err
+	}
+	var l List
+	if err := json.Unmarshal(b, &l); err != nil {
+		return nil, fmt.Errorf("%s: %v", what, err)
+	}
+	if l.Channel != channel || l.After != version {
+		return nil, fmt.Errorf("%s: its answer lists %s after %q", what, l.Channel, l.After)
+	}
+	for _, r := range l.Releases {
+		if r.Version == "" || r.Revision < 1 {
+			return nil, fmt.Errorf("%s: its answer lists %q revision %d", what, r.Version, r.Revision)
+		}
+	}
+	return &l, nil
+}
+
+// Capabilities checks that the stowage run names Capability (`stowage capabilities --json`),
+// refusing one that does not, or has no such command, naming the Stowage to install. A definite
+// answer is kept for the CLI's later runs; a failure (a run that could not answer) is asked again.
+func (c *CLI) Capabilities(ctx context.Context) error {
+	c.capsMu.Lock()
+	defer c.capsMu.Unlock()
+	if c.capsDone {
+		return c.capsErr
+	}
+	definite, err := c.capabilities(ctx)
+	if definite {
+		c.capsDone, c.capsErr = true, err
+	}
+	return err
+}
+
+// capabilities is whether its answer is definite (capable, or a stowage that is not), and it.
+func (c *CLI) capabilities(ctx context.Context) (bool, error) {
+	bin := c.bin()
+	old := fmt.Errorf("%s names no %s capability (stowage capabilities): stowage-deploy needs Stowage %s or later: install it (or set STOWAGE in .env to one)", bin, Capability, MinStowage)
+	cmd := exec.CommandContext(ctx, bin, "capabilities", "--json")
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &limited{w: &out}, &limited{w: &errb}
+	err := cmd.Run()
+	var ee *exec.ExitError
+	switch {
+	case errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist):
+		return false, fmt.Errorf("no %s (not on PATH, or no such file): stowage-deploy takes releases with Stowage's `stowage` %s or later (STOWAGE in .env names another)", bin, MinStowage)
+	case errors.As(err, &ee) && ee.ExitCode() == 1 && strings.Contains(errb.String(), `unknown command "capabilities"`):
+		return true, old // a stowage without the command
+	case err != nil:
+		return false, fmt.Errorf("%s capabilities: %v: %s", bin, err, strings.TrimSpace(errb.String()))
+	}
+	if err := format(bin+" capabilities", out.Bytes()); err != nil {
+		return true, err
+	}
+	var caps struct {
+		Capabilities []string `json:"capabilities"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &caps); err != nil {
+		return true, fmt.Errorf("%s capabilities: %v", bin, err)
+	}
+	if !slices.Contains(caps.Capabilities, Capability) {
+		return true, old
+	}
+	return true, nil
+}
+
+func (c *CLI) bin() string {
+	if c.Bin == "" {
+		return "stowage"
+	}
+	return c.Bin
+}
+
 func (c *CLI) run(ctx context.Context, verb string, w Want, extra []string) (*Release, error) {
-	if len(c.Keys) == 0 {
-		return nil, errNoKeys
-	}
 	args := append([]string{verb, w.Repo, w.Version}, extra...)
-	for _, k := range c.Keys {
-		args = append(args, "--key", k)
-	}
 	if w.Channel != "" {
 		args = append(args, "--channel", w.Channel)
 	}
@@ -134,18 +248,34 @@ func (c *CLI) run(ctx context.Context, verb string, w Want, extra []string) (*Re
 	if w.AllowYanked {
 		args = append(args, "--allow-yanked")
 	}
+	b, err := c.exec(ctx, fmt.Sprintf("stowage %s %s %s", verb, w.Repo, w.Version), args, w.Repo)
+	if err != nil {
+		return nil, err
+	}
+	return parse(verb, w, b)
+}
+
+// exec runs stowage with args, the release keys, the registry's CA and --json (the pull account
+// in a Docker configuration for repo's host), once Capabilities holds: its standard output, a
+// refusal (exit 3) as Refused.
+func (c *CLI) exec(ctx context.Context, what string, args []string, repo string) ([]byte, error) {
+	if len(c.Keys) == 0 {
+		return nil, errNoKeys
+	}
+	if err := c.Capabilities(ctx); err != nil {
+		return nil, err
+	}
+	for _, k := range c.Keys {
+		args = append(args, "--key", k)
+	}
 	if c.CA != "" {
 		args = append(args, "--registry-ca", c.CA)
 	}
 	args = append(args, "--json")
-	bin := c.Bin
-	if bin == "" {
-		bin = "stowage"
-	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(ctx, c.bin(), args...)
 	cmd.Env = os.Environ()
 	if c.User != "" {
-		dir, err := c.dockerConfig(w.Repo)
+		dir, err := c.dockerConfig(repo)
 		if err != nil {
 			return nil, err
 		}
@@ -159,31 +289,40 @@ func (c *CLI) run(ctx context.Context, verb string, w Want, extra []string) (*Re
 	var ee *exec.ExitError
 	switch {
 	case errors.As(err, &ee) && ee.ExitCode() == 3:
-		return nil, &Refused{Msg: fmt.Sprintf("stowage %s %s %s refused it: %s", verb, w.Repo, w.Version, msg)}
+		return nil, &Refused{Msg: fmt.Sprintf("%s refused it: %s", what, msg)}
 	case errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist):
-		return nil, fmt.Errorf("no %s (not on PATH, or no such file): stowage-deploy takes releases with Stowage's `stowage` (STOWAGE in .env names another)", bin)
+		return nil, fmt.Errorf("no %s (not on PATH, or no such file): stowage-deploy takes releases with Stowage's `stowage` (STOWAGE in .env names another)", c.bin())
 	case err != nil:
-		return nil, fmt.Errorf("stowage %s %s %s: %v: %s", verb, w.Repo, w.Version, err, msg)
+		return nil, fmt.Errorf("%s: %v: %s", what, err, msg)
 	}
-	return parse(verb, w, out.Bytes())
+	return out.Bytes(), nil
 }
 
-// parse reads the one object resolve and fetch print, its format first.
-func parse(verb string, w Want, b []byte) (*Release, error) {
+// format checks the answer's machine-interface format.
+func format(what string, b []byte) error {
 	var f struct {
 		Format int `json:"format"`
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("stowage %s %s %s: its answer is not JSON: %v", verb, w.Repo, w.Version, err)
+		return fmt.Errorf("%s: its answer is not JSON: %v", what, err)
 	}
 	if f.Format != Format {
-		return nil, fmt.Errorf("stowage %s %s %s: answer format %d, this stowage-deploy reads format %d (a newer Stowage: upgrade stowage-deploy)", verb, w.Repo, w.Version, f.Format, Format)
+		return fmt.Errorf("%s: answer format %d, this stowage-deploy reads format %d (a newer Stowage: upgrade stowage-deploy)", what, f.Format, Format)
+	}
+	return nil
+}
+
+// parse reads the one object resolve and fetch print, its format first. Asked for Latest, the
+// release's own version is the answer.
+func parse(verb string, w Want, b []byte) (*Release, error) {
+	if err := format(fmt.Sprintf("stowage %s %s %s", verb, w.Repo, w.Version), b); err != nil {
+		return nil, err
 	}
 	var r Release
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, fmt.Errorf("stowage %s %s %s: %v", verb, w.Repo, w.Version, err)
 	}
-	if r.Release.Version != w.Version || r.Release.Revision < 1 || r.Channel == "" || !signedByRe.MatchString(r.SignedBy) {
+	if (r.Release.Version != w.Version && (w.Version != Latest || r.Release.Version == "")) || r.Release.Revision < 1 || r.Channel == "" || !signedByRe.MatchString(r.SignedBy) {
 		return nil, fmt.Errorf("stowage %s %s %s: its answer names %s revision %d on %q signed by %q", verb, w.Repo, w.Version, r.Release.Version, r.Release.Revision, r.Channel, r.SignedBy)
 	}
 	if (w.Channel != "" && r.Channel != w.Channel) || (w.Revision > 0 && r.Release.Revision != w.Revision) {

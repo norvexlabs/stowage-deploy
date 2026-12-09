@@ -15,7 +15,7 @@ import (
 
 // Pin is a product's pins/<product>.env: the release its units are made at and upgraded to. Its
 // OpenTofu package (the roots) and its installers come from one signed release and always go
-// together. `release` writes it; nothing else does.
+// together. `pin` writes it; nothing else does.
 type Pin struct {
 	Product string `json:"-"`
 	// From is the installer repository whose release ships the product's OpenTofu package
@@ -67,7 +67,7 @@ func ReadPin(home, product string) (*Pin, error) {
 	path := PinPath(home, product)
 	v, err := env.Read(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no release of %s pinned (%s): stowage-deploy release %s <version> --from <prefix>/<name>-installer", product, path, product)
+		return nil, fmt.Errorf("no release of %s pinned (%s): stowage-deploy pin %s <version> --from <prefix>/<name>-installer", product, path, product)
 	}
 	if err != nil {
 		return nil, err
@@ -96,7 +96,7 @@ func ReadPin(home, product string) (*Pin, error) {
 		case strings.HasPrefix(k, "INSTALLER_"):
 			p.Installers[strings.TrimPrefix(k, "INSTALLER_")] = val
 		case k == "REPO" || k == "REF":
-			return nil, fmt.Errorf("%s: %s: a pin written when releases came from git; pin the release again: stowage-deploy release %s <version> --from <prefix>/<name>-installer", path, k, product)
+			return nil, fmt.Errorf("%s: %s: a pin written when releases came from git; pin it again: stowage-deploy pin %s <version> --from <prefix>/<name>-installer", path, k, product)
 		default:
 			return nil, fmt.Errorf("%s: unknown key %s (%s)", path, k, pinKeys)
 		}
@@ -197,7 +197,7 @@ func (p *Pin) Write(home string) error {
 		return err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Written by stowage-deploy release %s %s: the release its units are made at and upgraded to.\n", p.Product, p.Version)
+	fmt.Fprintf(&b, "# Written by stowage-deploy pin %s %s: the release its units are made at and upgraded to.\n", p.Product, p.Version)
 	fmt.Fprintf(&b, "# Its OpenTofu package and its installers come from one signed release: they always go together.\n")
 	fmt.Fprintf(&b, "PRODUCT=%s\nFROM=%s\nVERSION=%s\nREVISION=%d\nCHANNEL=%s\nOPENTOFU=%s\nSIGNED_BY=%s\n",
 		p.Product, p.From, p.Version, p.Revision, p.Channel, p.OpenTofu, p.SignedBy)

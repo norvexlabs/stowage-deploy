@@ -8,7 +8,7 @@ roots:
 installers:
   hub: alpha-hub-installer
 env:
-  ALPHA_TOKEN: { var: alpha_token, secret: true }
+  ALPHA_TOKEN: { var: alpha_token, secret: true, description: the token alpha's hub joins with }
 create_options:
   size: { var: size, one_of: [small, large] }
 templates:
@@ -25,3 +25,9 @@ handoffs:
     instance: app
     answers:
       SIZE: { option: size }
+stacks:
+  solo:
+    format: 1
+    stack: solo
+    units:
+      hub: { product: alpha }

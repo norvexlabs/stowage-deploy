@@ -427,13 +427,13 @@ func TestAPinsUnknownKeyOrBadDigestIsRefused(t *testing.T) {
 			t.Errorf("%s: taken", name)
 		}
 	}
-	if _, err := ReadPin(t.TempDir(), "alpha"); err == nil || !strings.Contains(err.Error(), "stowage-deploy release alpha <version> --from") {
+	if _, err := ReadPin(t.TempDir(), "alpha"); err == nil || !strings.Contains(err.Error(), "stowage-deploy pin alpha <version> --from") {
 		t.Fatalf("no pin: %v", err)
 	}
 	home := t.TempDir()
 	os.MkdirAll(filepath.Join(home, "pins"), 0o755)
 	os.WriteFile(PinPath(home, "alpha"), []byte("PRODUCT=alpha\nREPO=https://example.net/a.git\nREF=v1\n"), 0o644)
-	if _, err := ReadPin(home, "alpha"); err == nil || !strings.Contains(err.Error(), "when releases came from git; pin the release again") {
+	if _, err := ReadPin(home, "alpha"); err == nil || !strings.Contains(err.Error(), "when releases came from git; pin it again") {
 		t.Fatalf("a git pin: %v", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
@@ -122,13 +123,13 @@ func drCmds(ctx context.Context) []*cobra.Command {
 			},
 		},
 		{
-			Use: "release <product> <version> [--from <prefix>/<name>-installer] [--channel C]", Short: "fetch a release's OpenTofu package and pin it with its installers, signatures checked", DisableFlagParsing: true,
+			Use: "pin <product> <version> [--from <prefix>/<name>-installer] [--channel C]", Short: "fetch a release's OpenTofu package and pin it with its installers, signatures checked", DisableFlagParsing: true,
 			RunE: func(_ *cobra.Command, in []string) error {
 				p, err := parseArgs(in, nil, nil)
 				if err != nil {
 					return err
 				}
-				var o app.ReleaseOpts
+				var o app.PinOpts
 				if o.From, err = p.take("from"); err != nil {
 					return err
 				}
@@ -136,13 +137,116 @@ func drCmds(ctx context.Context) []*cobra.Command {
 					return err
 				}
 				if len(p.pos) != 2 || len(p.flags) > 0 {
-					return fmt.Errorf("usage: stowage-deploy release <product> <version> [--from <prefix>/<name>-installer] [--channel C]")
+					return fmt.Errorf("usage: stowage-deploy pin <product> <version> [--from <prefix>/<name>-installer] [--channel C]")
 				}
 				a, err := loadFlows()
 				if err != nil {
 					return err
 				}
-				return a.Release(ctx, p.pos[0], p.pos[1], o)
+				return a.Pin(ctx, p.pos[0], p.pos[1], o)
+			},
+		},
+		{
+			Use: "init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C]", Short: "a new operator's directory: the release keys, the first pin, .env with every key explained, the product's stacks", DisableFlagParsing: true,
+			RunE: func(_ *cobra.Command, in []string) error {
+				p, err := parseArgs(in, nil, nil)
+				if err != nil {
+					return err
+				}
+				var o app.InitOpts
+				for _, f := range []struct {
+					name string
+					to   *string
+				}{{"from", &o.From}, {"channel", &o.Channel}, {"version", &o.Version}, {"cloud", &o.Cloud}} {
+					if *f.to, err = p.take(f.name); err != nil {
+						return err
+					}
+				}
+				o.Keys = p.flags["key"]
+				delete(p.flags, "key")
+				if len(p.pos) != 1 || len(p.flags) > 0 || o.From == "" {
+					return fmt.Errorf("usage: stowage-deploy init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C]")
+				}
+				h := home()
+				user, _ := os.UserHomeDir()
+				return app.Init(ctx, h, cache(h), user, p.pos[0], o)
+			},
+		},
+		{
+			Use: "doctor", Short: "checks the operator's directory before anything is made: each failure with its fix", Args: cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error {
+				return doctor(ctx, app.DoctorOpts{Releases: true, Pins: true}, false)
+			},
+		},
+		{
+			Use: "releases <product>", Short: "the releases after the product's pin on its channel, signed, in the release scheme's order", DisableFlagParsing: true,
+			RunE: func(_ *cobra.Command, in []string) error {
+				p, err := parseArgs(in, nil, nil)
+				if err != nil {
+					return err
+				}
+				if len(p.pos) != 1 || len(p.flags) > 0 {
+					return fmt.Errorf("usage: stowage-deploy releases <product>")
+				}
+				h := home()
+				a, err := app.LoadReleases(h, cache(h))
+				if err != nil {
+					return err
+				}
+				n, err := a.Newer(ctx, p.pos[0])
+				if err != nil {
+					return err
+				}
+				fmt.Printf("%s  pinned %s (revision %d) on %s\n", ui.Bold(n.Pin.Product), n.Pin.Version, n.Pin.Revision, n.Pin.Channel)
+				if n.Revision != 0 {
+					fmt.Printf("  %s (revision %d)  %s\n", n.Pin.Version, n.Revision, ui.Yellow("the pinned version's latest revision: stowage-deploy pin "+n.Pin.Product+" "+n.Pin.Version))
+				}
+				for _, r := range n.Releases {
+					mark := ""
+					if r.Yanked {
+						mark = "  " + ui.Yellow("yanked")
+					}
+					fmt.Printf("  %s (revision %d)%s\n", r.Version, r.Revision, mark)
+				}
+				if len(n.Releases) == 0 {
+					fmt.Println(ui.Dim("  nothing after the pin"))
+				}
+				return nil
+			},
+		},
+		{
+			Use: "changelog <product> [<version>] [--to V]", Short: "the changelog from the product's pin to the latest (or to V), or of one version, from its signed releases", DisableFlagParsing: true,
+			RunE: func(_ *cobra.Command, in []string) error {
+				p, err := parseArgs(in, nil, nil)
+				if err != nil {
+					return err
+				}
+				to, err := p.take("to")
+				if err != nil {
+					return err
+				}
+				if len(p.pos) < 1 || len(p.pos) > 2 || len(p.flags) > 0 {
+					return fmt.Errorf("usage: stowage-deploy changelog <product> [<version>] [--to V]")
+				}
+				version := ""
+				if len(p.pos) == 2 {
+					version = p.pos[1]
+				}
+				h := home()
+				a, err := app.LoadReleases(h, cache(h))
+				if err != nil {
+					return err
+				}
+				sections, err := a.Changelog(ctx, p.pos[0], version, to)
+				if err != nil {
+					return err
+				}
+				if len(sections) == 0 {
+					ui.Say("%s: nothing after its pin", p.pos[0])
+					return nil
+				}
+				app.PrintSections(os.Stdout, sections)
+				return nil
 			},
 		},
 		{
@@ -192,4 +296,29 @@ func drCmds(ctx context.Context) []*cobra.Command {
 			},
 		},
 	}
+}
+
+// doctor runs app.Doctor on the operator's directory with o's checks (dev: a development run,
+// whose stowage and release-key failures are warned of, not failed: a pinned product beside it
+// still needs them), printing each check, and fails naming how many failed.
+func doctor(ctx context.Context, o app.DoctorOpts, dev bool) error {
+	h := home()
+	failed := 0
+	for _, c := range app.Doctor(ctx, h, cache(h), nil, o) {
+		switch {
+		case c.Err != nil && dev && (c.Name == "stowage" || c.Name == "release keys"):
+			ui.Warn("%s: %v", c.Name, c.Err)
+		case c.Err != nil:
+			failed++
+			ui.Fail("%s: %v", c.Name, c.Err)
+		case c.Detail != "":
+			ui.Ok("%s: %s", c.Name, c.Detail)
+		default:
+			ui.Ok("%s", c.Name)
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("doctor: %d check(s) failed: fix each as it says, then run stowage-deploy doctor again", failed)
+	}
+	return nil
 }

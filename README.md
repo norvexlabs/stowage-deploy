@@ -38,8 +38,9 @@ signed release (`stowage fetch`), reads the boxes the roots make through their `
 On the operator's machine:
 
 - [OpenTofu](https://opentofu.org) 1.13 or later (`tofu` on the path);
-- Stowage's `stowage` 0.58.1 or later, for `stowage resolve` and `stowage fetch` (`STOWAGE` in
-  `.env` names another binary);
+- Stowage's `stowage` 0.62.0 or later, for `stowage resolve` and `stowage fetch`: one whose
+  `stowage capabilities` names `release-discovery`, refused otherwise, naming the release to
+  install (`STOWAGE` in `.env` names another binary);
 - `ssh` (OpenSSH), and `gpg` and `gpgv` (GnuPG) for the OpenTofu providers a root needs from GitHub
   ([The provider mirror](docs/operations.md#the-provider-mirror));
 - a cloud account: Scaleway, or a TrueNAS SCALE host or a vCenter with an S3-compatible store
@@ -72,8 +73,11 @@ directory](docs/operations.md#the-operators-directory)), `stacks/` and `pins/`; 
 it from the working directory up (or `STOWAGE_DEPLOY_HOME`).
 
 ```sh
-stowage-deploy release alpha 1.0.0 --from registry.example/acme/alpha-installer   # pins/alpha.env
-stowage-deploy create acme --stack pair      # the stack's units, in order, handoffs between them
+stowage-deploy init alpha --from registry.example/acme/alpha-installer --key release.pub --cloud truenas
+                                             # keys/, pins/alpha.env, .env with every key explained, the product's stacks
+$EDITOR .env                                 # fill the empty keys
+stowage-deploy doctor                        # each check, each failure with its fix
+stowage-deploy create acme --stack pair      # doctor first, then the stack's units, in order, handoffs between them
 stowage-deploy check acme
 stowage-deploy backup acme
 ```
@@ -84,10 +88,12 @@ Each command is described in [operations.md](docs/operations.md#commands).
 
 | Command | What it does |
 |---|---|
+| `init`, `doctor` | a new operator's directory for a product (its release keys, its first pin, `.env` with every key explained, the product's stacks); every check before anything is made, each failure with its fix (`create` runs it first) |
 | `create`, `add`, `remove` | a deployment, an optional unit or an instance of a repeated one (its options, its release inputs: `--input`); removed in reverse order |
 | `reconfigure`, `credentials` | later values and changed options; the `.env` credentials given again |
 | `rekey` | every state written again with a new `STATE_PASSPHRASE` (the old one as `STATE_PASSPHRASE_OLD`) |
-| `release`, `upgrade` | choose, then apply: `release` fetches a product's release, checks its signature and pins it by digest, the one pin every deployment of the product is made and upgraded at (no deployment touched); `upgrade` moves a deployment's units to it, a backup set first ([Updating a deployment](docs/operations.md#updating-a-deployment)) |
+| `releases`, `changelog` | what is newer than a product's pin on its channel, signed, a yanked one marked; the changelog from the pin to the latest (or `--to` a version), or of one version |
+| `pin`, `upgrade` | choose, then apply (`pin` prints the changelog from the current pin first): `pin` fetches a product's release, checks its signature and pins it by digest, the one pin every deployment of the product is made and upgraded at (no deployment touched); `upgrade` moves a deployment's units to it, a backup set first ([Updating a deployment](docs/operations.md#updating-a-deployment)) |
 | `stop`, `start` | power, per unit |
 | `check` | per box: `status --json`, the descriptor's check, closed ports, kits |
 | `backup`, `backup import`, `restore` | one set of every box's backup; a set made from backups taken elsewhere; a deployment restored from a set, addresses kept (`create --from-set`: one made from a set) |
@@ -103,6 +109,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 
 | Document | What it holds |
 |---|---|
+| [docs/guide.md](docs/guide.md) | the operator's guide: first steps, daily backups, disaster recovery, upgrades, disconnected sites |
 | [docs/operations.md](docs/operations.md) | the commands, handoffs, the provider mirror, the store, the clouds, the operator's directory, releases and pins |
 | [docs/contract.md](docs/contract.md) | what a product's root module must do to be run as a unit |
 | [docs/descriptor.md](docs/descriptor.md) | a product's `stowage-deploy.yaml` |

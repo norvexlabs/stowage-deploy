@@ -305,3 +305,7 @@ func TestADevCopyIsNamedByItsOwnContent(t *testing.T) {
 		t.Fatalf("left: %v", left)
 	}
 }
+
+func (f *fake) After(context.Context, string, string, string) (*stowagecli.List, error) {
+	return nil, errors.New("not listed")
+}

@@ -3,6 +3,33 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.5.0]
+
+### Added
+
+- `init <product> --from … --key …`: a new operator's directory in one step: the release key kept
+  under `keys/`, the product's first release pinned (the channel's latest unless `--version`),
+  `.env` written with every key the tool, the cloud and the product need, each under its meaning,
+  and the stacks the product offers written under `stacks/`.
+- `doctor`: every check before anything is made, each failure with its fix: `stowage` and
+  OpenTofu, `.env` complete, each pin still signed by a release key (the keys' fingerprints shown),
+  the store reachable and honouring conditional writes, this machine within `SSH_SOURCES`, the age
+  identity opening what is sealed. `create` runs it first.
+- `releases <product>`: what is newer than the pin on its channel, signed, a yanked one marked.
+- `changelog <product> [<version>] [--to V]`: the changelog from the pin to the latest (or to V),
+  or one version's; `pin` prints it before it moves the pin.
+- A product's descriptor may offer stacks (`stacks:`) and explain its `.env` keys
+  (`description:`), which `init` writes.
+- The operator's guide (`docs/guide.md`): first steps, daily backups, disaster recovery, upgrades,
+  disconnected sites.
+
+### Changed
+
+- `release` is renamed `pin`: it chooses the release a product's deployments are made and upgraded
+  at, and writes `pins/<product>.env`.
+- Stowage 0.62.0 or later is needed: a `stowage` whose `stowage capabilities` does not name
+  `release-discovery` is refused before it is run, naming the release to install.
+
 ## [0.4.0] - 2026-12-09
 
 ### Fixed

@@ -29,7 +29,7 @@ func TestEveryDocumentedCommandIsRegistered(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"create", "add", "remove", "reconfigure", "credentials", "release", "upgrade", "stop", "start",
+	for _, name := range []string{"create", "add", "remove", "reconfigure", "credentials", "init", "doctor", "releases", "changelog", "pin", "upgrade", "stop", "start",
 		"check", "backup", "restore", "adopt", "list", "show", "logs", "tf", "ssh", "templates", "bootstrap"} {
 		if !have[name] {
 			t.Errorf("%s is not registered", name)
@@ -113,7 +113,7 @@ func TestACommandLineIsReadWithAProductsOptions(t *testing.T) {
 
 // -h or --help to a command that reads its own flags prints that command's help, and succeeds.
 func TestHelpOfACommandThatReadsItsOwnFlags(t *testing.T) {
-	for _, args := range [][]string{{"adopt", "--help"}, {"release", "-h"}, {"tf", "--help"}, {"ssh", "-h"}} {
+	for _, args := range [][]string{{"adopt", "--help"}, {"pin", "-h"}, {"tf", "--help"}, {"ssh", "-h"}} {
 		root := newRoot()
 		root.SetArgs(args)
 		r, w, err := os.Pipe() // a command's help is printed on standard error

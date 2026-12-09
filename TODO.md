@@ -17,13 +17,8 @@ here (CLAUDE.md); a done item is deleted.
   machine that last applied, and a key could stay in the operator's directory (`SSH_KEY_FILE` is
   `~/…` alone until then).
 
-## Stowage additions
-
-- **Release discovery from the registry alone** (asked of Stowage: `resolve --json` giving the
-  release's changelog, `resolve … latest`, a signed list of the releases after a version in its
-  scheme's order, no project needed). Unblocks `stowage-deploy releases <product>` (what is newer
-  than the pin), `stowage-deploy changelog <product> [<version>] [--to V]` (default: the pin to
-  the latest) and `release` printing the changelog from the current pin before it pins.
+- **The demo GIF** (`docs/img/demo.gif`) shows `release`, now `pin`: `docs/demo/record.sh` records
+  it again on a throwaway TrueNAS VM (a live run, asked first).
 
 ## Must
 
@@ -37,23 +32,9 @@ here (CLAUDE.md); a done item is deleted.
   `restore`, `backup`, `rekey` and `adopt` across clouds; a box reaching another cloud's box for a
   handoff (`SSH_SOURCES`, `PUBLIC_ADDRESS` per cloud).
 
-## A first start, smooth
-
-1. **`stowage-deploy init <product> --from P --key release.pub`**: the first `release`; `.env`
-   written with every key it needs (the tool's, the cloud's, each the descriptor's `env` names),
-   each with its meaning, secrets left empty; a default stack; never over an existing file.
-2. **A default stack in the product's package**: the descriptor may declare `stacks:`, which
-   `init` writes.
-3. **`stowage-deploy doctor`**, before anything is made, says each failure and its fix: tools and
-   versions (`stowage`, `tofu`), `.env` complete, the registry and buckets reachable (conditional
-   writes for the state lock), DNS token scope, this machine within `SSH_SOURCES`, the age
-   identity opens the sealed files, the release key's fingerprint. `create` runs it first.
-4. **A minimum `stowage`** named by each release of stowage-deploy, an older one refused naming
-   the fix.
-5. **An operator's guide** (`docs/guide.md`): first steps, daily backups from cron, disaster
-   recovery (`restore`, `bootstrap`, what to keep offline), upgrades, disconnected sites.
-
 ## Later
+
+- **`doctor`: the DNS token's scope**, once stowage-deploy holds a DNS token (none today).
 
 - **Adding or removing an age recipient**: a command seals the operator archive and the backup
   identity again for the new `AGE_RECIPIENTS`.

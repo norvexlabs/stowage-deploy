@@ -373,7 +373,7 @@ func TestAPackageIsFetchedAgainWhenTheCacheLostIt(t *testing.T) {
 	if _, err := a.Open(context.Background(), d, s, model.Ref{Unit: "hub"}); err == nil || !strings.Contains(err.Error(), "which a working copy would leave out: refused") {
 		t.Fatalf("got %v", err)
 	}
-	if err := a.Release(context.Background(), "alpha", "2026.12.3", ReleaseOpts{}); err == nil || !strings.Contains(err.Error(), "which a working copy would leave out: refused") {
+	if err := a.Pin(context.Background(), "alpha", "2026.12.3", PinOpts{}); err == nil || !strings.Contains(err.Error(), "which a working copy would leave out: refused") {
 		t.Fatalf("a package holding a state pinned: %v", err)
 	}
 }

@@ -688,7 +688,7 @@ func TestAnUpgradeMakingARepeatedUnitTakeAKeptSecretIsRefused(t *testing.T) {
 	rb, _ := os.ReadFile(filepath.Join(dir, "local", "main.tf"))
 	writeFile(t, filepath.Join(dir, "local", "main.tf"), string(rb)+"\nvariable \"hub_key\" {\n  type      = string\n  sensitive = true\n  default   = null\n}\n")
 	fl.rel.publish("alpha", "2026.12.4")
-	if err := fl.a.Release(ctx, "alpha", "2026.12.4", ReleaseOpts{}); err != nil {
+	if err := fl.a.Pin(ctx, "alpha", "2026.12.4", PinOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := fl.a.Upgrade(ctx, []string{"acme"}, UpgradeOpts{}); err == nil || !strings.Contains(err.Error(), "unit relay is repeated, and its root takes --hub-key") {

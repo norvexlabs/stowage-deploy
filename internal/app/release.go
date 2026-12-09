@@ -20,8 +20,8 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/unit"
 )
 
-// ReleaseOpts is what release is given beside the product and version.
-type ReleaseOpts struct {
+// PinOpts is what pin is given beside the product and version.
+type PinOpts struct {
 	// From is the installer repository whose release ships the product's OpenTofu package
 	// (<prefix>/<name>-installer; its current pin's when not given).
 	From string
@@ -29,11 +29,11 @@ type ReleaseOpts struct {
 	Channel string
 }
 
-// Release pins a product's release: its OpenTofu package fetched (stowage fetch: the release's
+// Pin pins a product's release: its OpenTofu package fetched (stowage fetch: the release's
 // signature checked with the operator's keys) into the cache, its descriptor read there, each
 // box's installer resolved by its signature (stowage resolve), the providers its roots need mirrored; then pins/<product>.env written, and nothing
 // else.
-func (a *App) Release(ctx context.Context, product, version string, o ReleaseOpts) error {
+func (a *App) Pin(ctx context.Context, product, version string, o PinOpts) error {
 	if err := model.ValidVersion(version); err != nil {
 		return err
 	}
@@ -41,7 +41,7 @@ func (a *App) Release(ctx context.Context, product, version string, o ReleaseOpt
 	if from == "" {
 		cur, err := model.ReadPin(a.Home, product)
 		if err != nil {
-			return fmt.Errorf("%w (a first release names --from <prefix>/<name>-installer)", err)
+			return fmt.Errorf("%w (a first pin names --from <prefix>/<name>-installer)", err)
 		}
 		from = cur.From
 	}
@@ -50,6 +50,9 @@ func (a *App) Release(ctx context.Context, product, version string, o ReleaseOpt
 	}
 	if a.Releases == nil {
 		return fmt.Errorf("no stowage to take the release with")
+	}
+	if err := a.pinChangelog(ctx, product, from, o.Channel, version); err != nil {
+		return err
 	}
 	dir, r, err := roots.Fetch(ctx, a.Releases, a.Cache, stowagecli.Want{Repo: from, Version: version, Channel: o.Channel})
 	if err != nil {
@@ -89,7 +92,8 @@ func (a *App) Release(ctx context.Context, product, version string, o ReleaseOpt
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		if c, _, _ := strings.Cut(k, "/"); c == a.P.Name() {
+		// No cloud opened (init): the first run mirrors its root's providers.
+		if c, _, _ := strings.Cut(k, "/"); a.P != nil && c == a.P.Name() {
 			if err := a.ensureProviders(ctx, dir, d.Roots[k]); err != nil {
 				return err
 			}
@@ -281,15 +285,15 @@ func (a *App) comesAfter(ctx context.Context, b plan.Box, p *model.Pin) error {
 	case u.Target.Version != p.Version:
 		return fmt.Errorf("%s-stow updates --version %s answered %s", b.ShortName, p.Version, u.Target.Version)
 	case u.Follows != "":
-		return fmt.Errorf("it follows the channel %s, the pin is on %s: release the version from %s (release --channel %s)", u.Follows, p.Channel, u.Follows, u.Follows)
+		return fmt.Errorf("it follows the channel %s, the pin is on %s: pin the version from %s (pin --channel %s)", u.Follows, p.Channel, u.Follows, u.Follows)
 	case u.NoInstaller:
-		return fmt.Errorf("%s on %s was published without the installer its upgrade fetches: release another version", p.Version, p.Channel)
+		return fmt.Errorf("%s on %s was published without the installer its upgrade fetches: pin another version", p.Version, p.Channel)
 	case u.LeftByRollback:
-		return fmt.Errorf("it went back from %s on %s (a rollback), and does not upgrade to it again: release a new revision or a later version", p.Version, p.Channel)
+		return fmt.Errorf("it went back from %s on %s (a rollback), and does not upgrade to it again: pin a new revision or a later version", p.Version, p.Channel)
 	case !u.Available:
-		return fmt.Errorf("%s on %s is no upgrade of %s, the release it runs, as its installer answers (not after it, yanked, or without what the box needs): an upgrade never moves back; release a later version", p.Version, p.Channel, runs)
+		return fmt.Errorf("%s on %s is no upgrade of %s, the release it runs, as its installer answers (not after it, yanked, or without what the box needs): an upgrade never moves back; pin a later version", p.Version, p.Channel, runs)
 	case u.Target.Revision != p.Revision:
-		return fmt.Errorf("the latest revision of %s on %s is %d, the pin's %d: release the version again", p.Version, p.Channel, u.Target.Revision, p.Revision)
+		return fmt.Errorf("the latest revision of %s on %s is %d, the pin's %d: pin the version again", p.Version, p.Channel, u.Target.Revision, p.Revision)
 	}
 	return nil
 }

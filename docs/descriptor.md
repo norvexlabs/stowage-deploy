@@ -27,6 +27,7 @@ env:                             # .env key → root variable
     optional: false              # true: the key may be empty or absent
     operator_file: false         # true: the file is sealed with the operator's files (bootstrap brings it back)
     with: [<KEY>]                # optional: given together, or not at all
+    description: <text>          # optional, one line: the key's meaning, written above it in the .env init makes
 
 create_options:                  # create's options (and reconfigure's) → root variables
   <option>:
@@ -77,10 +78,18 @@ handoffs:                        # per handoff of an issuing release (describe -
     instance: <text>             # optional: the instance name the handoff asks for
     answers:                     # each question describe --json lists for it
       <KEY>: { output: <boxes.<box>.<field>> } | { option: <option> } | { value: <text> }
+
+stacks:                          # optional: the stacks the product offers, which init writes to stacks/<name>.yaml
+  <name>:                        # a stack file's content (stack.md), its `stack` this name
+    format: 1
+    stack: <name>
+    units: { <unit>: { product: <name> } }
 ```
 
 ## Rules
 
+- Each of `stacks` is a stack as [stack.md](stack.md) checks it, its `stack` the name it is under;
+  an `env` key's `description` is one line.
 - No option is named `description`, `inputs` or `input`.
 - An option is a list, a map, or neither. A map's keys and values are not empty and hold no `,` or
   `=`; a key given twice in one command is refused. `prefix` and `one_of` check each value of a

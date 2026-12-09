@@ -375,13 +375,13 @@ func TestReleaseAndUpgrade(t *testing.T) {
 	fl.rel.publish("alpha", "2026.12.4")
 	d2 := "sha256:" + strings.Repeat("c", 64)
 	fl.rel.installers[registryPrefix+"/alpha-hub-installer:2026.12.4"] = d2
-	if err := fl.a.Release(ctx, "alpha", "2026.12.5", ReleaseOpts{}); err == nil || !strings.Contains(err.Error(), "no such version") {
+	if err := fl.a.Pin(ctx, "alpha", "2026.12.5", PinOpts{}); err == nil || !strings.Contains(err.Error(), "no such version") {
 		t.Fatalf("a release that is not there pinned: %v", err)
 	}
-	if err := fl.a.Release(ctx, "beta", "2026.12.4", ReleaseOpts{From: fromOf("alpha")}); err == nil || !strings.Contains(err.Error(), "the descriptor of alpha, not beta") {
+	if err := fl.a.Pin(ctx, "beta", "2026.12.4", PinOpts{From: fromOf("alpha")}); err == nil || !strings.Contains(err.Error(), "the descriptor of alpha, not beta") {
 		t.Fatalf("another product's package pinned: %v", err)
 	}
-	if err := fl.a.Release(ctx, "alpha", "2026.12.4", ReleaseOpts{}); err != nil {
+	if err := fl.a.Pin(ctx, "alpha", "2026.12.4", PinOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	pin, err := model.ReadPin(fl.home, "alpha")
@@ -395,7 +395,7 @@ func TestReleaseAndUpgrade(t *testing.T) {
 	// An installer whose release names another package than the one fetched is refused: a pin's
 	// package and installers come from one release.
 	fl.rel.packages[registryPrefix+"/alpha-hub-installer:2026.12.4"] = packageOf("alpha", "2026.12.9")
-	if err := fl.a.Release(ctx, "alpha", "2026.12.4", ReleaseOpts{}); err == nil || !strings.Contains(err.Error(), "box hub: "+registryPrefix+"/alpha-hub-installer 2026.12.4 revision 1 names the package "+packageOf("alpha", "2026.12.9")+", not "+packageOf("alpha", "2026.12.4")) {
+	if err := fl.a.Pin(ctx, "alpha", "2026.12.4", PinOpts{}); err == nil || !strings.Contains(err.Error(), "box hub: "+registryPrefix+"/alpha-hub-installer 2026.12.4 revision 1 names the package "+packageOf("alpha", "2026.12.9")+", not "+packageOf("alpha", "2026.12.4")) {
 		t.Fatalf("got %v", err)
 	}
 	delete(fl.rel.packages, registryPrefix+"/alpha-hub-installer:2026.12.4")
@@ -403,7 +403,7 @@ func TestReleaseAndUpgrade(t *testing.T) {
 	fl.rel.mu.Lock()
 	fl.rel.resolved, fl.rel.revision = nil, 3
 	fl.rel.mu.Unlock()
-	if err := fl.a.Release(ctx, "alpha", "2026.12.4", ReleaseOpts{From: registryPrefix + "/alpha-hub-installer"}); err != nil {
+	if err := fl.a.Pin(ctx, "alpha", "2026.12.4", PinOpts{From: registryPrefix + "/alpha-hub-installer"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(fl.rel.resolved, ","); got != registryPrefix+"/alpha-hub-installer 2026.12.4 r3 stable" {
@@ -412,14 +412,14 @@ func TestReleaseAndUpgrade(t *testing.T) {
 	fl.rel.mu.Lock()
 	fl.rel.revision = 1
 	fl.rel.mu.Unlock()
-	if err := fl.a.Release(ctx, "alpha", "2026.12.4", ReleaseOpts{From: fromOf("alpha")}); err != nil {
+	if err := fl.a.Pin(ctx, "alpha", "2026.12.4", PinOpts{From: fromOf("alpha")}); err != nil {
 		t.Fatal(err)
 	}
-	for o, want := range map[ReleaseOpts]string{
-		{}:                                 "a first release names --from <prefix>/<name>-installer",
+	for o, want := range map[PinOpts]string{
+		{}:                                 "a first pin names --from <prefix>/<name>-installer",
 		{From: "registry.example/p/delta"}: "is not an installer repository",
 	} {
-		if err := fl.a.Release(ctx, "delta", "2026.12.4", o); err == nil || !strings.Contains(err.Error(), want) {
+		if err := fl.a.Pin(ctx, "delta", "2026.12.4", o); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%+v: %v", o, err)
 		}
 	}
@@ -779,7 +779,7 @@ func TestAnUpgradeNeedsTheNewReleaseAlone(t *testing.T) {
 	ctx := context.Background()
 	fl.createPair("acme")
 	fl.rel.publish("alpha", "2026.12.4")
-	if err := fl.a.Release(ctx, "alpha", "2026.12.4", ReleaseOpts{}); err != nil {
+	if err := fl.a.Pin(ctx, "alpha", "2026.12.4", PinOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	old := fl.dep("acme").Units["hub"].Pin

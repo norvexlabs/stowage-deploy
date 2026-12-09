@@ -162,7 +162,7 @@ func (a *App) Import(ctx context.Context, slug string, o ImportOpts) (_ string, 
 			return "", fmt.Errorf("--box %s/%s: %s: its last object, %s, names no release (<name>-<profile>-<time>-<version>-r<revision>.pgdump.age or .manifest.age): not a backup run's archive", k, ib.Box, ib.Archive, last)
 		}
 		if v != u.Pin.Version || rev != u.Pin.Revision {
-			return "", fmt.Errorf("--box %s/%s: the backup was taken at %s; %s is pinned at %s: a box is made again at its backup's release (stowage-deploy release %s %s)", k, ib.Box, releaseName(v, rev), su.Product, releaseName(u.Pin.Version, u.Pin.Revision), su.Product, v)
+			return "", fmt.Errorf("--box %s/%s: the backup was taken at %s; %s is pinned at %s: a box is made again at its backup's release (stowage-deploy pin %s %s)", k, ib.Box, releaseName(v, rev), su.Product, releaseName(u.Pin.Version, u.Pin.Revision), su.Product, v)
 		}
 		sealed, err := os.ReadFile(a.argPath(ib.Export))
 		if err != nil {

@@ -256,8 +256,8 @@ grep -q '^AGE_RECIPIENTS=age1' "$OP/.env" || fail "no age recipient in .env"
 { docker run --rm --entrypoint cat "$VHS" /etc/passwd | awk -F: -v u="$(id -u)" '$3 != u' && printf 'operator:x:%d:%d:operator:%s:/bin/bash\n' "$(id -u)" "$(id -g)" "$OP"; } >"$WORK/passwd" ||
 	fail "the recorder's passwd"
 
-step "rehearse the first command, unrecorded: release 1.0.0 in the recorder (its pin removed after)"
-in_box stowage-deploy release notes 1.0.0 --from "$SITE/notes-installer" >"$WORK/rehearse.log" 2>&1 || { cat "$WORK/rehearse.log"; fail "release 1.0.0, rehearsed"; }
+step "rehearse the first command, unrecorded: pin 1.0.0 in the recorder (its pin removed after)"
+in_box stowage-deploy pin notes 1.0.0 --from "$SITE/notes-installer" >"$WORK/rehearse.log" 2>&1 || { cat "$WORK/rehearse.log"; fail "pin 1.0.0, rehearsed"; }
 rm "$OP/pins/notes.env" || fail "the rehearsal's pin"
 
 step "record (an hour or more: the VM's first install, a backup, its upgrade, its removal)"
@@ -271,8 +271,8 @@ fi
 
 step "check what the recording shows"
 log=$OP/out/tape.log
-for c in "stowage-deploy release notes 1.0.0 --from $SITE/notes-installer" "stowage-deploy create $SLUG -t demo --address $DEMO_ADDRESS" \
-	"stowage-deploy check $SLUG" "stowage-deploy backup $SLUG" "stowage-deploy release notes 1.0.1" "stowage-deploy upgrade $SLUG" \
+for c in "stowage-deploy pin notes 1.0.0 --from $SITE/notes-installer" "stowage-deploy create $SLUG -t demo --address $DEMO_ADDRESS" \
+	"stowage-deploy check $SLUG" "stowage-deploy backup $SLUG" "stowage-deploy pin notes 1.0.1" "stowage-deploy upgrade $SLUG" \
 	"stowage-deploy show $SLUG" "stowage-deploy remove $SLUG" "stowage-deploy list"; do
 	grep -qxF $'0\t'"$c" "$log" || { cat "$log"; fail "\`$c\` did not run at the prompt, or did not exit 0"; }
 done

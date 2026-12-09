@@ -26,12 +26,19 @@ var machineFiles = map[string]struct {
 	typ    any
 	absent []string
 }{
-	"describe":   {typ: describe{}},
-	"status-vm":  {typ: statusDoc{}},
-	"kit-create": {typ: kitAnswer{}},
-	"resolve":    {typ: stowagecli.Release{}},
-	"fetch":      {typ: stowagecli.Release{}, absent: []string{".installer"}},
-	"updates":    {typ: updatesDoc{}},
+	"describe":      {typ: describe{}},
+	"status-vm":     {typ: statusDoc{}},
+	"kit-create":    {typ: kitAnswer{}},
+	"resolve":       {typ: stowagecli.Release{}},
+	"fetch":         {typ: stowagecli.Release{}, absent: []string{".installer", ".changelog"}},
+	"updates":       {typ: updatesDoc{}},
+	"resolve-after": {typ: stowagecli.List{}},
+	"capabilities":  {typ: capabilitiesDoc{}},
+}
+
+// capabilitiesDoc is what stowagecli reads of `stowage capabilities --json`.
+type capabilitiesDoc struct {
+	Capabilities []string `json:"capabilities"`
 }
 
 // Every key stowage-deploy reads is one Stowage prints, with a value of the type it reads: a key
@@ -165,7 +172,7 @@ func TestTheOrderIsTheInstallersWithItsReason(t *testing.T) {
 		`{"current":{"version":"1.0","revision":1},"target":{"version":"2.0","revision":3},"available":true}`:                          "the latest revision of 2.0 on stable is 3, the pin's 2",
 		`{"current":{"version":"1.0","revision":1},"target":{"version":"2.0","revision":2},"available":true}`:                          "",
 		`{"current":{"version":"3.0","revision":1},"target":{"version":"2.0","revision":2},"available":false}`:                         "2.0 on stable is no upgrade of 3.0 revision 1, the release it runs",
-		`{"current":{"version":"1.0","revision":1},"target":{"version":"2.0","revision":2},"available":false,"follows":"beta"}`:        "it follows the channel beta, the pin is on stable: release the version from beta",
+		`{"current":{"version":"1.0","revision":1},"target":{"version":"2.0","revision":2},"available":false,"follows":"beta"}`:        "it follows the channel beta, the pin is on stable: pin the version from beta",
 		`{"current":{"version":"1.0","revision":1},"target":{"version":"2.0","revision":2},"available":false,"no_installer":true}`:     "published without the installer",
 		`{"current":{"version":"1.0","revision":1},"target":{"version":"2.0","revision":2},"available":false,"left_by_rollback":true}`: "it went back from 2.0 on stable (a rollback)",
 		`{"current":{"version":"1.0","revision":1},"target":{"version":"2.1","revision":1},"available":true}`:                          "answered 2.1",

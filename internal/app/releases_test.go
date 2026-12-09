@@ -1,12 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +41,11 @@ type releases struct {
 	revision int
 	// fetched is every fetch, "<repository> <version> r<revision> <channel>".
 	fetched []string
+	// signer is the key every release is signed by (default signedBy).
+	signer string
+	// yanked and changelog are each version's, as After and Resolve give them.
+	yanked    map[string]bool
+	changelog map[string]string
 }
 
 func newReleases(products string, versions ...string) *releases {
@@ -65,10 +72,17 @@ func packageOf(product, version string) string {
 }
 
 func (r *releases) release(w stowagecli.Want, product string) (*stowagecli.Release, error) {
+	if w.Version == stowagecli.Latest { // the product's last version published, in string order
+		for k := range r.published {
+			if p, v, _ := strings.Cut(k, " "); p == product && (w.Version == stowagecli.Latest || v > w.Version) {
+				w.Version = v
+			}
+		}
+	}
 	if !r.published[product+" "+w.Version] {
 		return nil, &stowagecli.Refused{Msg: fmt.Sprintf("stowage fetch %s %s refused it: no such version", w.Repo, w.Version)}
 	}
-	rel := &stowagecli.Release{Name: product, Channel: "stable", SignedBy: signedBy}
+	rel := &stowagecli.Release{Name: product, Channel: "stable", SignedBy: cmp.Or(r.signer, signedBy), Changelog: r.changelog[w.Version]}
 	rel.Release.Version, rel.Release.Revision = w.Version, 1
 	if w.Revision > 0 {
 		rel.Release.Revision = w.Revision
@@ -130,4 +144,24 @@ func load(t *testing.T, home string, rel *releases) *App {
 	}
 	a.Releases = rel
 	return a
+}
+
+// After is the published versions of the product after version, in the order the tests publish
+// them (a version string sorts so: the fake orders what Stowage's scheme orders), on stable.
+func (r *releases) After(_ context.Context, repo, channel, version string) (*stowagecli.List, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	product, _, _ := strings.Cut(strings.TrimPrefix(repo, registryPrefix+"/"), "-")
+	l := &stowagecli.List{Name: product, Channel: channel, After: version, Releases: []stowagecli.Listed{}}
+	var vs []string
+	for k := range r.published {
+		if p, v, _ := strings.Cut(k, " "); p == product && v > version {
+			vs = append(vs, v)
+		}
+	}
+	slices.Sort(vs)
+	for _, v := range vs {
+		l.Releases = append(l.Releases, stowagecli.Listed{Version: v, Revision: 1, Yanked: r.yanked[v], Changelog: r.changelog[v]})
+	}
+	return l, nil
 }
