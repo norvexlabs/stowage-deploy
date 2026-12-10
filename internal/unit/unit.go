@@ -365,7 +365,8 @@ type PlanOpts struct {
 	Target []string
 	// Expect is what the product's descriptor says of the plan (its boxes, its sealed resources).
 	Expect plan.Expect
-	// NoRefresh plans with -refresh=false (a lost box answers nothing).
+	// NoRefresh plans with -refresh=false (a lost box answers nothing; a destroy checked, not
+	// applied).
 	NoRefresh bool
 	// Before, when set, checks the plan before it is shown (another unit's names: rule 10).
 	Before func(*Planned) error
@@ -414,6 +415,9 @@ func (u *Unit) Plan(in Inputs, o PlanOpts) (*Planned, error) {
 		args = append(args, "-refresh=false")
 	case plan.Destroy:
 		args = append(args, "-destroy")
+		if o.NoRefresh {
+			args = append(args, "-refresh=false")
+		}
 	default:
 		if o.NoRefresh {
 			args = append(args, "-refresh=false")
@@ -444,7 +448,7 @@ func (u *Unit) Plan(in Inputs, o PlanOpts) (*Planned, error) {
 	e.Target = append([]string{}, o.Target...)
 	boxes, err := plan.Check(p, o.Kind, e)
 	if err != nil {
-		return refuse(fmt.Errorf("%s: %w", u.Name(), err))
+		return refuse(u.explain(err))
 	}
 	return &Planned{Plan: p, Boxes: boxes, file: file, varFile: g.varFile, log: log, run: r}, nil
 }
@@ -458,6 +462,35 @@ func (u *Unit) Apply(p *Planned, label string) error {
 	}
 	return nil
 }
+
+// explain is a plan check's refusal, named by the unit, with the way out of an Undeclared: the
+// root applied first, which drops what it no longer declares while the box runs, or, with the
+// machine gone, those addresses taken out of the state.
+func (u *Unit) explain(err error) error {
+	und := (*plan.Undeclared)(nil)
+	if !errors.As(err, &und) {
+		return fmt.Errorf("%s: %w", u.Name(), err)
+	}
+	tf := u.TfPrefix()
+	quoted := make([]string, len(und.Addresses))
+	for i, a := range und.Addresses {
+		quoted[i] = ShellQuote(a)
+	}
+	return fmt.Errorf("%s: %w: apply its root first while its boxes run (%s apply: it applies what the root now says, which drops them), or, with its machines gone from their host, take them out of the state (%s state rm %s); then run this again",
+		u.Name(), err, tf, tf, strings.Join(quoted, " "))
+}
+
+// TfPrefix is the unit's `stowage-deploy tf <slug> <unit> [<name>]`, which a way out names.
+func (u *Unit) TfPrefix() string {
+	tf := "stowage-deploy tf " + u.Slug + " " + u.Ref.Unit
+	if u.Ref.Name != "" {
+		tf += " " + u.Ref.Name
+	}
+	return tf
+}
+
+// ShellQuote is s as one word of a POSIX shell.
+func ShellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // ErrNotApplied is a plan the operator declined.
 var ErrNotApplied = errors.New("not applied")

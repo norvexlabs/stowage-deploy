@@ -226,4 +226,20 @@ On the JSON of every plan (`tofu show -json <planfile>`), before applying:
   `ctl_path` alone, nothing in it unknown, and a `terraform_data` a box's `remake` names in its
   `input` alone, to the plan's `disk_dir` (its `output` unknown), are taken too (paths of the planning machine);
 - rule 7: a restore plan destroys or forgets nothing outside `remake`;
+- a remove's destroy plan destroys no `terraform_data` or `null_resource` the root no longer
+  declares (its module and its resource, the instance keys left out): a destroy-time step it may
+  hold, a `when = destroy` provisioner such as a VM's stop before its disks are deleted, went with
+  the configuration and would not run. The state records no provisioner, so such an object
+  without a step is refused too. A remove plans every unit's destroy (unrefreshed) and checks it
+  before it lifts or destroys any unit (a plan that fails otherwise is warned and left to that
+  unit's own destroy, which checks it then, after the units before it). Refused, nothing more applied or recorded, naming each address and the way out: the
+  root applied first while the boxes run (`stowage-deploy tf <slug> <unit> [<name>] apply`, which
+  drops them as the root now says), or, with the boxes' machines gone from their host,
+  `tf <slug> <unit> [<name>] state rm '<address>'…`; then the remove again. A restore's plan
+  destroys nothing outside `remake` (rule 7), such an object included. An ordinary apply drops
+  them unchecked, so a product release that drops a destroy-time step destroys or replaces
+  nothing else in the same apply (the product author's to keep). The check reads the
+  configuration's `resource` blocks alone: a `removed` block that keeps the step is read as
+  undeclared too (`tf … apply` runs it), and a provider resource's own `when = destroy`
+  provisioner is not checked (a root keeps such a step on a `terraform_data`);
 - rule 10: no two units' `names` overlap, and no two units' resources share a name.

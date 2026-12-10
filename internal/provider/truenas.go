@@ -100,19 +100,29 @@ func (t *TrueNAS) TFVars() map[string]any {
 	}
 }
 
-// TFEnv: the host's endpoint and key, which the truenas provider and the VM module's steps read; the
-// store's key for the S3 backend.
+// TFEnv: the host's endpoint and key, which the truenas provider, the VM module's steps and its stop
+// before a destroy (stowage_truenas_vm_stop) read; TRUENAS_INSECURE_SKIP_VERIFY=1 with
+// TRUENAS_INSECURE=true, as that stop reads the certificate's check from the environment alone (the
+// insecure variable does not reach it); the store's key for the S3 backend.
 func (t *TrueNAS) TFEnv() []string {
-	return append([]string{"TRUENAS_ENDPOINT=" + t.endpoint, "TRUENAS_API_KEY=" + t.apiKey}, t.stateTFEnv()...)
+	env := []string{"TRUENAS_ENDPOINT=" + t.endpoint, "TRUENAS_API_KEY=" + t.apiKey}
+	if t.insecure {
+		env = append(env, "TRUENAS_INSECURE_SKIP_VERIFY=1")
+	}
+	return append(env, t.stateTFEnv()...)
 }
 
 // TFSettings: none (insecure is an account variable).
 func (t *TrueNAS) TFSettings() []string { return nil }
 
-// DropEnv: another login to the host the operator's shell may hold, and its AWS settings (awsEnv):
-// the .env's keys are the ones the provider and the backend use.
+// DropEnv: another login to the host the operator's shell may hold, another address of it
+// (TRUENAS_URL), another check of its certificate (TRUENAS_INSECURE_SKIP_VERIFY, TRUENAS_CA_CERT: the
+// host's certificate is checked against this machine's trusted CAs unless TRUENAS_INSECURE=true), and
+// its AWS settings (awsEnv): the .env's keys are the ones the providers and the backend use.
 func (t *TrueNAS) DropEnv() []string {
-	return append([]string{"TRUENAS_USERNAME", "TRUENAS_PASSWORD"}, awsEnv...)
+	return append([]string{
+		"TRUENAS_USERNAME", "TRUENAS_PASSWORD", "TRUENAS_URL", "TRUENAS_INSECURE_SKIP_VERIFY", "TRUENAS_CA_CERT",
+	}, awsEnv...)
 }
 
 // Cleanup: a stopped run leaves nothing no state records on the host (the VM module's disk import

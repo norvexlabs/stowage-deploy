@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,7 +43,9 @@ func TestTrueNASTakesItsHostAndStoreFromTheEnv(t *testing.T) {
 	if got := p.TFEnv(); !reflect.DeepEqual(got, wantEnv) {
 		t.Fatalf("TFEnv %q", got)
 	}
-	if got := p.DropEnv(); !reflect.DeepEqual(got, append([]string{"TRUENAS_USERNAME", "TRUENAS_PASSWORD"}, awsEnv...)) {
+	if got := p.DropEnv(); !reflect.DeepEqual(got, append([]string{
+		"TRUENAS_USERNAME", "TRUENAS_PASSWORD", "TRUENAS_URL", "TRUENAS_INSECURE_SKIP_VERIFY", "TRUENAS_CA_CERT",
+	}, awsEnv...)) {
 		t.Fatalf("DropEnv %q", got)
 	}
 	if d := p.State().Describe(); d != "s3://states (192.0.2.1:9000)" {
@@ -63,6 +66,10 @@ func TestTrueNASInsecureIsABool(t *testing.T) {
 		}
 		if got := p.TFVars()["insecure"]; got != want {
 			t.Errorf("%s: %v", val, got)
+		}
+		skip := slices.Contains(p.TFEnv(), "TRUENAS_INSECURE_SKIP_VERIFY=1")
+		if skip != want || strings.Count(strings.Join(p.TFEnv(), " "), "TRUENAS_INSECURE_SKIP_VERIFY") > 1 {
+			t.Errorf("%s: TFEnv %q", val, p.TFEnv())
 		}
 	}
 	for _, val := range []string{"yes", "1", "TRUE", "t"} {

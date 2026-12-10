@@ -1,8 +1,10 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -588,4 +590,102 @@ func TestInputsKept(t *testing.T) {
 	if str(taken) != "m.vm: GONE,m.vm: NULLED" || str(changed) != "m.docker: MAIL" || str(later) != "m.k8s: ALL,m.vm: LATER" {
 		t.Fatalf("taken %v changed %v later %v", taken, changed, later)
 	}
+}
+
+// step is a resource change of a step type in module mod (none when empty), named name.
+func step(mod, typ, name, index string, actions ...string) string {
+	addr := typ + "." + name + index
+	if mod != "" {
+		addr = mod + "." + addr
+	}
+	return `{"mode": "managed", "address": ` + fmt.Sprintf("%q", addr) + `, "module_address": ` + fmt.Sprintf("%q", mod) + `, "type": "` + typ + `", "name": "` + name +
+		`", "change": {"actions": ["` + strings.Join(actions, `","`) + `"]}}`
+}
+
+// vmConfig is a root calling module vm, which declares terraform_data.keep and null_resource.ok,
+// and declaring terraform_data.top itself.
+const vmConfig = `"configuration": {"root_module": {"resources": [{"mode": "managed", "type": "terraform_data", "name": "top"}],
+  "module_calls": {"vm": {"module": {"resources": [{"mode": "managed", "type": "terraform_data", "name": "keep"},
+    {"mode": "managed", "type": "null_resource", "name": "ok"}, {"mode": "data", "type": "terraform_data", "name": "gone"}]}}}}}`
+
+func undeclaredPlan(resources string) []byte {
+	return []byte(`{` + vmConfig + `, "resource_changes": [` + resources + `], "output_changes": {"boxes": {"actions": ["update"], "after": {"hub": ` + box + `}, "after_unknown": {}}}}`)
+}
+
+// A destroy plan is refused when it destroys a step-type object whose resource the root no longer
+// declares (a destroy-time step it may hold would not run); an ordinary apply drops it, and a
+// restore's or a lift's plan is checked by their own rules.
+func TestAPlanThatDropsADestroyStepIsRefused(t *testing.T) {
+	const mod = `module.vm["a.b]"]`
+	declared := step(mod, "terraform_data", "keep", "", "delete") + "," + step(mod, "null_resource", "ok", "[0]", "delete", "create") + "," +
+		step("", "terraform_data", "top", "", "delete") + "," + rc("module.hub.cloud_server.vm", "cloud_server", "delete")
+	if _, err := Check(mustParse(t, undeclaredPlan(declared)), Destroy, Expect{}); err != nil {
+		t.Fatal(err)
+	}
+	{
+		kind, e := Destroy, Expect{}
+		for want, res := range map[string]string{
+			mod + ".terraform_data.stop[0]":          step(mod, "terraform_data", "stop", "[0]", "delete"),
+			mod + ".null_resource.gone":              step(mod, "null_resource", "gone", "", "delete"),
+			"terraform_data.stop":                    step("", "terraform_data", "stop", "", "delete"),
+			`module.old[1].terraform_data.keep`:      step("module.old[1]", "terraform_data", "keep", "", "delete"),
+			`module.vm.module.x.terraform_data.keep`: step("module.vm.module.x", "terraform_data", "keep", "", "delete"),
+			mod + ".terraform_data.gone":             step(mod, "terraform_data", "gone", "", "delete"),
+		} {
+			_, err := Check(mustParse(t, undeclaredPlan(declared+","+res)), kind, e)
+			var und *Undeclared
+			if !errors.As(err, &und) || !slices.Equal(und.Addresses, []string{want}) || !strings.Contains(err.Error(), want) {
+				t.Errorf("%d %s: got %v", kind, want, err)
+			}
+		}
+	}
+	gone := step(mod, "terraform_data", "stop", "[0]", "delete")
+	for _, kind := range []Kind{Apply, Lift, Restore} {
+		var und *Undeclared
+		if _, err := Check(mustParse(t, undeclaredPlan(gone)), kind, Expect{}); errors.As(err, &und) {
+			t.Fatalf("%d: %v", kind, err)
+		}
+	}
+	if _, err := Check(mustParse(t, undeclaredPlan(rc("module.vm.cloud_server.old", "cloud_server", "delete"))), Destroy, Expect{}); err != nil {
+		t.Fatalf("a provider's own delete runs undeclared: %v", err)
+	}
+}
+
+func TestModuleCallsReadsAModuleInstancesAddress(t *testing.T) {
+	for addr, want := range map[string][]string{
+		"":                              nil,
+		"module.a":                      {"a"},
+		`module.a["k.x]"].module.b[10]`: {"a", "b"},
+		`module.a["q\"]."].module.b`:    {"a", "b"},
+		"module.a-b_1.module.c":         {"a-b_1", "c"},
+	} {
+		if got, ok := moduleCalls(addr); !ok || !slices.Equal(got, want) {
+			t.Errorf("%s: %q %v", addr, got, ok)
+		}
+	}
+	for _, bad := range []string{"a", "module.", "module.a.", "module.a[]", "module.a[x]", `module.a["k]`, `module.a["k"`, "module.a[1", "module.a[1]x", "module.a..module.b", "module.[0]"} {
+		if got, ok := moduleCalls(bad); ok {
+			t.Errorf("%s: read as %q", bad, got)
+		}
+	}
+}
+
+// moduleCalls reads any address a module instance's names and keys spell, and never panics.
+func FuzzModuleCalls(f *testing.F) {
+	f.Add("a", "k", 0, true)
+	f.Add("b", `q"]`, 3, false)
+	f.Fuzz(func(t *testing.T, name, key string, n int, str bool) {
+		moduleCalls(name + key) // no panic on any text
+		if name == "" || strings.ContainsAny(name, ".[") {
+			return
+		}
+		k := fmt.Sprintf("[%d]", n&0xffff)
+		if str {
+			k = "[" + strconv.Quote(key) + "]"
+		}
+		got, ok := moduleCalls("module." + name + k + ".module." + name)
+		if !ok || !slices.Equal(got, []string{name, name}) {
+			t.Fatalf("%q %q: %q %v", name, k, got, ok)
+		}
+	})
 }

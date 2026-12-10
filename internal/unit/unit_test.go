@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"github.com/norvexlabs/stowage-deploy/internal/testutil"
 	"io/fs"
 	"os"
@@ -485,5 +487,25 @@ func TestALocalStateReplacesTheCloudsBackend(t *testing.T) {
 	os.WriteFile(filepath.Join(src, "main.tf"), b, 0o644)
 	if _, err := Open(cfg); err == nil || !strings.Contains(err.Error(), `one empty `+"`"+`backend "s3" {}`+"`") {
 		t.Fatalf("a root declaring another backend: %v", err)
+	}
+}
+
+// An Undeclared refusal names its way out on the unit's own state, an instance's name included,
+// each address one shell word; another refusal is named by the unit alone.
+func TestAnUndeclaredStepsRefusalNamesTheUnitsWayOut(t *testing.T) {
+	t.Parallel()
+	u := &Unit{Slug: "acme", Ref: model.Ref{Unit: "relay", Name: "r1"}}
+	err := u.explain(fmt.Errorf("wrapped: %w", &plan.Undeclared{Addresses: []string{`module.vm["it's"].terraform_data.stop[0]`, "terraform_data.b"}}))
+	for _, want := range []string{
+		"acme/relay.r1: wrapped: its destroy would destroy",
+		"(stowage-deploy tf acme relay r1 apply:",
+		`(stowage-deploy tf acme relay r1 state rm 'module.vm["it'\''s"].terraform_data.stop[0]' 'terraform_data.b')`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q missing from %v", want, err)
+		}
+	}
+	if err := u.explain(errors.New("rule 7")); err.Error() != "acme/relay.r1: rule 7" {
+		t.Fatal(err)
 	}
 }

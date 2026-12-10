@@ -73,4 +73,5 @@ own names only where neither has one.
 | A kit code or an ephemeral key leaks | memory and `TF_VAR_*` only; the leak and process-list tests |
 | An interrupted create loses a kit | handoffs can be issued again (contract rule 9), and a run resumes |
 | Restore loses an address | contract rule 7: `-replace`, never a destroy |
+| A root drops a destroy-time step its state holds (a provisioner leaves with its block: OpenTofu destroys the object without it) | a remove whose destroy would destroy such a `terraform_data` or `null_resource` is refused before any unit is lifted or destroyed (a restore's plan is held by rule 7); an ordinary apply drops it first, and a product release that drops a step destroys nothing else in that apply (the contract's). The state records no provisioner, so the two step types are what is checked: a provider resource's own destroy provisioner is not (a root keeps a step on a `terraform_data`) |
 | Stowage's machine interface changes | readers refuse an unknown `format`; the readers and the tests' fake box are checked against Stowage's machine objects (`test/stack-sync.sh`) |

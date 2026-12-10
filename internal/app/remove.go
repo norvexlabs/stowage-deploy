@@ -93,7 +93,8 @@ func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error
 		}
 	}
 	// A unit's inputs name the kits other units issued it (a taken kit keeps its box made), read
-	// from the record while the issuer is in it: so the remove is recorded as under way first, with
+	// from the record while the issuer is in it: so, every unit's destroy planned and checked first
+	// (checkDestroy, nothing applied), the remove is recorded as under way, with
 	// the handoffs it forgets found while every state is whole; then every unit's protection is
 	// lifted before any is destroyed; the record drops the units and their handoffs only once every
 	// one is destroyed. A remove stopped while destroying found every protection lifted already: its
@@ -112,6 +113,16 @@ func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error
 		}
 		for _, h := range hs {
 			forget[h[0]+":"+h[1]] = true
+		}
+	}
+	// Every unit's destroy is planned unrefreshed (what it checks reads the configuration and the
+	// state alone) and checked (plan.Undeclared) before anything is recorded or lifted.
+	for _, ref := range gone {
+		if err := r.checkDestroy(ref); err != nil {
+			if dep.Removing != nil {
+				return fmt.Errorf("%w (a remove is under way: what it lifted or destroyed already stays so)", err)
+			}
+			return err
 		}
 	}
 	before := dep.Removing
@@ -144,6 +155,9 @@ func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error
 	}
 	for _, ref := range gone {
 		if err := r.removeOne(ref, lifted[ref.String()]); err != nil {
+			if und := (*plan.Undeclared)(nil); errors.As(err, &und) {
+				return err // its way out ends with the run again
+			}
 			return fmt.Errorf("%w (remove it again once that is fixed)", err)
 		}
 	}
@@ -331,10 +345,7 @@ func (r *run) liftOne(ref model.Ref) (unit.Inputs, bool, error) {
 	if !o.Declares("deletion_protection") {
 		return in, false, nil
 	}
-	tf := "stowage-deploy tf " + r.dep.Slug + " " + ref.Unit
-	if ref.Name != "" {
-		tf += " " + ref.Name
-	}
+	tf := o.TfPrefix()
 	forget := func(addrs []string, deposed bool) string { return forgetHint(tf, addrs, deposed) }
 	var targets []string
 	opts := unit.PlanOpts{Kind: plan.Lift, Expect: o.Expect()}
@@ -402,6 +413,36 @@ func (r *run) liftOne(ref model.Ref) (unit.Inputs, bool, error) {
 		}
 		return in, true, nil
 	}
+}
+
+// checkDestroy plans one state's destroy, unrefreshed, with the inputs its destroy gives, applying
+// nothing, and returns its plan.Undeclared (named and explained by unit.Plan): refused before any
+// unit of the remove is lifted or destroyed. Any other failure of that plan is warned, the unit
+// not checked first, and left to its destroy's own plan, in its turn (which checks it then). A
+// state that holds nothing is skipped.
+func (r *run) checkDestroy(ref model.Ref) error {
+	o, err := r.open(ref)
+	if err != nil {
+		return err
+	}
+	addrs, err := o.StateList()
+	if err != nil || len(addrs) == 0 {
+		return err
+	}
+	in, err := r.lifted(o)
+	if err != nil {
+		return err
+	}
+	p, err := o.Plan(in, unit.PlanOpts{Kind: plan.Destroy, NoRefresh: true})
+	if und := (*plan.Undeclared)(nil); errors.As(err, &und) {
+		return err
+	}
+	if err != nil {
+		ui.Warn("%s: its destroy could not be checked before the lifts (%v): it is checked at its own destroy, after the units before it", o.Name(), err)
+		return nil
+	}
+	p.Discard()
+	return nil
 }
 
 // forgetHint is the state rm way out for addrs (tf is the unit's `stowage-deploy tf …` prefix): it

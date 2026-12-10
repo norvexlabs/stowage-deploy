@@ -3,6 +3,19 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.5.1]
+
+### Fixed
+
+- TrueNAS: with `TRUENAS_INSECURE=true`, OpenTofu gets `TRUENAS_INSECURE_SKIP_VERIFY=1` too, so the
+  VM module's stop before a destroy (terraform-stowage-vm 0.4.0) accepts the host's self-signed
+  certificate on a `remove` or a restore. The shell's `TRUENAS_URL`, `TRUENAS_INSECURE_SKIP_VERIFY`
+  and `TRUENAS_CA_CERT` no longer reach OpenTofu: the `.env` alone names the host and how its
+  certificate is checked.
+- A `remove` whose destroy would destroy a `terraform_data` or `null_resource` its root no longer
+  declares is refused before any unit is lifted or destroyed, naming the way out: a destroy-time
+  step it may hold (a VM's stop before its disks go, say) would not run.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

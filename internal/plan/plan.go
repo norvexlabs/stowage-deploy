@@ -32,13 +32,32 @@ type Plan struct {
 	Variables map[string]struct {
 		Value json.RawMessage `json:"value"`
 	} `json:"variables"`
+	// Configuration is the root as the plan read it: the resources it declares, module by module.
+	Configuration struct {
+		Root configModule `json:"root_module"`
+	} `json:"configuration"`
+}
+
+// configModule is a module of the plan's configuration: its resources and its module calls.
+type configModule struct {
+	Resources []struct {
+		Mode string `json:"mode"`
+		Type string `json:"type"`
+		Name string `json:"name"`
+	} `json:"resources"`
+	Calls map[string]struct {
+		Module configModule `json:"module"`
+	} `json:"module_calls"`
 }
 
 // ResourceChange is one resource the plan covers (no-ops included).
 type ResourceChange struct {
 	Address string `json:"address"`
+	// Module is the address of the module instance it is in ("" in the root), Name its name there.
+	Module  string `json:"module_address"`
 	Mode    string `json:"mode"`
 	Type    string `json:"type"`
+	Name    string `json:"name"`
 	Deposed string `json:"deposed"`
 	// ActionReason is why OpenTofu plans the action: replace_because_tainted for a resource the
 	// state holds tainted.
@@ -828,7 +847,7 @@ type Expect struct {
 // for a lift whose boxes output it cannot read and need not: see Lift).
 func Check(p *Plan, kind Kind, e Expect) (map[string]Box, error) {
 	if kind == Destroy {
-		return nil, nil
+		return nil, p.undeclared()
 	}
 	boxes, err := p.Boxes()
 	if err != nil {
@@ -1091,4 +1110,124 @@ func (p *Plan) InputsKept() (taken, changed, later []Input, err error) {
 		sort.Slice(l, func(i, j int) bool { return l[i].String() < l[j].String() })
 	}
 	return taken, changed, later, nil
+}
+
+// stepTypes is the resource types whose destroy-time step, a `when = destroy` provisioner, is in
+// the root's configuration, not in a provider: an object of one the root no longer declares is
+// destroyed without it.
+var stepTypes = map[string]bool{"terraform_data": true, "null_resource": true}
+
+// Undeclared is a destroy plan that destroys objects of a step type (stepTypes) whose resource the
+// root no longer declares: a destroy-time step they may hold (the state records no provisioner),
+// gone with the configuration, would not run (a VM module's stop before its disks are deleted,
+// say), so a remove refuses it. An ordinary apply of the root drops them as the root now says; a
+// restore plan's destroys outside its remake are refused by rule 7 already.
+type Undeclared struct {
+	// Addresses is theirs, sorted.
+	Addresses []string
+}
+
+func (u *Undeclared) Error() string {
+	return fmt.Sprintf("its destroy would destroy %s, which its root no longer declares: a destroy-time step it may hold (the state records no provisioner) would not run", strings.Join(u.Addresses, ", "))
+}
+
+// undeclared is the plan's Undeclared, or nil.
+func (p *Plan) undeclared() error {
+	var out []string
+	for _, rc := range p.ResourceChanges {
+		if rc.Mode == "managed" && stepTypes[rc.Type] && slices.Contains(rc.Change.Actions, "delete") && !p.declares(rc) && !slices.Contains(out, rc.Address) {
+			out = append(out, rc.Address)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return &Undeclared{Addresses: out}
+}
+
+// declares is whether the plan's configuration declares rc's resource: its module, each call by
+// name (the instance keys left out), then a managed resource of its type and name. An address it
+// cannot read is undeclared.
+func (p *Plan) declares(rc ResourceChange) bool {
+	calls, ok := moduleCalls(rc.Module)
+	if !ok {
+		return false
+	}
+	m := p.Configuration.Root
+	for _, c := range calls {
+		call, ok := m.Calls[c]
+		if !ok {
+			return false
+		}
+		m = call.Module
+	}
+	for _, r := range m.Resources {
+		if r.Mode == "managed" && r.Type == rc.Type && r.Name == rc.Name {
+			return true
+		}
+	}
+	return false
+}
+
+// moduleCalls is a module instance's address (module.a["k"].module.b[0]) as its calls' names
+// (a, b): each `module.<name>` with an optional key, a number or a quoted string.
+func moduleCalls(addr string) ([]string, bool) {
+	var out []string
+	for addr != "" {
+		rest, ok := strings.CutPrefix(addr, "module.")
+		if !ok {
+			return nil, false
+		}
+		i := strings.IndexAny(rest, ".[")
+		if i < 0 {
+			i = len(rest)
+		}
+		if i == 0 {
+			return nil, false
+		}
+		out = append(out, rest[:i])
+		rest = rest[i:]
+		if strings.HasPrefix(rest, "[") {
+			end, ok := keyEnd(rest)
+			if !ok {
+				return nil, false
+			}
+			rest = rest[end:]
+		}
+		if rest == "" {
+			break
+		}
+		if addr, ok = strings.CutPrefix(rest, "."); !ok || addr == "" {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// keyEnd is the length of the instance key s starts with: [<digits>] or ["<string>"] (backslash
+// escapes in the string).
+func keyEnd(s string) (int, bool) {
+	if strings.HasPrefix(s, `["`) {
+		for i := 2; i < len(s); i++ {
+			switch s[i] {
+			case '\\':
+				i++
+			case '"':
+				if i+1 < len(s) && s[i+1] == ']' {
+					return i + 2, true
+				}
+				return 0, false
+			}
+		}
+		return 0, false
+	}
+	i := 1
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 1 || i >= len(s) || s[i] != ']' {
+		return 0, false
+	}
+	return i + 1, true
 }

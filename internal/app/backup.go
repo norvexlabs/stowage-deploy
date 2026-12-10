@@ -23,7 +23,7 @@ import (
 )
 
 // shellQuote is s as one sh word.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+func shellQuote(s string) string { return unit.ShellQuote(s) }
 
 // onBox runs a descriptor's command on a box with sudo: its KEY=VALUE lines.
 func (a *App) onBox(ctx context.Context, b plan.Box, cmd string) (map[string]string, error) {
