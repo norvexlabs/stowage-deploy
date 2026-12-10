@@ -505,13 +505,15 @@ login).
 
 `stop` and `start` power a vSphere box as any other: its root's power resource
 (terraform-stowage-vm 0.3.0 or later, `norvexlabs/stowage`'s `stowage_vm_power`) asks the guest to
-shut down through VMware Tools and forces the VM off after its timeout, or starts it. The
-installer that runs it is the release's, from one built by Stowage 0.61.0 or later. A box seeded
-from an older release, or a root on terraform-stowage-vm before 0.3.0, refuses `power = "off"` at
-its plan: `stop` then fails at that unit (`<slug>/<unit>: its plan failed`, the module's refusal
-in the run's log), nothing of it applied, while a unit stopped before it in the stop's order stays
-stopped. The fix is the product's root: one on the module 0.3.0 or later that gives the module's
-`power_ctl_path` a newer installer (its README); ask the product's author for a release with one.
+shut down through VMware Tools and forces the VM off after its timeout, or starts it. From
+terraform-stowage-vm 0.4.0 (provider 0.17.0) the provider does it through vCenter's API with the
+`VSPHERE_*` variables above, whatever release the box runs; on 0.3.0 it runs the release's
+installer, from one built by Stowage 0.61.0 or later. A root on 0.3.0 whose box is seeded from an
+older release, or on a module before 0.3.0, refuses `power = "off"` at its plan: `stop` then fails
+at that unit (`<slug>/<unit>: its plan failed`, the module's refusal in the run's log), nothing of
+it applied, while a unit stopped before it in the stop's order stays stopped. The fix is the
+product's root: one on the module 0.4.0 or later (its README); ask the product's author for a
+release with one.
 A change to a vSphere VM while it is stopped boots it (vSphere's update powers a VM on) and the
 same apply powers it off again: change a VM while it runs.
 
