@@ -3,6 +3,14 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.6.0]
+
+### Changed
+
+- Stowage's machine interface of format 2 (Stowage 0.64.0) is read, as format 1 still is: a box
+  running a release of either, and the `stowage` that resolves releases, are taken alike. Another
+  format is refused, naming the upgrade of stowage-deploy.
+
 ## [0.5.1] - 2026-12-10
 
 ### Fixed

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/norvexlabs/stowage-deploy/internal/stowagecli"
 	"github.com/norvexlabs/stowage-deploy/internal/tofu"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 )
@@ -108,8 +109,8 @@ func (a *App) Check(ctx context.Context, slug string) ([]CheckLine, error) {
 				add("FAIL", "%s: status: %v", at, err)
 			case res.Code != 0 || json.Unmarshal(res.Stdout, &st) != nil:
 				add("FAIL", "%s: status --json exited %d: %s", at, res.Code, strings.TrimSpace(res.Stderr))
-			case st.Format != 1:
-				add("FAIL", "%s: status --json: format %d, this stowage-deploy reads format 1 (a newer Stowage: upgrade stowage-deploy)", at, st.Format)
+			case !stowagecli.ReadsFormat(st.Format):
+				add("FAIL", "%s: status --json: format %d, this stowage-deploy reads %s (a newer Stowage: upgrade stowage-deploy)", at, st.Format, stowagecli.FormatsText())
 			case st.Installed == nil:
 				add("FAIL", "%s: status: nothing installed", at)
 			case b.Version != "" && st.Installed.Version != b.Version:

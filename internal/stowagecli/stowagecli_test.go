@@ -113,7 +113,7 @@ func TestStowagesRefusalsAndBadAnswers(t *testing.T) {
 		"refused":     {"3", "", "refused it: the reason; to go on: the fix"},
 		"failed":      {"1", "", "exit status 1: the reason"},
 		"not json":    {"0", "x", "not JSON"},
-		"format":      {"0", strings.Replace(answer(inst), `"format":1`, `"format":2`, 1), "answer format 2, this stowage-deploy reads format 1"},
+		"format":      {"0", strings.Replace(answer(inst), `"format":1`, `"format":3`, 1), "answer format 3, this stowage-deploy reads formats 1 and 2"},
 		"version":     {"0", strings.Replace(answer(inst), `"2.0.0"`, `"2.0.1"`, 1), "its answer names 2.0.1"},
 		"signed by":   {"0", strings.Replace(answer(inst), `"sha256:`+sum+`","yanked"`, `"","yanked"`, 1), `signed by ""`},
 		"no digest":   {"0", answer(""), "no installer by digest"},
@@ -155,8 +155,8 @@ func TestStowagesRefusalsAndBadAnswers(t *testing.T) {
 	if _, err := os.Stat(out); err == nil {
 		t.Fatal("a fetch refused left its directory")
 	}
-	t.Setenv("FAKE_OUT", strings.Replace(answer(""), `"format":1`, `"format":2`, 1))
-	if _, err := c.Fetch(context.Background(), w, out); err == nil || !strings.Contains(err.Error(), "answer format 2") {
+	t.Setenv("FAKE_OUT", strings.Replace(answer(""), `"format":1`, `"format":3`, 1))
+	if _, err := c.Fetch(context.Background(), w, out); err == nil || !strings.Contains(err.Error(), "answer format 3") {
 		t.Fatalf("got %v", err)
 	}
 	if _, err := os.Stat(out); err == nil {
@@ -185,7 +185,7 @@ func TestAStowageWithoutReleaseDiscoveryIsRefused(t *testing.T) {
 	for caps, want := range map[string]string{
 		"old": "names no release-discovery capability (stowage capabilities): stowage-deploy needs Stowage 0.62.0 or later",
 		`{"format":1,"stowage_version":"0.70.0","capabilities":["other"]}`: "names no release-discovery capability",
-		`{"format":2,"capabilities":["release-discovery"]}`:                "answer format 2",
+		`{"format":3,"capabilities":["release-discovery"]}`:                "answer format 3",
 	} {
 		bin, dir := fakeStowage(t)
 		t.Setenv("FAKE_CAPS", caps)
@@ -245,7 +245,7 @@ func TestAfterAndLatest(t *testing.T) {
 	for out, want := range map[string]string{
 		`{"format":1,"channel":"beta","after":"1.0.0","releases":[]}`:                              "lists beta after",
 		`{"format":1,"channel":"stable","after":"1.0.0","releases":[{"version":"","revision":1}]}`: `lists "" revision 1`,
-		`{"format":2}`: "answer format 2",
+		`{"format":3}`: "answer format 3",
 	} {
 		t.Setenv("FAKE_OUT", out)
 		if _, err := c.After(context.Background(), "r.example/p/notes-installer", "stable", "1.0.0"); err == nil || !strings.Contains(err.Error(), want) {

@@ -23,8 +23,25 @@ import (
 	"sync"
 )
 
-// Format is the machine interface's format this package reads.
-const Format = 1
+// formats are the machine interface's formats stowage-deploy reads: 2, and 1, an installer built
+// before Stowage 0.64.0, whose documents it reads alike (they differ in host keys alone, which it
+// does not read).
+var formats = []int{1, 2}
+
+// ReadsFormat says whether f is one of the formats stowage-deploy reads.
+func ReadsFormat(f int) bool { return slices.Contains(formats, f) }
+
+// FormatsText names the formats stowage-deploy reads, for a message: "formats 1 and 2".
+func FormatsText() string {
+	names := make([]string, len(formats))
+	for i, f := range formats {
+		names[i] = strconv.Itoa(f)
+	}
+	if len(names) == 1 {
+		return "format " + names[0]
+	}
+	return "formats " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
 
 // Release is a release resolve or fetch took.
 type Release struct {
@@ -306,8 +323,8 @@ func format(what string, b []byte) error {
 	if err := json.Unmarshal(b, &f); err != nil {
 		return fmt.Errorf("%s: its answer is not JSON: %v", what, err)
 	}
-	if f.Format != Format {
-		return fmt.Errorf("%s: answer format %d, this stowage-deploy reads format %d (a newer Stowage: upgrade stowage-deploy)", what, f.Format, Format)
+	if !ReadsFormat(f.Format) {
+		return fmt.Errorf("%s: answer format %d, this stowage-deploy reads %s (a newer Stowage: upgrade stowage-deploy)", what, f.Format, FormatsText())
 	}
 	return nil
 }

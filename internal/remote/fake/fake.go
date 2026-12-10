@@ -330,7 +330,7 @@ func random() string {
 	return hex.EncodeToString(b)
 }
 
-// Describe is a describe --json answer: format 1, the short name, the handoffs (name → for,
+// Describe is a describe --json answer: format 2, the short name, the handoffs (name → for,
 // instance question, ask keys (a key ending in "!" is secret), checkable).
 func Describe(name, short string, handoffs ...Handoff) []byte {
 	var hs []map[string]any
@@ -348,14 +348,14 @@ func Describe(name, short string, handoffs ...Handoff) []byte {
 	if hs == nil {
 		hs = []map[string]any{}
 	}
-	b, _ := json.Marshal(map[string]any{"format": 1, "name": name, "short_name": short, "release": map[string]any{"version": "x", "revision": 1},
+	b, _ := json.Marshal(map[string]any{"format": 2, "name": name, "short_name": short, "release": map[string]any{"version": "x", "revision": 1},
 		"handoffs": hs, "inputs": []any{}, "secrets": []any{}})
 	return b
 }
 
-// Status is a status --json answer: format 1, the release installed.
+// Status is a status --json answer: format 2, the release installed.
 func Status(version string) []byte {
-	b, _ := json.Marshal(map[string]any{"format": 1, "name": "x", "installed": map[string]any{"version": version, "revision": 1}})
+	b, _ := json.Marshal(map[string]any{"format": 2, "name": "x", "installed": map[string]any{"version": version, "revision": 1}})
 	return b
 }
 

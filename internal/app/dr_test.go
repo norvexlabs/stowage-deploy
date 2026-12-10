@@ -345,12 +345,12 @@ func TestACheckJudgesEachBox(t *testing.T) {
 	if !strings.Contains(linesText(lines), "SKIPPED base/hub: 192.0.2.50:8443 not judged") {
 		t.Fatalf("a network answering for anything taken for a judgement:\n%s", linesText(lines))
 	}
-	fl.f.Box("192.0.2.50").Status = []byte(`{"format": 2, "installed": {"version": "2026.12.3", "revision": 1}}`)
+	fl.f.Box("192.0.2.50").Status = []byte(`{"format": 3, "installed": {"version": "2026.12.3", "revision": 1}}`)
 	fl.f.Box("192.0.2.50").Commands["sudo sh -c 'gammactl check'"] = remote.Result{Stdout: []byte("front_ok=no\n")}
 	fl.f.Box("192.0.2.50").KitCheck["edge-kit"] = 1
 	lines, err = fl.a.Check(ctx, "acme")
 	if !errors.Is(err, ErrCheckFailed) || !strings.Contains(linesText(lines), "FAIL base/hub: front_ok=no") || !strings.Contains(linesText(lines), "FAIL base: kit edge-kit edge: not proven") ||
-		!strings.Contains(linesText(lines), "FAIL base/hub: status --json: format 2, this stowage-deploy reads format 1 (a newer Stowage: upgrade stowage-deploy)") {
+		!strings.Contains(linesText(lines), "FAIL base/hub: status --json: format 3, this stowage-deploy reads formats 1 and 2 (a newer Stowage: upgrade stowage-deploy)") {
 		t.Fatalf("%v\n%s", err, linesText(lines))
 	}
 }

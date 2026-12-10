@@ -15,6 +15,7 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
 	"github.com/norvexlabs/stowage-deploy/internal/remote"
+	"github.com/norvexlabs/stowage-deploy/internal/stowagecli"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 	"github.com/norvexlabs/stowage-deploy/internal/unit"
 )
@@ -652,8 +653,8 @@ func (r *run) describeOf(b plan.Box) (*describe, error) {
 	if err := json.Unmarshal(res.Stdout, &d); err != nil {
 		return nil, fmt.Errorf("describe --json: %w", err)
 	}
-	if d.Format != 1 {
-		return nil, fmt.Errorf("describe --json: format %d, this stowage-deploy reads format 1", d.Format)
+	if !stowagecli.ReadsFormat(d.Format) {
+		return nil, fmt.Errorf("describe --json: format %d, this stowage-deploy reads %s", d.Format, stowagecli.FormatsText())
 	}
 	r.describes[b.Address] = &d
 	return &d, nil

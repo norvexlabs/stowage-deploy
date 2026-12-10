@@ -625,8 +625,10 @@ manifest names. stowage-deploy runs `stowage` (`STOWAGE`) with `--key` for each 
 `--registry-ca` for `REGISTRY_CA_FILE`, `--json`, and the pull account in a Docker configuration
 of its own (`DOCKER_CONFIG`: a 0700 directory holding the account for the registry's host alone,
 removed after the run; never an argument); without `REGISTRY_PULL_USER`, the operator's own
-`docker login`. Its refusal (exit 3) is shown with its reason and fix. An answer of another
-format than 1 is refused with "upgrade stowage-deploy".
+`docker login`. Its refusal (exit 3) is shown with its reason and fix. An answer of a format
+other than 1 or 2 (Stowage's machine interface: 2 from Stowage 0.64.0, whose documents
+stowage-deploy reads as format 1's) is refused with "upgrade stowage-deploy"; a box's `describe`
+and `status` (`check`) alike.
 
 `pins/<product>.env` holds the release a product's units are made at and upgraded to; `pin`
 writes it and nothing else does:
