@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -123,6 +124,25 @@ func TestDoctor(t *testing.T) {
 	writeFile(t, filepath.Join(fl.home, ".env"), strings.Replace(base, "AGE_RECIPIENTS=", "#AGE_RECIPIENTS=", 1))
 	if c := run()["age"]; c.Err != nil || !strings.Contains(c.Detail, "nothing is sealed") {
 		t.Errorf("age unset: %+v", c)
+	}
+	writeFile(t, filepath.Join(fl.home, ".env"), base)
+	// A post-quantum AGE_RECIPIENTS has no warning; a classic one alone is warned of.
+	if c := run()["age"]; c.Warn != "" {
+		t.Errorf("a post-quantum key warned of: %+v", c)
+	}
+	classic, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(fl.home, ".env"), regexp.MustCompile(`(?m)^AGE_RECIPIENTS=.*$`).ReplaceAllString(base, "AGE_RECIPIENTS="+classic.Recipient().String()))
+	if c := run()["age"]; !strings.Contains(c.Warn, "AGE_RECIPIENTS holds classic age keys alone") {
+		t.Errorf("a classic key alone not warned of: %+v", c)
+	}
+	// create's doctor leaves it to the seal after it, which warns once.
+	for _, c := range Doctor(ctx, fl.home, fl.a.Cache, load, DoctorOpts{Releases: true, SealsAfter: true}) {
+		if c.Name == "age" && c.Warn != "" {
+			t.Errorf("create's doctor warned of classic keys: %+v", c)
+		}
 	}
 	writeFile(t, filepath.Join(fl.home, ".env"), base)
 	t.Setenv("FAKE_CAPS", `{"format":1,"capabilities":[]}`)

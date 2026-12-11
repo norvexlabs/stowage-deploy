@@ -30,12 +30,17 @@ type DoctorOpts struct {
 	Releases bool
 	// Pins checks each pinned product (create leaves them out: it checks the products it opens).
 	Pins bool
+	// SealsAfter is a run that seals for AGE_RECIPIENTS after the checks (create): its seal warns
+	// of classic keys alone, so the age check does not.
+	SealsAfter bool
 }
 
 // Check is one doctor check: what it looked at, what it found, and its failure (nil: passed).
 type Check struct {
 	Name, Detail string
 	Err          error
+	// Warn is what the check warns of, whether it passed or failed.
+	Warn string
 }
 
 // Doctor checks the operator's directory home before anything is made, each check on its own:
@@ -49,7 +54,7 @@ func Doctor(ctx context.Context, home, cache string, load func(home, cache strin
 		load = Load
 	}
 	var out []Check
-	add := func(name, detail string, err error) { out = append(out, Check{name, detail, err}) }
+	add := func(name, detail string, err error) { out = append(out, Check{Name: name, Detail: detail, Err: err}) }
 	vals, err := env.Read(filepath.Join(home, ".env"))
 	if err != nil {
 		add(".env", "", fmt.Errorf("%w: `stowage-deploy init` writes one", err))
@@ -100,6 +105,9 @@ func Doctor(ctx context.Context, home, cache string, load func(home, cache strin
 		add("age", "AGE_RECIPIENTS unset: nothing is sealed (no backup of the operator's files, no backup settings)", nil)
 	} else {
 		add("age", a.identityFile(), opensSealed(a.keys()))
+		if !o.SealsAfter {
+			out[len(out)-1].Warn = operator.ClassicWarning(a.Env.Get("AGE_RECIPIENTS"))
+		}
 	}
 	return out
 }

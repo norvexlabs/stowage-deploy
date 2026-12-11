@@ -811,3 +811,99 @@ func TestTheCommandsThatSealWarnBeforeTheyChangeAnythingOfWhatTheSealCouldNotTak
 		}
 	}
 }
+
+// A run warns of a classic AGE_RECIPIENTS alone once, whichever seal comes first (sealing, the
+// operator's files), and of a post-quantum one not. warnf is this package's: not parallel.
+func TestARunWarnsOfClassicAgeKeysAloneOnce(t *testing.T) {
+	var warned []string
+	warnf = func(f string, a ...any) { warned = append(warned, fmt.Sprintf(f, a...)) }
+	t.Cleanup(func() { warnf = ui.Warn })
+	classicWarned := func() int {
+		n := 0
+		for _, w := range warned {
+			if strings.Contains(w, "AGE_RECIPIENTS holds classic age keys alone") {
+				n++
+			}
+		}
+		return n
+	}
+	ctx := context.Background()
+	pqRun := newFlows(t)
+	(&run{a: pqRun.a, ctx: ctx}).sealing()
+	_ = pqRun.a.SealOperator(ctx)
+	if n := classicWarned(); n != 0 {
+		t.Errorf("a post-quantum key warned of: %q", warned)
+	}
+	classic, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl := newFlows(t)
+	fl.a.Env["AGE_RECIPIENTS"] = classic.Recipient().String()
+	_ = fl.a.SealOperator(ctx) // the operator's files sealed alone
+	if n := classicWarned(); n != 1 {
+		t.Errorf("the operator's files sealed for a classic key alone: warned %d times: %q", n, warned)
+	}
+	(&run{a: fl.a, ctx: ctx}).sealing()
+	if n := classicWarned(); n != 1 {
+		t.Errorf("warned again in the same run: %d times: %q", n, warned)
+	}
+}
+
+// Each other run that seals for a classic AGE_RECIPIENTS alone warns of it once, before it writes
+// anything to the store: a backup set (backup, upgrade's backup first), rekey, backup import.
+// warnf is this package's: not parallel.
+func TestEachSealOfAClassicListWarnsOfItFirst(t *testing.T) {
+	ctx := context.Background()
+	classic, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl := newFlows(t)
+	fl.a.Env["AGE_RECIPIENTS"] = classic.Recipient().String()
+	fl.armBackups()
+	if err := fl.createStaged("ccme", nil); err != nil {
+		t.Fatal(err)
+	}
+	w := &writes{Store: fl.a.Store}
+	fl.a.Store = w
+	var at []int // the store's writes when each classic warning was said
+	warnf = func(f string, a ...any) {
+		if strings.Contains(fmt.Sprintf(f, a...), "AGE_RECIPIENTS holds classic age keys alone") {
+			at = append(at, w.now())
+		}
+	}
+	t.Cleanup(func() { warnf = ui.Warn })
+	for _, c := range []struct {
+		name string
+		run  func() error
+	}{
+		{"a backup set", func() error { _, _, err := fl.a.backupLocked(ctx, "ccme", BackupOpts{}); return err }},
+		{"rekey", func() error {
+			fl.a.Env["STATE_PASSPHRASE_OLD"] = fl.a.Env["STATE_PASSPHRASE"]
+			fl.a.Env["STATE_PASSPHRASE"] = "a new passphrase, rotated"
+			return fl.a.Rekey(ctx, []string{"ccme"}, false)
+		}},
+		{"backup import", func() error {
+			dir := t.TempDir()
+			old, _ := age.GenerateX25519Identity()
+			idf := filepath.Join(dir, "old.txt")
+			writeFile(t, idf, old.String()+"\n")
+			_, err := fl.a.Import(ctx, "bcme", ImportOpts{Stack: "staged", Identity: idf, Boxes: importBoxes(t, dir, old.Recipient(), "2026.12.3-r1", "hub", "edge")})
+			return err
+		}},
+	} {
+		fl.a.classic = sync.Once{} // a run of its own
+		at = nil
+		start := w.now()
+		if err := c.run(); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if len(at) != 1 || at[0] != start {
+			t.Errorf("%s: warned at the store's writes %v, want once at %d (before any)", c.name, at, start)
+		}
+		if w.now() == start {
+			t.Errorf("%s: wrote nothing: the order proves nothing", c.name)
+		}
+	}
+}

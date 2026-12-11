@@ -84,6 +84,22 @@ func kind(recipient string) string {
 	return "classic (age1…)"
 }
 
+// ClassicWarning is the warning a list of classic age keys alone gets (empty for none, or one
+// holding a post-quantum key or a value that is no key): warned of, never refused, as Stowage does on a box.
+func ClassicWarning(recipients string) string {
+	names := env.List(recipients)
+	if len(names) == 0 {
+		return ""
+	}
+	for _, n := range names {
+		// A post-quantum key, or one that is no key (refused where it is read), is not warned of.
+		if _, err := age.ParseX25519Recipient(n); err != nil {
+			return ""
+		}
+	}
+	return "AGE_RECIPIENTS holds classic age keys alone (age1…): what is sealed for them, the operator's files, the backup identity and every backup, opens to a quantum computer later; post-quantum keys (age-keygen -pq makes one) go to a new store, as a store's backup identity keeps its kind (another STATE_PREFIX, its deployments made from sets this store imports: backup import, create --from-set)"
+}
+
 // ParseRecipient is one age public key: classic X25519 (age1…) or post-quantum (age1pq1…).
 func ParseRecipient(s string) (age.Recipient, error) {
 	if pq(s) {

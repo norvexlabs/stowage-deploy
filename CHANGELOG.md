@@ -5,6 +5,13 @@ released (a pushed `v*` tag publishes it).
 
 ## [0.6.0]
 
+### Added
+
+- `AGE_RECIPIENTS` holding classic age keys alone (`age1…`) is warned of, never refused, by
+  `doctor` and once by each run that seals for them (`create`, `add`, `reconfigure`, `restore`,
+  `remove`, `backup`, `upgrade`, `rekey`, `backup import`): what is sealed for them opens to a quantum
+  computer later. Post-quantum keys (`age-keygen -pq`) go to a new store.
+
 ### Changed
 
 - Stowage's machine interface of format 2 (Stowage 0.64.0) is read, as format 1 still is: a box

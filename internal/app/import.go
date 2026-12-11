@@ -97,6 +97,7 @@ func (a *App) Import(ctx context.Context, slug string, o ImportOpts) (_ string, 
 	if err != nil {
 		return "", fmt.Errorf("--identity %s: %w", o.Identity, err)
 	}
+	a.warnClassic()
 	to, _, err := a.keys().BackupRecipients(ctx)
 	if err != nil {
 		return "", err

@@ -147,6 +147,7 @@ func (r *run) sealing() {
 	if r.a.Env.Get("AGE_RECIPIENTS") == "" {
 		return
 	}
+	r.a.warnClassic()
 	raw, err := r.a.rawEnv()
 	if err != nil {
 		warnf("the operator's files: %v", err)
@@ -196,8 +197,19 @@ func sealProblems(raw map[string]string, d *model.Descriptor) []string {
 	return out
 }
 
+// warnClassic warns of AGE_RECIPIENTS holding classic keys alone, once a run: before what is
+// sealed for them (the operator's files, the backup identity, a backup) is written.
+func (a *App) warnClassic() {
+	a.classic.Do(func() {
+		if w := operator.ClassicWarning(a.Env.Get("AGE_RECIPIENTS")); w != "" {
+			warnf("%s", w)
+		}
+	})
+}
+
 // SealOperator seals the operator's files, with their manifest, for AGE_RECIPIENTS in the store.
 func (a *App) SealOperator(ctx context.Context) error {
+	a.warnClassic()
 	names, patterns, err := a.operatorFiles(ctx)
 	if err != nil {
 		return fmt.Errorf("the operator's files: %w", err)

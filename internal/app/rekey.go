@@ -39,6 +39,7 @@ func (a *App) Rekey(ctx context.Context, slugs []string, all bool) error {
 	if err := targetArgs(slugs, all); err != nil {
 		return err
 	}
+	a.warnClassic() // the operator's files are sealed again at its end
 	one := func(slug string) error {
 		release, err := a.lock(ctx, slug, "rekey")
 		if err != nil {

@@ -150,6 +150,7 @@ func (a *App) backupLocked(ctx context.Context, slug string, o BackupOpts) (_ st
 			return "", "", fmt.Errorf("%s is pending its restore: restore %s first", ref, slug)
 		}
 	}
+	a.warnClassic() // a backup set is sealed for AGE_RECIPIENTS too
 	_, recips, err := a.keys().BackupRecipients(ctx)
 	if err != nil {
 		return "", "", err

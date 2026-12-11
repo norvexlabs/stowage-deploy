@@ -465,3 +465,41 @@ func TestAGERecipientsTakeFifteenKeys(t *testing.T) {
 		t.Fatalf("16 keys: %v", err)
 	}
 }
+
+// A list of classic age keys alone is warned of; none, or one holding a post-quantum key (alone,
+// or with classic ones, which recipients refuses), is not.
+func TestAClassicListAloneIsWarnedOf(t *testing.T) {
+	t.Parallel()
+	c1, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	classic, second, pqKey := c1.Recipient().String(), c2.Recipient().String(), p.Recipient().String()
+	for _, c := range []struct {
+		list string
+		warn bool
+	}{
+		{"", false},
+		{classic, true},
+		{classic + "," + second, true},
+		{pqKey, false},
+		{classic + "," + pqKey, false},
+		{classic + ",agepq1typo", false},
+	} {
+		w := ClassicWarning(c.list)
+		if (w != "") != c.warn {
+			t.Errorf("%q: warned %q, want a warning %v", c.list, w, c.warn)
+		}
+		if c.warn && !strings.Contains(w, "age-keygen -pq") {
+			t.Errorf("%q: the warning names no fix: %s", c.list, w)
+		}
+	}
+}

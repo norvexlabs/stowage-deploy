@@ -185,7 +185,7 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 					return err
 				}
 				// A development run (--root-dir): stowage and the release keys warned of alone.
-				if err := doctor(ctx, app.DoctorOpts{Releases: true}, len(o.Dev) > 0); err != nil {
+				if err := doctor(ctx, app.DoctorOpts{Releases: true, SealsAfter: true}, len(o.Dev) > 0); err != nil {
 					return fmt.Errorf("%w (create runs doctor first)", err)
 				}
 				return a.Create(ctx, p.pos[0], o)

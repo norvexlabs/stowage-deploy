@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/norvexlabs/stowage-deploy/internal/env"
@@ -47,6 +48,8 @@ type App struct {
 	LocalState string
 	// Yes applies without asking.
 	Yes bool
+	// classic warns of a classic AGE_RECIPIENTS alone once a run (warnClassic).
+	classic sync.Once
 
 	// Remote runs commands on boxes; Taker gives a kit to a running box from here.
 	Remote remote.Runner

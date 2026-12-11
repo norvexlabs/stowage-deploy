@@ -316,6 +316,9 @@ func doctor(ctx context.Context, o app.DoctorOpts, dev bool) error {
 		default:
 			ui.Ok("%s", c.Name)
 		}
+		if c.Warn != "" {
+			ui.Warn("%s: %s", c.Name, c.Warn)
+		}
 	}
 	if failed > 0 {
 		return fmt.Errorf("doctor: %d check(s) failed: fix each as it says, then run stowage-deploy doctor again", failed)
