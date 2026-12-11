@@ -11,6 +11,11 @@ released (a pushed `v*` tag publishes it).
   running a release of either, and the `stowage` that resolves releases, are taken alike. Another
   format is refused, naming the upgrade of stowage-deploy.
 
+### Security
+
+- Built with Go 1.27.5 (net/http, HTTP/2, mime/multipart and encoding/json fixes GO-2026-7037,
+  7038, 7039, 7049, 7051 and 7052) and golang.org/x/net 0.64.0.
+
 ## [0.5.1] - 2026-12-10
 
 ### Fixed

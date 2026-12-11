@@ -1,5 +1,5 @@
 # Docker is the only host requirement: every gate runs the Go toolchain in a container.
-GO_VERSION ?= 1.27.4
+GO_VERSION ?= 1.27.5
 VERSION    ?= $(shell sed -n 's/^## \[\([^]]*\)\].*/\1/p' CHANGELOG.md | head -n1)
 # The OpenTofu the flow tests run, an archive per architecture (its checksum checked in the Dockerfile).
 TOFU_VERSION := 1.13.9
