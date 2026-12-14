@@ -105,6 +105,12 @@ a personal credential.
   machine interface is read tolerantly (an installer adds fields without moving `format`), and an
   unknown `format` is refused, naming the fix.
 - **Versions are opaque**: only Stowage orders or validates a version; pins compare for equality.
+- **Tools are judged by named features, by the tool that reads the release** (Stowage's rule): a
+  release the operator's `stowage` or a box's installer is too old for is refused by that tool
+  (the envelope's `needs`, exit 3); stowage-deploy relays the refusal at `pin`, `doctor` and every
+  run, reads machine formats N and N-1 (one binary serves every operator directory on its own
+  pins), and never pins its tools in the operator's directory, re-executes another stowage-deploy
+  or compares Stowage versions.
 - **Determinism**: iterate maps through sorted keys wherever order reaches output, a file or a plan.
 - **Secrets** never reach an argument, a log, `deployment.json` or a plan file.
 - **Operator-facing terminal UI uses Charm's components**; every interactive step also works
