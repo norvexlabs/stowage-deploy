@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -248,6 +249,29 @@ func TestAStackIsReadAndOrderedByWiringAndAfter(t *testing.T) {
 	}
 }
 
+// A unit's stack_ipv6 is read as written, and left out when the stack leaves it out or gives null.
+func TestAStacksStackIPv6IsReadPerUnit(t *testing.T) {
+	doc := strings.Replace(stackDoc, "extra:   { product: beta,", "extra:   { product: beta, stack_ipv6: true,", 1)
+	doc = strings.Replace(doc, "ai:      { product: beta,", "ai:      { product: beta, stack_ipv6: false,", 1)
+	doc = strings.Replace(doc, "gateway: { product: alpha,", "gateway: { product: alpha, stack_ipv6: null,", 1)
+	if strings.Count(doc, "stack_ipv6:") != 3 {
+		t.Fatalf("an edit matched nothing:\n%s", doc)
+	}
+	s, err := ParseStack("pair.yaml", []byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for u, want := range map[string]string{"extra": "true", "ai": "false", "gateway": "<nil>", "relay": "<nil>"} {
+		got := "<nil>"
+		if v := s.Units[u].StackIPv6; v != nil {
+			got = fmt.Sprint(*v)
+		}
+		if got != want {
+			t.Errorf("%s: stack_ipv6 %s, want %s", u, got, want)
+		}
+	}
+}
+
 func TestACycleIsRefusedNamingItsUnits(t *testing.T) {
 	doc := strings.Replace(stackDoc, "ai:      { product: beta, optional: true }", "ai:      { product: beta, optional: true, after: [extra] }", 1)
 	_, err := ParseStack("pair.yaml", []byte(doc))
@@ -265,6 +289,8 @@ func TestAnInconsistentStackIsRefused(t *testing.T) {
 		"not boxes.<box>.<field>": {"output: boxes.hub.address", "output: boxes.hub"},
 		"optional or repeated":    {"optional: true }", "optional: true, repeated: true }"},
 		"wired too":               {"analyzer_key: { option", "analyzer_endpoint: { option"},
+		"stack_ipv6: a variable stowage-deploy gives itself": {"analyzer_endpoint: { from", "stack_ipv6: { from"},
+		"cannot unmarshal !!str `v6` into bool":              {"extra:   { product: beta,", "extra:   { product: beta, stack_ipv6: v6,"},
 	} {
 		doc := strings.Replace(stackDoc, edit[0], edit[1], 1)
 		if doc == stackDoc {

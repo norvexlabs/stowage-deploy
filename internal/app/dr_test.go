@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
+	"github.com/norvexlabs/stowage-deploy/internal/provider/localtest"
 	"github.com/norvexlabs/stowage-deploy/internal/remote"
 	"github.com/norvexlabs/stowage-deploy/internal/remote/fake"
 	"github.com/norvexlabs/stowage-deploy/internal/roots"
@@ -843,4 +845,412 @@ func TestACommandRunningOpenTofuIsRefusedWithoutItBeforeItWritesAnything(t *test
 	if _, err := fl.a.Import(ctx, "bcme", ImportOpts{Stack: "staged", Identity: idf, Boxes: importBoxes(t, dir, old.Recipient(), "2026.12.3-r1", "hub", "edge")}); err != nil {
 		t.Fatalf("backup import without tofu: %v", err)
 	}
+}
+
+// stackIPv6 writes the staged stack with base's and relay's stack_ipv6 as given ("" leaves it out).
+func (fl *flows) stackIPv6(base, relay string) {
+	fl.t.Helper()
+	unit := func(head, v string) string {
+		if v == "" {
+			return "{ " + head + " }"
+		}
+		return "{ " + head + ", stack_ipv6: " + v + " }"
+	}
+	writeFile(fl.t, filepath.Join(fl.home, "stacks", "staged.yaml"), "format: 1\nstack: staged\nunits:\n  base:  "+unit("product: gamma", base)+
+		"\n  relay: "+unit("product: alpha, repeated: true, after: [base]", relay)+"\n")
+}
+
+// A unit's stack_ipv6 is recorded before its first apply and given from the record from then on.
+// The stack saying otherwise once the unit is made refuses every run that plans it (a restore
+// among them, before it changes anything), naming the fix; put back, a restore makes the boxes
+// again with it. A remove gives the recorded one whatever the stack says: gamma's root refuses
+// another at plan, as the VM module does, so its lift would fail.
+func TestAStackIPv6ChangedOnceMadeIsRefusedAndARemoveGivesTheRecordedOne(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	fl.stackIPv6("true", "")
+	if err := fl.createStaged("acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	if v := fl.dep("acme").Units["base"].Settings["stack_ipv6"]; v != true {
+		t.Fatalf("recorded stack_ipv6: %v", v)
+	}
+	fl.armBackups()
+	if err := fl.a.Backup(ctx, []string{"acme"}, BackupOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ stack, want string }{
+		{"false", "is false, and the unit's boxes were made with it true: a box reads it once, when it is made; set it back to true, or make the boxes again with it: stowage-deploy remove acme, then stowage-deploy create acme --stack staged [options]"},
+		{"", "is left out, and the unit's boxes were made with it true"},
+	} {
+		fl.stackIPv6(c.stack, "")
+		for name, run := range map[string]func() error{
+			"reconfigure": func() error { return fl.a.Reconfigure(ctx, "acme", nil) },
+			"restore":     func() error { return fl.a.Restore(ctx, "acme", RestoreOpts{}) },
+		} {
+			if err := run(); err == nil || !strings.Contains(err.Error(), "acme/base: units.base.stack_ipv6 in stacks/staged.yaml "+c.want) {
+				t.Fatalf("%s with stack_ipv6 %q: %v", name, c.stack, err)
+			}
+		}
+		if d := fl.dep("acme"); d.Restore != nil || d.Units["base"].Settings["restore_pending"] == true {
+			t.Fatalf("a refused restore left %+v", d.Restore)
+		}
+	}
+	fl.stackIPv6("true", "")
+	before := ids(fl)
+	if err := fl.a.Restore(ctx, "acme", RestoreOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if after := ids(fl); after["hub_install"] == before["hub_install"] {
+		t.Fatal("the restore made nothing again")
+	}
+	fl.stackIPv6("false", "")
+	if err := fl.a.Remove(ctx, "acme", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fl.a.Record(ctx, "acme"); err == nil {
+		t.Fatal("the deployment is still recorded")
+	}
+}
+
+// A unit made with the stack leaving stack_ipv6 out records it left out (null); one made before
+// it was recorded (an applied unit recording none) was made without it too. The stack giving one
+// later is refused, naming the key to take out; a remove goes through.
+func TestAStackIPv6AddedToAUnitMadeWithoutIsRefused(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	if err := fl.createStaged("acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	d := fl.dep("acme")
+	if v, ok := d.Units["base"].Settings["stack_ipv6"]; !ok || v != nil {
+		t.Fatalf("stack_ipv6 not recorded left out: %v %v", v, ok)
+	}
+	fl.stackIPv6("true", "")
+	want := "acme/base: units.base.stack_ipv6 in stacks/staged.yaml is true, and the unit's boxes were made with it left out: a box reads it once, when it is made; take it out of the stack, or make the boxes again"
+	if err := fl.a.Power(ctx, "acme", "off"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("stop: %v", err)
+	}
+	delete(d.Units["base"].Settings, "stack_ipv6")
+	if err := fl.a.PutDeployment(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Power(ctx, "acme", "off"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("stop, a unit applied recording none: %v", err)
+	}
+	if err := fl.a.Remove(ctx, "acme", "", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every instance is checked before a run plans anything: with relay.r1's stack_ipv6 changed, each
+// command that plans units (base first) is refused before base is planned (no OpenTofu run of base
+// logged), a reconfigure's new labels for base neither applied nor recorded; a repeated instance's
+// refusal names its unit and name apart, as remove and add take them.
+func TestAStackIPv6ChangeRefusesTheRunBeforeAnyUnitIsApplied(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	fl.stackIPv6("", "true")
+	if err := fl.createStaged("acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Add(ctx, "acme", "relay", "r1", CreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if v := fl.dep("acme").Units["relay"].Instances["r1"].Settings["stack_ipv6"]; v != true {
+		t.Fatalf("relay.r1 recorded %v", v)
+	}
+	fl.armBackups()
+	if err := fl.a.Backup(ctx, []string{"acme"}, BackupOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"alpha", "gamma"} {
+		fl.rel.publish(p, "2026.12.4")
+		if err := fl.a.Pin(ctx, p, "2026.12.4", PinOpts{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fl.stackIPv6("", "false")
+	labels := fl.outputs("acme", model.Ref{Unit: "base"})["labels"]
+	baseRuns := func() int {
+		l, _ := filepath.Glob(filepath.Join(fl.a.Cache, "logs", "*-acme-base-*.log"))
+		return len(l)
+	}
+	want := "acme/relay.r1: units.relay.stack_ipv6 in stacks/staged.yaml is false, and the unit's boxes were made with it true: a box reads it once, when it is made; set it back to true, or make the boxes again with it: stowage-deploy remove acme relay r1, then stowage-deploy add acme relay r1 [options]"
+	commands := []struct {
+		name string
+		run  func() error
+	}{
+		{"reconfigure", func() error { return fl.a.Reconfigure(ctx, "acme", Given{"labels": {"zone=l-q"}}) }},
+		{"credentials", func() error { return fl.a.Credentials(ctx, []string{"acme"}, false) }},
+		{"upgrade", func() error { return fl.a.upgradeOne(ctx, "acme", UpgradeOpts{NoBackup: true}) }},
+		{"restore", func() error { return fl.a.Restore(ctx, "acme", RestoreOpts{}) }},
+		{"create taken up", func() error { return fl.createStaged("acme", nil) }},
+		{"add", func() error { return fl.a.Add(ctx, "acme", "relay", "r2", CreateOpts{}) }},
+		{"start", func() error {
+			d := fl.dep("acme")
+			d.Units["base"].Settings["power"] = "off" // base would be started first
+			if err := fl.a.PutDeployment(ctx, d); err != nil {
+				return err
+			}
+			defer func() { d.Units["base"].Settings["power"] = "on"; _ = fl.a.PutDeployment(ctx, d) }()
+			return fl.a.Power(ctx, "acme", "on")
+		}},
+		{"adopt", func() error {
+			d := fl.dep("acme")
+			b := d.Units["base"].Instance
+			pin := b.Pin
+			b.Pin, b.Applied, b.Carried = nil, false, true
+			if err := fl.a.PutDeployment(ctx, d); err != nil {
+				return err
+			}
+			defer func() { b.Pin, b.Applied, b.Carried = pin, true, false; _ = fl.a.PutDeployment(ctx, d) }()
+			return fl.a.Adopt(ctx, "acme", nil)
+		}},
+	}
+	for _, c := range commands {
+		before := baseRuns()
+		if err := c.run(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if n := baseRuns(); n != before {
+			t.Fatalf("%s: base planned before relay.r1 was refused (%d OpenTofu runs of it)", c.name, n-before)
+		}
+	}
+	if got := fl.outputs("acme", model.Ref{Unit: "base"})["labels"]; !sameJSON(got, labels) {
+		t.Fatalf("base applied: labels %v", got)
+	}
+	if got := fl.dep("acme").Units["base"].Settings["labels"]; got != nil && sameJSON(got, map[string]any{"zone": "l-q"}) {
+		t.Fatalf("base's new labels recorded: %v", got)
+	}
+}
+
+// An upgrade checks the root each moving unit will run before it asks a box, backs up or applies
+// anything: a new release whose root declares no stack_ipv6, for a unit made with one, is refused,
+// though the unit before it would upgrade.
+func TestAnUpgradeToARootWithoutStackIPv6IsRefusedBeforeAnything(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	fl.stackIPv6("", "true")
+	if err := fl.createStaged("acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Add(ctx, "acme", "relay", "r1", CreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	fl.armBackups()
+	for _, p := range []string{"alpha", "gamma"} {
+		fl.rel.publish(p, "2026.12.4")
+		if err := fl.a.Pin(ctx, p, "2026.12.4", PinOpts{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pin, err := model.ReadPin(fl.home, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(roots.Dir(fl.a.Cache, pin.Digest()), "local", "main.tf")
+	tf := mustRead(t, root)
+	decl := "variable \"stack_ipv6\" {\n  type    = bool\n  default = null\n}\n"
+	if !strings.Contains(tf, decl) {
+		t.Fatal("alpha's root declares no stack_ipv6 to take out")
+	}
+	if err := os.Chmod(filepath.Dir(root), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, strings.Replace(tf, decl, "", 1))
+	before := mustMarshal(t, fl.dep("acme"))
+	sets, _ := fl.a.Store.List(ctx, fl.a.Layout.Backups("acme"))
+	err = fl.a.upgradeOne(ctx, "acme", UpgradeOpts{})
+	if err == nil || !strings.Contains(err.Error(), "acme/relay.r1: its boxes were made with stack_ipv6 true (units.relay.stack_ipv6 of stacks/staged.yaml), and the root of alpha on "+localtest.Name+" declares no stack_ipv6 (its release cannot take it): pin a release whose root declares it") {
+		t.Fatalf("got %v", err)
+	}
+	if after, _ := fl.a.Store.List(ctx, fl.a.Layout.Backups("acme")); len(after) != len(sets) || mustMarshal(t, fl.dep("acme")) != before {
+		t.Fatal("a refused upgrade backed up or upgraded a unit")
+	}
+}
+
+// A carried unit's boxes were made by another tool: adopt gives it the stack's stack_ipv6 and
+// records it only once its apply went through. A value the boxes refuse (gamma's root, as the VM
+// module) fails the adopt with nothing recorded; the key fixed, adopt goes through and records it.
+func TestAdoptRecordsTheStackIPv6OnceItsApplyWentThrough(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	if err := fl.createStaged("acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	d := fl.dep("acme")
+	base := d.Units["base"].Instance
+	base.Pin, base.Applied, base.Carried = nil, false, true
+	delete(base.Settings, "stack_ipv6")
+	if err := fl.a.PutDeployment(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	fl.stackIPv6("true", "")
+	if err := fl.a.Adopt(ctx, "acme", nil); err == nil || !strings.Contains(err.Error(), "acme/base: its plan failed") {
+		t.Fatalf("an adopt with another stack_ipv6 than the boxes': %v", err)
+	}
+	if l := fl.logs(t, "base"); !strings.Contains(l, "stack_ipv6: the hub was made with another") {
+		t.Fatalf("not the boxes' refusal: %s", l)
+	}
+	rec, err := fl.a.Record(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := rec.Units["base"].Settings["stack_ipv6"]; ok || !rec.Units["base"].Carried {
+		t.Fatalf("a refused adopt recorded stack_ipv6 %v", v)
+	}
+	fl.stackIPv6("", "")
+	if err := fl.a.Adopt(ctx, "acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := fl.dep("acme").Units["base"].Settings["stack_ipv6"]; !ok || v != nil {
+		t.Fatalf("adopt recorded %v %v", v, ok)
+	}
+	if err := fl.a.Reconfigure(ctx, "acme", nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A unit recorded with a stack_ipv6 whose root declares none (here a development run's local
+// package, its variable taken out) is refused, naming the local root to fix; a remove gives it
+// none and goes through.
+func TestARootWithoutTheRecordedStackIPv6IsRefusedButRemoved(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	fl.stackIPv6("true", "")
+	dev := filepath.Join(t.TempDir(), "gamma")
+	if err := os.CopyFS(dev, os.DirFS(filepath.Join(fl.world, "testdata", "products", "gamma"))); err != nil {
+		t.Fatal(err)
+	}
+	proof := filepath.Join(fl.world, "proof")
+	_ = os.MkdirAll(proof, 0o700)
+	key := filepath.Join(t.TempDir(), "join.key")
+	writeFile(t, key, "jk-the-join-key-0123\n")
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Stack: "staged", Options: Given{"proof-dir": {proof}, "join-key": {"@" + key}}, Dev: map[string]*model.Dev{"gamma": {RootDir: dev}}}); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dev, "local", "main.tf")
+	tf := mustRead(t, root)
+	for _, e := range [][2]string{
+		{"variable \"stack_ipv6\" {\n  type    = bool\n  default = null\n}\n", ""},
+		{"input = { stack_ipv6 = var.stack_ipv6 }", "input = { stack_ipv6 = null }"},
+		{"condition     = terraform_data.hub_seed.input.stack_ipv6 == var.stack_ipv6", "condition     = terraform_data.hub_seed.id != \"\""},
+	} {
+		if !strings.Contains(tf, e[0]) {
+			t.Fatalf("gamma's root lacks %q", e[0])
+		}
+		tf = strings.Replace(tf, e[0], e[1], 1)
+	}
+	writeFile(t, root, tf)
+	if err := fl.a.Reconfigure(ctx, "acme", nil); err == nil || !strings.Contains(err.Error(), "acme/base: its boxes were made with stack_ipv6 true (units.base.stack_ipv6 of stacks/staged.yaml), and the root of gamma on "+localtest.Name+" declares no stack_ipv6 (its local package cannot take it): declare a stack_ipv6 variable (bool) in the root of its local package (--root-dir "+dev+")") {
+		t.Fatalf("got %v: %s", err, fl.logs(t, "base"))
+	}
+	if err := fl.a.Remove(ctx, "acme", "", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A create cut off during a unit's first apply (its boxes made, the unit not recorded applied)
+// recorded its stack_ipv6 left out before it: the stack giving one then refuses the create taken
+// up, and a remove gives the one recorded (none when none is).
+func TestACreateCutOffKeepsTheStackIPv6ItRecorded(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	if err := fl.createStaged("acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	d := fl.dep("acme")
+	d.Units["base"].Applied = false
+	if err := fl.a.PutDeployment(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	fl.stackIPv6("true", "")
+	if err := fl.createStaged("acme", nil); err == nil || !strings.Contains(err.Error(), "acme/base: units.base.stack_ipv6 in stacks/staged.yaml is true, and the unit's boxes were made with it left out") {
+		t.Fatalf("the create taken up: %v", err)
+	}
+	// A record from before stack_ipv6 was recorded holds none: a remove gives none, whatever the
+	// stack says (gamma's root refuses another at the lift).
+	d = fl.dep("acme")
+	delete(d.Units["base"].Settings, "stack_ipv6")
+	if err := fl.a.PutDeployment(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Remove(ctx, "acme", "", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// createChain makes acme from the chain stack: base, the optional hub (stack_ipv6 as given) and
+// the repeated relay after it.
+func (fl *flows) createChain(hubIPv6 string) error {
+	fl.t.Helper()
+	hub := "{ product: alpha, optional: true }"
+	if hubIPv6 != "" {
+		hub = "{ product: alpha, optional: true, stack_ipv6: " + hubIPv6 + " }"
+	}
+	writeFile(fl.t, filepath.Join(fl.home, "stacks", "chain.yaml"), "format: 1\nstack: chain\nunits:\n  base:  { product: gamma }\n  hub:   "+hub+
+		"\n  relay: { product: alpha, repeated: true, after: [hub] }\n")
+	proof := filepath.Join(fl.world, "proof")
+	_ = os.MkdirAll(proof, 0o700)
+	key := filepath.Join(fl.t.TempDir(), "join.key")
+	writeFile(fl.t, key, "jk-the-join-key-0123\n")
+	return fl.a.Create(context.Background(), "acme", CreateOpts{Stack: "chain", With: []string{"hub"}, Options: Given{"proof-dir": {proof}, "join-key": {"@" + key}}})
+}
+
+// An optional unit's stack_ipv6 changed names the commands that make it again, the instances
+// after it removed first; followed literally, remove refuses nothing: an instance left refuses
+// the unit's remove, naming it, and a repeated unit whose instances are all removed does not.
+func TestAnOptionalUnitsStackIPv6HintIsTheRemovesThatWork(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	if err := fl.createChain("true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Add(ctx, "acme", "relay", "r1", CreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(fl.home, "stacks", "chain.yaml"), strings.Replace(mustRead(t, filepath.Join(fl.home, "stacks", "chain.yaml")), "stack_ipv6: true", "stack_ipv6: false", 1))
+	err := fl.a.Reconfigure(ctx, "acme", nil)
+	if err == nil || !strings.Contains(err.Error(), "or make the boxes again with it: stowage-deploy remove acme relay r1, then stowage-deploy remove acme hub, then stowage-deploy add acme hub [options], then stowage-deploy add acme relay r1 [options]") {
+		t.Fatalf("got %v", err)
+	}
+	if err := fl.a.Remove(ctx, "acme", "hub", ""); err == nil || !strings.Contains(err.Error(), "acme: relay is wired to hub (or after it): remove acme relay r1 first") {
+		t.Fatalf("hub removed before relay.r1: %v", err)
+	}
+	if err := fl.a.Remove(ctx, "acme", "relay", "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Remove(ctx, "acme", "hub", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := fl.a.Add(ctx, "acme", "hub", "", CreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if v := fl.dep("acme").Units["hub"].Settings["stack_ipv6"]; v != false {
+		t.Fatalf("hub made again with %v", v)
+	}
+}
+
+// logs is every OpenTofu run log of acme's unit u, oldest first.
+func (fl *flows) logs(t *testing.T, u string) string {
+	t.Helper()
+	logs, _ := filepath.Glob(filepath.Join(fl.a.Cache, "logs", "*-acme-"+u+"-*.log"))
+	sort.Strings(logs)
+	var b strings.Builder
+	for _, l := range logs {
+		b.WriteString(mustRead(t, l))
+	}
+	return b.String()
 }

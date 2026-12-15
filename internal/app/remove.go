@@ -37,6 +37,7 @@ func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error
 	}
 	r := a.newRun(ctx, dep, stack)
 	defer r.close()
+	r.removing = true
 	r.sealing()
 	all, err := r.refs(true)
 	if err != nil {
@@ -65,11 +66,26 @@ func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error
 			gone = []model.Ref{{Unit: unitName, Name: instance}}
 		} else {
 			gone = []model.Ref{{Unit: unitName}}
-			for other := range dep.Units {
+			// A unit that needs it and is there (a repeated unit with an instance left) is removed
+			// first; a repeated unit whose instances are all removed holds nothing that needs it.
+			for _, other := range sortedNames(dep.Units) {
+				o := dep.Units[other]
+				if other == unitName || (o.Instance == nil && len(o.Instances) == 0) {
+					continue
+				}
 				for _, n := range stack.Needs(other) {
-					if n == unitName && other != unitName {
-						return fmt.Errorf("%s: %s is wired to %s (or after it): remove %s first", slug, other, unitName, other)
+					if n != unitName {
+						continue
 					}
+					first := "remove " + slug + " " + other
+					if o.Instance == nil {
+						var each []string
+						for _, name := range sortedNames(o.Instances) {
+							each = append(each, "remove "+slug+" "+other+" "+name)
+						}
+						first = strings.Join(each, ", then ")
+					}
+					return fmt.Errorf("%s: %s is wired to %s (or after it): %s first", slug, other, unitName, first)
 				}
 			}
 		}

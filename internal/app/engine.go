@@ -60,6 +60,12 @@ type run struct {
 	restoring func(model.Ref) error
 	// again is the command that takes a restore under way up (restore --set, create --from-set).
 	again string
+	// removing is a remove's run: its units are given the stack_ipv6 recorded (none when nothing
+	// is), whatever the stack says now: stackIPv6Kept is not checked, nothing is recorded.
+	removing bool
+	// unsaved is a stack_ipv6 recorded by inputs and not written yet: an apply writes the record
+	// first.
+	unsaved bool
 }
 
 // issued is one kit held in memory between its issue and its take.
@@ -173,6 +179,16 @@ func (r *run) boxes(ref model.Ref) (map[string]plan.Box, map[string]any, error) 
 // handoffs' kits (those issued for it now, and the instances whose kit it took before: still
 // named, with no file, so the root keeps the box made).
 func (r *run) inputs(o *Opened) (unit.Inputs, error) {
+	if !r.removing {
+		if err := stackIPv6Kept(r.dep, r.stack, o.Ref, o.Instance); err != nil {
+			return nil, err
+		}
+		recorded, err := recordStackIPv6(o)
+		if err != nil {
+			return nil, err
+		}
+		r.unsaved = r.unsaved || recorded
+	}
 	wired, err := r.a.Wired(r.ctx, o)
 	if err != nil {
 		return nil, err
@@ -180,6 +196,11 @@ func (r *run) inputs(o *Opened) (unit.Inputs, error) {
 	in, err := r.a.Inputs(o, wired)
 	if err != nil {
 		return nil, err
+	}
+	if !r.removing {
+		if err := stackIPv6Root(o); err != nil {
+			return nil, err
+		}
 	}
 	for k, v := range r.extra[o.Ref.String()] {
 		in[k] = v
@@ -312,6 +333,12 @@ func (r *run) applyReplacing(ref model.Ref, label string, replace []string) erro
 	in, err := r.inputs(o)
 	if err != nil {
 		return err
+	}
+	if r.unsaved {
+		if err := r.put(); err != nil {
+			return err
+		}
+		r.unsaved = false
 	}
 	before := r.disjoint(ref)
 	if r.fromSet != nil {

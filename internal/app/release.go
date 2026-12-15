@@ -148,6 +148,9 @@ func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error 
 	}
 	r := a.newRun(ctx, dep, stack)
 	defer r.close()
+	if err := r.stackIPv6Kept(); err != nil {
+		return err
+	}
 	refs, err := r.refs(false)
 	if err != nil {
 		return err
@@ -197,6 +200,9 @@ func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error 
 			return err
 		}
 		if err := keptByOne(un); err != nil {
+			return err
+		}
+		if err := stackIPv6Root(un); err != nil {
 			return err
 		}
 	}
@@ -399,6 +405,9 @@ func (a *App) Adopt(ctx context.Context, slug string, drop []string) error {
 	}
 	r := a.newRun(ctx, dep, stack)
 	defer r.close()
+	if err := r.stackIPv6Kept(); err != nil {
+		return err
+	}
 	put := func() error {
 		var held []*model.Instance
 		for ref := range carried {
@@ -459,6 +468,8 @@ func (a *App) Adopt(ctx context.Context, slug string, drop []string) error {
 		if _, err := o.Change(in, unit.PlanOpts{Expect: o.Expect(), Before: keep}, fmt.Sprintf("adopted at %s", pin.Version)); err != nil {
 			return err
 		}
+		// The record is written only now (its stack_ipv6 among it, recorded by inputs): a carried
+		// unit's boxes were made by another tool, and an adopt they refuse records nothing.
 		inst.Applied, inst.Carried = true, false
 		if err := put(); err != nil {
 			return err

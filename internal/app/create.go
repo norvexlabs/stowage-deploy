@@ -139,6 +139,9 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 	sort.Slice(refs, func(i, j int) bool { return refs[i].String() < refs[j].String() })
 	r := a.newRun(ctx, dep, stack)
 	r.resume = resume
+	if err := r.stackIPv6Kept(); err != nil {
+		return err
+	}
 	var check func(*Opened) error
 	if set != nil {
 		r.again = "create " + slug + " --from-set " + set.Time
@@ -372,6 +375,9 @@ func (a *App) Add(ctx context.Context, slug, unitName, instance string, o Create
 	}
 	r := a.newRun(ctx, dep, stack)
 	r.resume = true // the deployment's own operator files are its
+	if err := r.stackIPv6Kept(); err != nil {
+		return err
+	}
 	defer r.close()
 	r.sealing()
 	resolved, err := a.prepare(r, []model.Ref{{Unit: unitName, Name: instance}}, nil, o, nil)
@@ -490,6 +496,10 @@ func (a *App) prepare(r *run, refs []model.Ref, pins map[string]*model.Pin, o Cr
 		all = append(all, res)
 		for k, v := range res.settings {
 			inst.Settings[k] = v
+		}
+		// Recorded before the record is first written: what the unit's boxes are made with.
+		if _, err := recordStackIPv6(un); err != nil {
+			return nil, err
 		}
 		for _, v := range res.kept {
 			inst.Kept = addOnce(inst.Kept, v)

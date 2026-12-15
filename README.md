@@ -113,7 +113,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 | [docs/operations.md](docs/operations.md) | the commands, handoffs, the provider mirror, the store, the clouds, the operator's directory, releases and pins |
 | [docs/contract.md](docs/contract.md) | what a product's root module must do to be run as a unit |
 | [docs/descriptor.md](docs/descriptor.md) | a product's `stowage-deploy.yaml` |
-| [docs/stack.md](docs/stack.md) | an operator's stack: units, wiring, order |
+| [docs/stack.md](docs/stack.md) | an operator's stack: units, wiring, order, a unit's stack IPv6 |
 | [docs/DESIGN.md](docs/DESIGN.md) | for contributors: the layers, the decisions and why |
 | [CHANGELOG.md](CHANGELOG.md) | the releases |
 

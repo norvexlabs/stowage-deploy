@@ -528,8 +528,9 @@ func (o *Opened) Expect() plan.Expect {
 // ── Variables ───────────────────────────────────────────────────────────────────────────────────
 
 // Inputs is what the unit is given (contract rule 3): its recorded settings, the contract's
-// variables, the cloud's account variables and its location, the descriptor's .env keys, and its
-// wiring; its `later` variables left out until given. Only those the root declares reach it.
+// variables (the recorded stack_ipv6 among them), the cloud's account variables and its location,
+// the descriptor's .env keys, and its wiring; its `later` variables left out until given. Only
+// those the root declares reach it.
 func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs, error) {
 	dep, inst := o.Deployment, o.Instance
 	in := unit.Inputs{}
@@ -582,6 +583,11 @@ func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs,
 	}
 	// ~/… when it lies there: the module's state keeps it, and another operator's plan sees no change.
 	set("disk_dir", env.Tilde(absolute(filepath.Join(a.Cache, "disks")), a.UserHome))
+	// stack_ipv6 is the one recorded (stackipv6.go): left out when recorded so, or none recorded;
+	// a root that declares none is given none (run.inputs refuses that but in a remove).
+	if v, ok := in["stack_ipv6"]; ok && v.V == nil {
+		delete(in, "stack_ipv6")
+	}
 	for k, v := range a.P.TFVars() {
 		set(k, v)
 	}

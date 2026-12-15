@@ -30,6 +30,9 @@ func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
 	}
 	r := a.newRun(ctx, dep, stack)
 	defer r.close()
+	if err := r.stackIPv6Kept(); err != nil {
+		return err
+	}
 	r.sealing()
 	refs, err := r.refs(false)
 	if err != nil {
@@ -221,6 +224,9 @@ func (a *App) Credentials(ctx context.Context, slugs []string, all bool) error {
 		}
 		r := a.newRun(ctx, dep, stack)
 		defer r.close()
+		if err := r.stackIPv6Kept(); err != nil {
+			return err
+		}
 		refs, err := r.refs(false)
 		if err != nil {
 			return err

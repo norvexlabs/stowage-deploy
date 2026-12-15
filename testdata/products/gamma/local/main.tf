@@ -20,6 +20,11 @@ variable "ssh_sources" {
   type     = list(string)
   nullable = false
 }
+# Raised by credentials: a unit it applies.
+variable "secret_inputs_version" {
+  type    = number
+  default = 1
+}
 variable "installers" { type = map(string) }
 variable "release_version" { type = string }
 variable "deletion_protection" {
@@ -75,6 +80,12 @@ variable "hub_record" {
   type    = string
   default = ""
 }
+# The stack's stack_ipv6, read by the hub's seed once, when it is made: a change later is refused
+# at plan, as the VM module refuses it.
+variable "stack_ipv6" {
+  type    = bool
+  default = null
+}
 variable "proof_dir" {
   type    = string
   default = null
@@ -89,8 +100,21 @@ resource "terraform_data" "hub_server" {
   input = { power = var.power, size = var.size }
 }
 
+resource "terraform_data" "hub_seed" {
+  input = { stack_ipv6 = var.stack_ipv6 }
+  lifecycle {
+    ignore_changes = [input]
+  }
+}
+
 resource "terraform_data" "hub_install" {
   input = { installer = var.installers["hub"], deletion_protection = var.deletion_protection }
+  lifecycle {
+    precondition {
+      condition     = terraform_data.hub_seed.input.stack_ipv6 == var.stack_ipv6
+      error_message = "stack_ipv6: the hub was made with another"
+    }
+  }
   provisioner "local-exec" {
     when    = destroy
     command = self.input.deletion_protection ? "echo 'hub: deletion protection is on' >&2; exit 1" : "true"
@@ -133,7 +157,7 @@ output "boxes" {
       names         = ["core.${var.slug}.example"]
       ctl_path      = "/opt/gamma/gamma-stow"
       server        = "terraform_data.hub_server"
-      remake        = ["terraform_data.hub_server", "terraform_data.hub_install"]
+      remake        = ["terraform_data.hub_server", "terraform_data.hub_seed", "terraform_data.hub_install"]
     }
     edge = {
       made          = local.edge_made

@@ -45,6 +45,11 @@ variable "deletion_protection" {
   type    = bool
   default = true
 }
+# The stack's stack_ipv6 (null: not given), as a root passes it to the VM module.
+variable "stack_ipv6" {
+  type    = bool
+  default = null
+}
 variable "size" {
   type    = string
   default = "small"

@@ -80,7 +80,7 @@ var ContractVariables = map[string]bool{
 	"user": true, "deletion_protection": true, "installers": true, "release_version": true,
 	"secret_inputs_version": true, "backup": true, "secrets_export": true, "restore_pending": true,
 	"registry_pull_user": true, "registry_pull_password": true, "release_public_key_files": true,
-	"disk_dir": true, "inputs": true,
+	"disk_dir": true, "inputs": true, "stack_ipv6": true,
 }
 
 // BoxFields is the fields of each box of the `boxes` output (contract rule 4).

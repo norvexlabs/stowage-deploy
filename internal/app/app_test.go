@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -622,6 +623,161 @@ func TestALocalStateKeepsEverythingUnderStateDir(t *testing.T) {
 		if _, err := Load(home, a.Cache); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", extra, err)
 		}
+	}
+}
+
+// A unit's stack_ipv6 is recorded from the stack before its first plan (true, false, or null for
+// left out) and given from the record: left out, the variable is not given. A root that declares
+// none is refused: before anything is recorded, naming the stack's key; once recorded (a new pin's
+// root), naming the pin.
+func TestTheStacksStackIPv6IsRecordedAndReachesTheRoot(t *testing.T) {
+	t.Parallel()
+	home, rel := operatorDir(t)
+	a := load(t, home, rel)
+	a.Yes = true
+	d := deployment(t, a, nil)
+	s, err := a.Stack("pair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := a.Open(context.Background(), d, s, model.Ref{Unit: "hub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setUnit := func(name string, v *bool) {
+		u := s.Units[name]
+		u.StackIPv6 = v
+		s.Units[name] = u
+	}
+	in, err := a.Inputs(hub, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := in["stack_ipv6"]; ok {
+		t.Fatalf("stack_ipv6 given with nothing recorded: %+v", v)
+	}
+	for _, want := range []bool{true, false} {
+		delete(hub.Instance.Settings, "stack_ipv6")
+		setUnit("hub", &want)
+		if rec, err := recordStackIPv6(hub); err != nil || !rec || hub.Instance.Settings["stack_ipv6"] != want {
+			t.Fatalf("recorded %v %v: %v", rec, err, hub.Instance.Settings["stack_ipv6"])
+		}
+		in, err := a.Inputs(hub, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in["stack_ipv6"].V != want {
+			t.Fatalf("stack_ipv6: %v, want %v", in["stack_ipv6"].V, want)
+		}
+		p, err := hub.Plan(in, unit.PlanOpts{Expect: hub.Expect()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(p.Plan.Variables["stack_ipv6"].Value)
+		p.Discard()
+		if got != fmt.Sprint(want) {
+			t.Fatalf("the plan's stack_ipv6: %s, want %v", got, want)
+		}
+	}
+	// Recorded already: the stack's value is not taken again.
+	setUnit("hub", nil)
+	if rec, err := recordStackIPv6(hub); err != nil || rec || hub.Instance.Settings["stack_ipv6"] != false {
+		t.Fatalf("recorded again: %v %v %v", rec, err, hub.Instance.Settings["stack_ipv6"])
+	}
+	// Left out: recorded null, not given.
+	delete(hub.Instance.Settings, "stack_ipv6")
+	if rec, err := recordStackIPv6(hub); err != nil || !rec {
+		t.Fatalf("%v %v", rec, err)
+	}
+	if v, ok := hub.Instance.Settings["stack_ipv6"]; !ok || v != nil {
+		t.Fatalf("left out recorded as %v %v", v, ok)
+	}
+	if in, err := a.Inputs(hub, nil); err != nil || in["stack_ipv6"].V != nil {
+		t.Fatalf("left out given: %v %v", in["stack_ipv6"], err)
+	} else if _, ok := in["stack_ipv6"]; ok {
+		t.Fatal("left out given as null")
+	}
+	app, err := a.Open(context.Background(), d, s, model.Ref{Unit: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	setUnit("app", &on)
+	_, err = recordStackIPv6(app)
+	if err == nil || !strings.Contains(err.Error(), "acme/app: stacks/pair.yaml gives units.app.stack_ipv6, and the root of beta on "+localtest.Name+" declares no stack_ipv6 (its release cannot take it): take the key out of the stack, or pin a release whose root declares it") {
+		t.Fatalf("a root without stack_ipv6 given it: %v", err)
+	}
+	if _, ok := app.Instance.Settings["stack_ipv6"]; ok {
+		t.Fatal("recorded though refused")
+	}
+	app.Instance.Settings["stack_ipv6"] = true
+	if in, err := a.Inputs(app, nil); err != nil || in["stack_ipv6"].V != true {
+		t.Fatalf("a recorded stack_ipv6 not given (the root's declarations filter it): %v %v", in["stack_ipv6"], err)
+	}
+	if err = stackIPv6Root(app); err == nil || !strings.Contains(err.Error(), "acme/app: its boxes were made with stack_ipv6 true (units.app.stack_ipv6 of stacks/pair.yaml), and the root of beta on "+localtest.Name+" declares no stack_ipv6 (its release cannot take it): pin a release whose root declares it") {
+		t.Fatalf("a recorded stack_ipv6 for a root without it: %v", err)
+	}
+	// A development run's local package: the fix is its root's.
+	app.Instance.Dev = &model.Dev{RootDir: "/src/beta"}
+	if err = stackIPv6Root(app); err == nil || !strings.Contains(err.Error(), "declares no stack_ipv6 (its local package cannot take it): declare a stack_ipv6 variable (bool) in the root of its local package (--root-dir /src/beta)") {
+		t.Fatalf("a local package's root without it: %v", err)
+	}
+	delete(app.Instance.Settings, "stack_ipv6")
+	if _, err = recordStackIPv6(app); err == nil || !strings.Contains(err.Error(), "take the key out of the stack, or declare a stack_ipv6 variable (bool) in the root of its local package (--root-dir /src/beta)") {
+		t.Fatalf("a local package's root without it, given it: %v", err)
+	}
+}
+
+// The commands that make a unit's boxes again are the ones remove and add take: a repeated
+// instance alone; an optional unit with the units that need it (at any depth) removed first and
+// added after; the whole deployment when a unit made by create needs it, or for such a unit.
+func TestTheCommandsThatMakeABoxAgainAreTheOnesRemoveTakes(t *testing.T) {
+	t.Parallel()
+	s, err := model.ParseStack("chain.yaml", []byte(`format: 1
+stack: chain
+units:
+  base: { product: gamma }
+  hub:  { product: alpha, optional: true }
+  mid:  { product: alpha, optional: true, after: [hub] }
+  app:  { product: beta, optional: true }
+  relay: { product: alpha, repeated: true, after: [mid] }
+  tail: { product: beta, optional: true, after: [app] }
+  core: { product: gamma, after: [tail] }
+wiring:
+  app:
+    endpoint: { from: hub, output: endpoint }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := &model.Instance{}
+	d := &model.Deployment{Slug: "acme", Units: map[string]*model.Unit{
+		"base":  {Product: "gamma", Instance: one},
+		"hub":   {Product: "alpha", Instance: one},
+		"mid":   {Product: "alpha", Instance: one},
+		"relay": {Product: "alpha", Instances: map[string]*model.Instance{"r2": one, "r1": one}},
+	}}
+	for ref, want := range map[model.Ref]string{
+		{Unit: "relay", Name: "r1"}: "stowage-deploy remove acme relay r1, then stowage-deploy add acme relay r1 [options]",
+		{Unit: "mid"}:               "stowage-deploy remove acme relay r1, then stowage-deploy remove acme relay r2, then stowage-deploy remove acme mid, then stowage-deploy add acme mid [options], then stowage-deploy add acme relay r1 [options], then stowage-deploy add acme relay r2 [options]",
+		{Unit: "hub"}:               "stowage-deploy remove acme relay r1, then stowage-deploy remove acme relay r2, then stowage-deploy remove acme mid, then stowage-deploy remove acme hub, then stowage-deploy add acme hub [options], then stowage-deploy add acme mid [options], then stowage-deploy add acme relay r1 [options], then stowage-deploy add acme relay r2 [options]",
+		{Unit: "base"}:              "stowage-deploy remove acme, then stowage-deploy create acme --stack chain [options]",
+	} {
+		if got := remakeCommands(d, s, ref); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", ref, got, want)
+		}
+	}
+	// app and tail present: core, made by create, needs tail, which needs app.
+	d.Units["app"] = &model.Unit{Product: "beta", Instance: one}
+	d.Units["tail"] = &model.Unit{Product: "beta", Instance: one}
+	d.Units["core"] = &model.Unit{Product: "gamma", Instance: one}
+	if got, want := remakeCommands(d, s, model.Ref{Unit: "app"}), "stowage-deploy remove acme, then stowage-deploy create acme --stack chain [options]"; got != want {
+		t.Errorf("app: %s", got)
+	}
+	// hub: app (wired from it) now present too, removed before hub, added after.
+	delete(d.Units, "core")
+	if got, want := remakeCommands(d, s, model.Ref{Unit: "hub"}), "stowage-deploy remove acme tail, then stowage-deploy remove acme relay r1, then stowage-deploy remove acme relay r2, then stowage-deploy remove acme mid, then stowage-deploy remove acme app, then stowage-deploy remove acme hub, then stowage-deploy add acme hub [options], then stowage-deploy add acme app [options], then stowage-deploy add acme mid [options], then stowage-deploy add acme relay r1 [options], then stowage-deploy add acme relay r2 [options], then stowage-deploy add acme tail [options]"; got != want {
+		t.Errorf("hub with app and tail:\n got %s\nwant %s", got, want)
 	}
 }
 

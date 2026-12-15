@@ -421,6 +421,9 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 	r := a.newRun(ctx, dep, stack)
 	r.again = takeUp(slug, &model.Restore{Set: set.Time, Partial: partial})
 	defer r.close()
+	if err := r.stackIPv6Kept(); err != nil {
+		return err
+	}
 	r.sealing()
 	refs, err := r.refs(false)
 	if err != nil {

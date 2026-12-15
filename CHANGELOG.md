@@ -3,6 +3,28 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.8.0]
+
+### Added
+
+- A stack's unit takes `stack_ipv6: true` or `false`, given to its root: with a root on the VM
+  module 0.7.0 or later, IPv6 on the boxes' stacks apart from their links, so a box reached over a
+  mesh VPN serves its clients by their own IPv6 address (a release built by Stowage 0.67.0 or
+  later). It is recorded before the unit is first planned (by `adopt`, once its apply went
+  through) and given from the record from then on, a restore included. The stack saying otherwise
+  later refuses every run of the deployment but `remove` before it plans, backs up or changes
+  anything, naming the commands that make the boxes again; `remove` gives the recorded value and
+  still removes it. A unit whose root does not take it is refused, as is an upgrade to such a root
+  for a unit made with it.
+- `stack_ipv6` joins the variables stowage-deploy gives: a product's `.env` key, option or a
+  stack's wiring naming it is refused.
+
+### Fixed
+
+- `remove <slug> <unit>` of a unit another unit needs (wiring or `after`) is no longer refused
+  forever once that other unit is a repeated one whose instances are all removed, and the
+  refusal names the instances to remove first.
+
 ## [0.7.0] - 2026-12-15
 
 ### Security

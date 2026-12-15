@@ -23,6 +23,9 @@ type StackUnit struct {
 	Optional bool     `yaml:"optional"`
 	Repeated bool     `yaml:"repeated"`
 	After    []string `yaml:"after"`
+	// StackIPv6 is the root variable stack_ipv6 its root is given on every run: IPv6 on its boxes'
+	// stacks apart from their links. nil: not given (the root's default).
+	StackIPv6 *bool `yaml:"stack_ipv6"`
 }
 
 // Wire gives a consumer's variable from a producer's output.

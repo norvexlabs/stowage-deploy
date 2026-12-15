@@ -38,6 +38,9 @@ func (a *App) Power(ctx context.Context, slug, want string) error {
 	}
 	r := a.newRun(ctx, dep, stack)
 	defer r.close()
+	if err := r.stackIPv6Kept(); err != nil {
+		return err
+	}
 	refs, err := r.refs(want == "off")
 	if err != nil {
 		return err

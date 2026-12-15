@@ -34,12 +34,6 @@ here (CLAUDE.md); a done item is deleted.
 
 ## Later
 
-- **The stack's IPv6 on an overlay box**: Stowage 0.67.0 (`vm seed --stack-ipv6`), provider 0.20.0
-  (`stowage_vm_seed.stack_ipv6`) and the module 0.7.0 (`stack_ipv6`) turn on IPv6 on a box's
-  stack apart from its link, so the front serves a client over a mesh VPN by its own IPv6
-  address. An operator-file setting would pass it to the module for such boxes (on Scaleway,
-  `ipv6 = false` with `stack_ipv6 = true`); the module refuses a change after a box is made.
-
 - **`doctor`: the DNS token's scope**, once stowage-deploy holds a DNS token (none today).
 
 - **Adding or removing an age recipient**: a command seals the operator archive and the backup
