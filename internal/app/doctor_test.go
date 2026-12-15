@@ -90,6 +90,13 @@ func TestDoctor(t *testing.T) {
 		t.Errorf("another trusted signer: %+v", c)
 	}
 	fl.rel.signer = fp
+	// A release needing a feature this stowage lacks: its refusal, the Stowage to read it with
+	// included, is the pin's check's failure.
+	fl.rel.refuse = needsRefusal
+	if c := run()["release alpha"]; c.Err == nil || !strings.Contains(c.Err.Error(), needsFix) {
+		t.Errorf("a release this stowage cannot read: %+v", c)
+	}
+	fl.rel.refuse = ""
 	// A development run takes no release: neither stowage nor the release keys are checked.
 	releases = false
 	if got := run(); got["stowage"].Name != "" || got["release keys"].Name != "" || got["store"].Err != nil {

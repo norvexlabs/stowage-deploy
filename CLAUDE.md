@@ -61,7 +61,7 @@ describes is enough. Every other commit clears these, in order, before `git comm
 1. **`make check`** green (Docker: gofmt, go vet, staticcheck, govulncheck, the hooks' test,
    `go test -race` with the pinned OpenTofu, under which a flow test without `tofu` fails), then
    **`make build`**; **`make stack-sync`** prints PASS (a Stowage checkout beside this one); a
-   change to `.goreleaser.yml` or a workflow runs **`make release-check`**. The host's Go is for
+   change to `.goreleaser.yml`, a workflow or the Makefile's `release-check` runs **`make release-check`**. The host's Go is for
    iteration (`GOWORK=off go test ./internal/<pkg>`), never the gate.
 2. **Docs in sync**: list what the diff makes visible (commands, flags, keys, files, refusals) and
    check that README.md or the reference page names each one; CHANGELOG.md's top entry has a line

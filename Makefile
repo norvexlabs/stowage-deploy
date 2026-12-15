@@ -34,6 +34,11 @@ GORELEASER := docker.io/goreleaser/goreleaser:v2.19.0@sha256:b62e651c2fd9e7b1c94
 release-check: | $(GOCACHE_DIR)    ## .goreleaser.yml checked, a snapshot release made in dist/: archives and checksums (unsigned, unpublished)
 	$(DOCKER_GO) -e GOTOOLCHAIN=go$(GO_VERSION) --entrypoint sh $(GORELEASER) -c \
 	  'git config --global --add safe.directory /src && goreleaser check && goreleaser release --snapshot --clean --skip=sign,publish --parallelism 2'
+	# Each binary built is audited as a release of a Stowage project is: it keeps its symbol table
+	# (go tool nm names its main.main: a stripped Mach-O still lists its dynamic imports), by which
+	# govulncheck tells the code it links, and govulncheck in binary mode
+	# refuses one linking a known vulnerable function (exit 3).
+	$(GO) sh -c 'set -e; n=0; for b in dist/*/stowage-deploy*; do go tool nm "$$b" | grep " T main.main$$" > /dev/null || { echo "$$b: no Go symbol table"; exit 1; }; echo "govulncheck $$b"; go tool govulncheck -mode binary "$$b"; n=$$((n+1)); done; test $$n -gt 0'
 
 test: | $(GOCACHE_DIR)             ## fast loop: the tests without the race detector (the flow tests skip without tofu); never the gate
 	$(GO) go test -count=1 -p 4 ./...

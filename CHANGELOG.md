@@ -3,6 +3,14 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.7.0]
+
+### Security
+
+- Each release is audited before it is published, as a Stowage project's release is: every
+  binary keeps its symbol table and is refused when govulncheck finds a known vulnerable function
+  linked in it. The binaries are a little larger.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

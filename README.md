@@ -138,7 +138,7 @@ Docker is the only requirement:
 ```sh
 make check        # gofmt, go vet, staticcheck, govulncheck, the hooks' test, go test -race with the pinned OpenTofu
 make build        # ./bin/stowage-deploy, only after green checks
-make release-check  # the GoReleaser configuration and a snapshot release, unsigned
+make release-check  # the GoReleaser configuration and a snapshot release, unsigned; each binary audited (symbol table kept, govulncheck -mode binary)
 make stack-sync   # testdata/machine against a Stowage checkout (STOWAGE_DIR)
 ```
 

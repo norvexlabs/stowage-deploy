@@ -13,7 +13,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - "-s -w -buildid= -X main.version={{ .Version }}"
+      - "-w -buildid= -X main.version={{ .Version }}"
     goos: [linux, darwin]
     goarch: [amd64, arm64]
     binary: stowage-deploy

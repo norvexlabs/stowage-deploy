@@ -43,6 +43,8 @@ type releases struct {
 	fetched []string
 	// signer is the key every release is signed by (default signedBy).
 	signer string
+	// refuse, set, is the refusal stowage answers every resolve and fetch with (exit 3).
+	refuse string
 	// yanked and changelog are each version's, as After and Resolve give them.
 	yanked    map[string]bool
 	changelog map[string]string
@@ -72,6 +74,9 @@ func packageOf(product, version string) string {
 }
 
 func (r *releases) release(w stowagecli.Want, product string) (*stowagecli.Release, error) {
+	if r.refuse != "" {
+		return nil, &stowagecli.Refused{Msg: "stowage resolve " + w.Repo + " " + w.Version + " refused it: " + r.refuse}
+	}
 	if w.Version == stowagecli.Latest { // the product's last version published, in string order
 		for k := range r.published {
 			if p, v, _ := strings.Cut(k, " "); p == product && (w.Version == stowagecli.Latest || v > w.Version) {
@@ -164,4 +169,27 @@ func (r *releases) After(_ context.Context, repo, channel, version string) (*sto
 		l.Releases = append(l.Releases, stowagecli.Listed{Version: v, Revision: 1, Yanked: r.yanked[v], Changelog: r.changelog[v]})
 	}
 	return l, nil
+}
+
+// needsRefusal is what Stowage (0.65.0 or later) says on standard error, exit 3, of a release
+// needing a feature it does not read: its reason, then the fix naming the Stowage that reads it.
+const (
+	needsFix     = "stowage: to go on: read it with Stowage 0.70.0 or later: its stowage command, or the release's own installer"
+	needsRefusal = "stowage: the release needs vex-reader, which this Stowage does not read (Stowage 0.70.0 published it)\n" + needsFix
+)
+
+// A release this stowage is too old for is refused by pin and by a run, each showing stowage's
+// refusal whole, the Stowage to upgrade to included: stowage-deploy relays it, never judges it.
+func TestAReleaseThisStowageCannotReadIsRefusedNamingTheStowageToUse(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	fl.rel.publish("alpha", "2026.12.4")
+	fl.rel.refuse = needsRefusal
+	if err := fl.a.Pin(ctx, "alpha", "2026.12.4", PinOpts{}); err == nil || !strings.Contains(err.Error(), needsFix) {
+		t.Errorf("pin: %v", err)
+	}
+	if err := fl.a.Create(ctx, "acme", CreateOpts{Stack: "pair", With: []string{"app"}, Options: Given{"size": {"small"}}}); err == nil || !strings.Contains(err.Error(), needsFix) {
+		t.Errorf("a run: %v", err)
+	}
 }

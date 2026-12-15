@@ -39,7 +39,7 @@ if [ -n "$DOCKER_CONFIG" ]; then
 fi
 case "$1" in fetch) { [ "$FAKE_EXIT" = 0 ] || [ -n "$FAKE_MKDIR" ]; } && mkdir "$5" ;; esac
 printf '%s' "$FAKE_OUT"
-echo "the reason; to go on: the fix" >&2
+printf '%s\n' "${FAKE_ERR:-the reason; to go on: the fix}" >&2
 exit "$FAKE_EXIT"
 `
 	if err := testutil.WriteExecutable(bin, []byte(script)); err != nil {
@@ -260,5 +260,30 @@ func TestAfterAndLatest(t *testing.T) {
 	// Any other version must be the one answered.
 	if _, err := c.Resolve(context.Background(), Want{Repo: "r.example/p/notes-installer", Version: "1.0.0", Channel: "stable"}); err == nil {
 		t.Error("another version taken")
+	}
+}
+
+// Stowage's refusal of a release it is too old for (exit 3, two lines on standard error) is
+// relayed whole by resolve and fetch: its reason and the Stowage to read the release with.
+func TestAReleaseStowageIsTooOldForIsRelayedWhole(t *testing.T) {
+	bin, _ := fakeStowage(t)
+	t.Setenv("FAKE_EXIT", "3")
+	t.Setenv("FAKE_ERR", "stowage: the release needs vex-reader, which this Stowage does not read (Stowage 0.70.0 published it)\nstowage: to go on: read it with Stowage 0.70.0 or later: its stowage command, or the release's own installer")
+	c := &CLI{Bin: bin, Keys: []string{"/k/a.pub"}}
+	for name, call := range map[string]func() error{
+		"resolve": func() error {
+			_, err := c.Resolve(context.Background(), Want{Repo: "r.example/p/notes-installer", Version: "2.0.0"})
+			return err
+		},
+		"fetch": func() error {
+			_, err := c.Fetch(context.Background(), Want{Repo: "r.example/p/notes-installer", Version: "2.0.0"}, filepath.Join(t.TempDir(), "rel"))
+			return err
+		},
+	} {
+		err := call()
+		var r *Refused
+		if !errors.As(err, &r) || !strings.Contains(err.Error(), "needs vex-reader") || !strings.Contains(err.Error(), "read it with Stowage 0.70.0 or later") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
