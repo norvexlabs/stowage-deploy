@@ -3,7 +3,7 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
-## [0.9.2]
+## [0.9.2] - 2026-12-16
 
 ### Changed
 
