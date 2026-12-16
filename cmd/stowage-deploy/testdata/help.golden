@@ -1,0 +1,55 @@
+stowage-deploy — stacks of Stowage releases on clouds
+
+Usage: stowage-deploy [-v] [-y] <command> [arguments]
+  -v, --verbose   stream OpenTofu's whole output (else to .cache/logs/)
+  -y, --yes       apply without asking
+
+Deployments
+  list                                           deployments: stack, units and releases, power
+  show <slug>                                    a deployment's units, boxes, names, power, releases
+  create <slug> [--stack S] [-t T] [--with U] [--from-set TIME] [options] the deployment's units in order, handoffs between them
+  add <slug> <unit> [<name>] [options]           an optional unit, or an instance of a repeated one
+  remove <slug> [<unit> [<name>]]                the deployment, a unit or an instance, destroyed in reverse order
+  check <slug>                                   per box: status, the descriptor's check, closed ports, kits
+  stop <slug>                                    power off, unit by unit in reverse order
+  start <slug>                                   power on, unit by unit in order, until every box is ready
+  reconfigure <slug> [options]                   later values, changed options, SSH sources from .env
+  upgrade <slug>… | --all [--product P] [--no-backup] a backup set, then each unit of the product to its pin
+  credentials <slug>… | --all                    the .env credentials given again
+  rekey <slug>… | --all                          every state written again with STATE_PASSPHRASE
+
+Disaster recovery
+  backup <slug>… | --all [--new-identity]        one set: every made box of every unit
+  restore <slug> [--set TIME] [--partial]        from the latest set: remake addresses replaced, backups restored
+  adopt <slug> [--drop '<unit>: <address>: <KEY>']… a deployment's units carried from another tool, planned at their products' pins
+  bootstrap                                      this machine an operator's again, from the sealed operator files
+  recipients                                     the backup identity and the operator's files sealed for AGE_RECIPIENTS again
+
+First start
+  init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C] a new operator's directory: the release keys, the first pin, .env with every key explained, the product's stacks
+  doctor                                         checks the operator's directory before anything is made: each failure with its fix
+
+Releases and templates
+  releases <product>                             the releases after the product's pin on its channel, signed, in the release scheme's order
+  changelog <product> [<version>] [--to V]       the changelog from the product's pin to the latest (or to V), or of one version, from its signed releases
+  pin <product> <version> [--from <prefix>/<name>-installer] [--channel C] fetch a release's OpenTofu package and pin it with its installers, signatures checked
+  templates                                      the templates of every pinned product's descriptor
+
+Troubleshooting
+  logs [<slug>]                                  the latest runs' logs; with a slug, its last run's errors and its log
+  tf <slug> <unit> [<name>] <tofu command…>      OpenTofu itself on a unit's state
+  ssh <slug> [<box>] [-- <command>…]             a shell on a box, or one command there, over the pinned SSH
+
+Each change shows its plan's resources (+ made, ~ changed, ± replaced, - destroyed), then asks.
+deployments: stack, units and releases, power
+
+Usage: stowage-deploy list
+
+Options:
+  -h, --help   help for list
+fetch a release's OpenTofu package and pin it with its installers, signatures checked
+
+Usage: stowage-deploy pin <product> <version> [--from <prefix>/<name>-installer] [--channel C]
+
+Options:
+  -h, --help   help for pin

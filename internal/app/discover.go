@@ -116,12 +116,12 @@ func PrintSections(w io.Writer, sections []Section) {
 		}
 		mark := ""
 		if s.Yanked {
-			mark = "  " + ui.Yellow("yanked")
+			mark = "  " + ui.Out.Yellow("yanked")
 		}
-		fmt.Fprintf(w, "%s%s\n", ui.Bold(fmt.Sprintf("## %s (revision %d)", s.Version, s.Revision)), mark)
+		fmt.Fprintf(w, "%s%s\n", ui.Out.Bold(fmt.Sprintf("## %s (revision %d)", s.Version, s.Revision)), mark)
 		text := strings.TrimRight(s.Text, "\n")
 		if text == "" {
-			text = ui.Dim("(no changelog in its release)")
+			text = ui.Out.Dim("(no changelog in its release)")
 		}
 		fmt.Fprintln(w, text)
 	}

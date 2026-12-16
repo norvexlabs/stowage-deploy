@@ -145,9 +145,9 @@ func listCmd(ctx context.Context) *cobra.Command {
 			var out [][]string
 			offPin, carried := false, false
 			for _, r := range rows {
-				power := ui.Dim(r.Power)
+				power := ui.Out.Dim(r.Power)
 				if r.Power == "on" {
-					power = ui.Green(r.Power)
+					power = ui.Out.Green(r.Power)
 				}
 				units := strings.Join(r.Units, ", ")
 				if r.Carried {
@@ -157,20 +157,20 @@ func listCmd(ctx context.Context) *cobra.Command {
 					units, offPin = units+" ↑", true
 				}
 				if r.Carried || r.OffPin {
-					units = ui.Yellow(units)
+					units = ui.Out.Yellow(units)
 				}
 				slug := r.Slug
 				if r.Dev {
-					slug += ui.Dim(" (dev)")
+					slug += ui.Out.Dim(" (dev)")
 				}
 				out = append(out, []string{slug, r.Stack, power, r.Location, units})
 			}
-			fmt.Println(ui.Table([]string{"SLUG", "STACK", "POWER", "LOCATION", "UNITS"}, out))
+			fmt.Println(ui.Out.Table([]string{"SLUG", "STACK", "POWER", "LOCATION", "UNITS"}, out))
 			if offPin {
-				fmt.Fprintln(os.Stderr, ui.Dim("↑ a unit at another release than its product's pin: upgrade it"))
+				fmt.Fprintln(os.Stderr, ui.Err.Dim("↑ a unit at another release than its product's pin: upgrade it"))
 			}
 			if carried {
-				fmt.Fprintln(os.Stderr, ui.Dim("⇢ a unit carried from another tool: adopt it"))
+				fmt.Fprintln(os.Stderr, ui.Err.Dim("⇢ a unit carried from another tool: adopt it"))
 			}
 			return nil
 		},
@@ -191,18 +191,18 @@ func showCmd(ctx context.Context) *cobra.Command {
 			}
 			dev := ""
 			if d.IsDev() {
-				dev = ui.Yellow(" (made from a local package directory: no upgrade, restore or adopt)")
+				dev = ui.Out.Yellow(" (made from a local package directory: no upgrade, restore or adopt)")
 			}
-			fmt.Printf("%s  stack %s, %s %s%s\n", ui.Bold(d.Slug), d.Stack, d.Cloud, d.Location, dev)
+			fmt.Printf("%s  stack %s, %s %s%s\n", ui.Out.Bold(d.Slug), d.Stack, d.Cloud, d.Location, dev)
 			var out [][]string
 			for _, r := range rows {
-				power := ui.Dim(r.Power)
+				power := ui.Out.Dim(r.Power)
 				if r.Power == "on" {
-					power = ui.Green(r.Power)
+					power = ui.Out.Green(r.Power)
 				}
 				out = append(out, []string{r.Ref, r.Product + " " + r.Version, power, r.Box, r.Made, r.Address, strings.Join(r.Names, ", ")})
 			}
-			fmt.Println(ui.Table([]string{"UNIT", "RELEASE", "POWER", "BOX", "STATE", "ADDRESS", "NAMES"}, out))
+			fmt.Println(ui.Out.Table([]string{"UNIT", "RELEASE", "POWER", "BOX", "STATE", "ADDRESS", "NAMES"}, out))
 			return nil
 		},
 	}
@@ -227,9 +227,9 @@ func templatesCmd() *cobra.Command {
 			}
 			var out [][]string
 			for _, r := range rows {
-				out = append(out, []string{ui.Accent(r.Name), r.Product + " " + r.Version, r.Options, r.Description})
+				out = append(out, []string{ui.Out.Accent(r.Name), r.Product + " " + r.Version, r.Options, r.Description})
 			}
-			fmt.Println(ui.Table([]string{"TEMPLATE", "PRODUCT", "OPTIONS", "DESCRIPTION"}, out))
+			fmt.Println(ui.Out.Table([]string{"TEMPLATE", "PRODUCT", "OPTIONS", "DESCRIPTION"}, out))
 			return nil
 		},
 	}
@@ -252,7 +252,7 @@ func logsCmd() *cobra.Command {
 					ui.Say("no run logged yet")
 				}
 				for i := len(logs) - 1; i >= 0 && i >= len(logs)-15; i-- {
-					fmt.Println("  " + ui.Dim(logs[i].Path))
+					fmt.Println("  " + ui.Out.Dim(logs[i].Path))
 				}
 				return nil
 			}

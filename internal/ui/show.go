@@ -1,14 +1,12 @@
 package ui
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"strings"
 
-	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
 )
@@ -62,17 +60,17 @@ func ShowErrors(logPath string) {
 		if strings.HasPrefix(b, "Warning: ") {
 			c = colYellow
 		}
-		fmt.Fprintln(os.Stderr, Box(b, c))
+		fmt.Fprintln(os.Stderr, Err.box(b, c))
 	}
-	fmt.Fprintln(os.Stderr, Dim("  the whole run: "+logPath))
+	fmt.Fprintln(os.Stderr, Err.Dim("  the whole run: "+logPath))
 }
 
-// Box is s in a rounded border of colour c (plain, indented, when not Styled).
-func Box(s string, c lipgloss.TerminalColor) string {
-	if !Styled {
+// box is s in a rounded border of colour c (plain, indented, when p is plain).
+func (p Printer) box(s string, c lipgloss.TerminalColor) string {
+	if !p.on {
 		return "  " + strings.ReplaceAll(s, "\n", "\n  ")
 	}
-	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Padding(0, 1).Render(s)
+	return p.r.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c).Padding(0, 1).Render(s)
 }
 
 // Change is one resource a plan changes.
@@ -84,43 +82,44 @@ type Change struct {
 // ShowPlan prints a plan's changes by action — + made, ~ changed, ± replaced, - destroyed, ⊘
 // forgotten (out of the state, kept in the cloud) — and their counts; outputs alone, when nothing
 // else changes.
-func ShowPlan(changes []Change, outputs []string) { showPlan(os.Stderr, changes, outputs) }
+func ShowPlan(changes []Change, outputs []string) { Err.showPlan(os.Stderr, changes, outputs) }
 
-func showPlan(w io.Writer, changes []Change, outputs []string) {
+func (p Printer) showPlan(w io.Writer, changes []Change, outputs []string) {
 	var add, chg, rep, del, fgt int
 	for _, c := range changes {
 		switch c.Action {
 		case "create":
 			add++
-			fmt.Fprintln(w, "  "+Green("+ "+c.Address))
+			fmt.Fprintln(w, "  "+p.Green("+ "+c.Address))
 		case "update":
 			chg++
-			fmt.Fprintln(w, "  "+Yellow("~ "+c.Address))
+			fmt.Fprintln(w, "  "+p.Yellow("~ "+c.Address))
 		case "delete":
 			del++
-			fmt.Fprintln(w, "  "+Red("- "+c.Address))
+			fmt.Fprintln(w, "  "+p.Red("- "+c.Address))
 		case "forget":
 			fgt++
-			fmt.Fprintln(w, "  "+Yellow("⊘ "+c.Address)+Dim(" (forgotten: kept in the cloud)"))
+			fmt.Fprintln(w, "  "+p.Yellow("⊘ "+c.Address)+p.Dim(" (forgotten: kept in the cloud)"))
 		default:
 			rep++
-			fmt.Fprintln(w, "  "+Red("± "+c.Address)+Dim(" (replaced)"))
+			fmt.Fprintln(w, "  "+p.Red("± "+c.Address)+p.Dim(" (replaced)"))
 		}
 	}
 	if len(changes) == 0 && len(outputs) > 0 {
-		fmt.Fprintln(w, "  "+Yellow("~ outputs: "+strings.Join(outputs, ", ")))
+		fmt.Fprintln(w, "  "+p.Yellow("~ outputs: "+strings.Join(outputs, ", ")))
 		return
 	}
 	summary := fmt.Sprintf("%d to add, %d to change, %d to replace, %d to destroy", add, chg, rep, del)
 	if fgt > 0 {
 		summary += fmt.Sprintf(", %d to forget", fgt)
 	}
-	fmt.Fprintln(w, "  "+Bold(summary))
+	fmt.Fprintln(w, "  "+p.Bold(summary))
 }
 
-// Table renders rows under headers: a rounded table on a terminal, aligned columns otherwise.
-func Table(headers []string, rows [][]string) string {
-	if !Styled {
+// Table renders rows under headers for p's stream: a rounded table when styled, aligned columns
+// otherwise.
+func (p Printer) Table(headers []string, rows [][]string) string {
+	if !p.on {
 		w := make([]int, len(headers))
 		for i, h := range headers {
 			w[i] = len(h)
@@ -151,34 +150,14 @@ func Table(headers []string, rows [][]string) string {
 	}
 	return table.New().
 		Border(lipgloss.RoundedBorder()).
-		BorderStyle(lipgloss.NewStyle().Foreground(colDim)).
+		BorderStyle(p.r.NewStyle().Foreground(colDim)).
 		Headers(headers...).
 		Rows(rows...).
 		StyleFunc(func(row, _ int) lipgloss.Style {
-			s := lipgloss.NewStyle().Padding(0, 1)
+			s := p.r.NewStyle().Padding(0, 1)
 			if row == table.HeaderRow {
 				return s.Bold(true).Foreground(colAccent)
 			}
 			return s
 		}).String()
-}
-
-// Confirm asks a yes/no question on the terminal: yes with --yes (assumeYes), an error without a
-// terminal to ask on.
-func Confirm(question string, assumeYes bool) (bool, error) {
-	if assumeYes {
-		return true, nil
-	}
-	if !Prompting {
-		return false, fmt.Errorf("no terminal to confirm on: --yes")
-	}
-	var yes bool
-	if !Styled {
-		fmt.Fprintf(os.Stderr, "%s [y/N] ", question)
-		a, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		a = strings.TrimSpace(a)
-		return a == "y" || a == "Y" || a == "yes", nil
-	}
-	err := huh.NewConfirm().Title(question).Affirmative("Yes").Negative("No").Value(&yes).Run()
-	return yes, err
 }

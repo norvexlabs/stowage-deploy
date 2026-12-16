@@ -1,0 +1,10 @@
+## 1.2.0 (revision 2)
+### Added
+
+- a thing
+
+## 1.3.0 (revision 1)  yanked
+(no changelog in its release)
+✔ ok      a
+✖ FAIL    b
+- SKIPPED c

@@ -88,8 +88,7 @@ func TestWithoutATerminalTwoSigintsInterruptTheJobOnceAndItIsWaitedFor(t *testin
 }
 
 func TestAPlainTableAlignsItsColumns(t *testing.T) {
-	Styled = false
-	got := Table([]string{"SLUG", "POWER"}, [][]string{{"acme", "on"}, {"a-longer-one", "off"}})
+	got := Printer{}.Table([]string{"SLUG", "POWER"}, [][]string{{"acme", "on"}, {"a-longer-one", "off"}})
 	want := "SLUG          POWER\nacme          on\na-longer-one  off"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -148,9 +147,8 @@ func TestAnInterruptedJobThatSucceededReportsItsSuccess(t *testing.T) {
 
 // A forget is its own action: shown and counted as kept in the cloud, never as a replacement.
 func TestAForgetIsShownAndCountedAsItsOwn(t *testing.T) {
-	Styled = false
 	var b strings.Builder
-	showPlan(&b, []Change{{"create", "a.x"}, {"forget", "a.y"}, {"delete,create", "a.z"}}, nil)
+	Printer{}.showPlan(&b, []Change{{"create", "a.x"}, {"forget", "a.y"}, {"delete,create", "a.z"}}, nil)
 	got := b.String()
 	for _, want := range []string{"⊘ a.y (forgotten: kept in the cloud)", "± a.z", "1 to add, 0 to change, 1 to replace, 0 to destroy, 1 to forget"} {
 		if !strings.Contains(got, want) {

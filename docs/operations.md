@@ -51,6 +51,30 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 | `templates` | the descriptors' templates, each read in its pin's package (fetched when the cache lost it); it needs `.env`'s release keys, not the cloud's |
 | `bootstrap` | this machine an operator's again, from the sealed operator files |
 
+## Plain and styled output
+
+The output for people is styled only on a terminal: colours, bold headings, rounded tables
+(`list`, `show`, `templates`), OpenTofu's errors in boxes, and huh forms for the questions
+(`--<option>` values, `remove`'s and `restore`'s slug, a plan's confirmation). Standard output and
+standard error are judged each on its own, so `stowage-deploy list | cat` gives the plain table
+while the hints on standard error keep their colours.
+
+A stream is plain, byte for byte the text the reference shows, whenever any of these holds:
+
+- it is not a terminal (a pipe, a file, a program reading it);
+- `ACCESSIBLE` is set to a non-empty value, or `TERM=dumb` (accessible mode);
+- `NO_COLOR` is set, to any value, even empty ([no-color.org](https://no-color.org)).
+
+Plain, tables are aligned columns under their header, a failed run's errors are indented, and each
+question is a plain line read from standard input, written on standard error (on the terminal
+itself, `/dev/tty`, when standard error is not one), the description a form shows on the line
+before; a secret is not echoed, even after the command is stopped (Ctrl-Z) and resumed. Ctrl-C,
+Ctrl-D, a hang-up or a termination at such a question ends the command (`aborted`), never answers
+it empty, and gives the terminal its echo back after a secret. The live progress line during a run
+(a spinner, the time so far, OpenTofu's latest resource) needs standard input and standard error
+to be terminals out of accessible mode: `NO_COLOR` takes its colours alone. Questions need
+standard input to be a terminal (without one, a confirmation needs `--yes`).
+
 ## Handoffs during a create
 
 For each handoff of the descriptor, once its `from` box is made:
@@ -669,8 +693,7 @@ copy.
 The binary reads, besides `.env`: `STOWAGE_DEPLOY_HOME`, the operator's directory (default: the
 first directory from the working directory up holding `.env` or `.env.example`, else the working
 directory); `STOWAGE_DEPLOY_CACHE`, the cache (default `.cache` in the operator's directory);
-`NO_COLOR` (set: no colours) and `TERM=dumb` (no colours, no spinners), as standard error being no
-terminal does.
+`NO_COLOR`, `ACCESSIBLE` and `TERM` ([Plain and styled output](#plain-and-styled-output)).
 
 `.cache/` (git-ignored): the products' OpenTofu packages (`.cache/roots/<digest>/`, one per
 package, its files read-only), the working copies units run in (`.cache/work/<key>/`: below),

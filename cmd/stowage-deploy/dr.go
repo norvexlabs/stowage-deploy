@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
 
 	"github.com/norvexlabs/stowage-deploy/internal/app"
@@ -109,12 +108,11 @@ func drCmds(ctx context.Context) []*cobra.Command {
 					if !ui.Prompting {
 						return fmt.Errorf("no terminal to confirm on: --yes")
 					}
-					var typed string
-					if err := huh.NewInput().Title("Restore " + p.pos[0] + "? Its boxes are made again from their backups.").
-						Description("Type its slug to confirm.").Value(&typed).Run(); err != nil {
+					ok, err := ui.Typed("Restore "+p.pos[0]+"? Its boxes are made again from their backups.", "Type its slug to confirm.", p.pos[0])
+					if err != nil {
 						return err
 					}
-					if typed != p.pos[0] {
+					if !ok {
 						return fmt.Errorf("not restored")
 					}
 				}
@@ -197,19 +195,19 @@ func drCmds(ctx context.Context) []*cobra.Command {
 				if err != nil {
 					return err
 				}
-				fmt.Printf("%s  pinned %s (revision %d) on %s\n", ui.Bold(n.Pin.Product), n.Pin.Version, n.Pin.Revision, n.Pin.Channel)
+				fmt.Printf("%s  pinned %s (revision %d) on %s\n", ui.Out.Bold(n.Pin.Product), n.Pin.Version, n.Pin.Revision, n.Pin.Channel)
 				if n.Revision != 0 {
-					fmt.Printf("  %s (revision %d)  %s\n", n.Pin.Version, n.Revision, ui.Yellow("the pinned version's latest revision: stowage-deploy pin "+n.Pin.Product+" "+n.Pin.Version))
+					fmt.Printf("  %s (revision %d)  %s\n", n.Pin.Version, n.Revision, ui.Out.Yellow("the pinned version's latest revision: stowage-deploy pin "+n.Pin.Product+" "+n.Pin.Version))
 				}
 				for _, r := range n.Releases {
 					mark := ""
 					if r.Yanked {
-						mark = "  " + ui.Yellow("yanked")
+						mark = "  " + ui.Out.Yellow("yanked")
 					}
 					fmt.Printf("  %s (revision %d)%s\n", r.Version, r.Revision, mark)
 				}
 				if len(n.Releases) == 0 {
-					fmt.Println(ui.Dim("  nothing after the pin"))
+					fmt.Println(ui.Out.Dim("  nothing after the pin"))
 				}
 				return nil
 			},

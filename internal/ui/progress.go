@@ -49,7 +49,7 @@ func Progress(label, logPath string, job Job) error {
 		return plainWait(g)
 	}
 	m := model{label: label, log: logPath, job: g, start: time.Now()}
-	m.spin = spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(lipgloss.NewStyle().Foreground(colAccent)))
+	m.spin = spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(Err.style(colAccent)))
 	p := tea.NewProgram(m, tea.WithOutput(os.Stderr), tea.WithoutSignalHandler())
 	if _, err := p.Run(); err != nil {
 		// The display failed (no terminal to read keys from, a reader's error): the job goes on,
@@ -162,12 +162,12 @@ func (m model) View() string {
 		return ""
 	}
 	el := time.Since(m.start).Round(time.Second)
-	detail, paint := m.latest, Dim
+	detail, paint := m.latest, Err.Dim
 	if m.job.interrupted.Load() {
-		detail, paint = "stopping gracefully (a run saves its state and releases its lock); Ctrl-C again does nothing", Yellow
+		detail, paint = "stopping gracefully (a run saves its state and releases its lock); Ctrl-C again does nothing", Err.Yellow
 	}
 	w, _ := termWidth()
-	head := fmt.Sprintf("%s %s %s ", m.spin.View(), m.label, Dim(fmt.Sprintf("%dm%02ds", int(el.Minutes()), int(el.Seconds())%60)))
+	head := fmt.Sprintf("%s %s %s ", m.spin.View(), m.label, Err.Dim(fmt.Sprintf("%dm%02ds", int(el.Minutes()), int(el.Seconds())%60)))
 	if room := w - lipgloss.Width(head) - 1; room > 10 && detail != "" {
 		return head + paint(truncate(detail, room))
 	}

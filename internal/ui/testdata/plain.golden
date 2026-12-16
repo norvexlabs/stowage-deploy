@@ -1,0 +1,30 @@
+a	b  |
+a	b  |
+a	b  |
+a	b  |
+a	b  |
+a	b  |
+SLUG          POWER  UNITS
+acme          on     web ↑
+a-longer-one  off    
+  Error: one
+  
+  two
+▸ a step 1
+✔ done
+! careful
+✖ failed
+  + a.x
+  ~ a.u
+  - a.d
+  ⊘ a.y (forgotten: kept in the cloud)
+  ± a.z (replaced)
+  1 to add, 1 to change, 1 to replace, 1 to destroy, 1 to forget
+  ~ outputs: o1, o2
+  Error: Resource precondition failed
+  
+  PRO2-XS is out of stock in nl-ams-1.
+  Warning: Resource targeting is in effect
+  
+  a note
+  the whole run: <log>

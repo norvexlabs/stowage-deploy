@@ -113,8 +113,16 @@ a personal credential.
   or compares Stowage versions.
 - **Determinism**: iterate maps through sorted keys wherever order reaches output, a file or a plan.
 - **Secrets** never reach an argument, a log, `deployment.json` or a plan file.
-- **Operator-facing terminal UI uses Charm's components**; every interactive step also works
-  without a TTY.
+- **Every operator-facing output goes through `internal/ui`**, under its one styled/plain rule:
+  each stream judged on its own, styled on a terminal alone, never in accessible mode (`ACCESSIBLE`,
+  `TERM=dumb`) or with `NO_COLOR`. Charm's packages (lipgloss, bubbles, bubbletea, huh), termenv
+  and terminal escapes are used in `internal/ui` alone; every other package prints through it
+  (`ui.Out` for standard output, `ui.Err` and `Say`/`Ok`/`Warn`/`Fail` for standard error). A new
+  listing is a `Table`, a new wait a `Progress` line, a new question `Ask`, `Typed` or `Confirm`
+  (huh), each working without a TTY (a flag, `--yes`) and in accessible mode.
+- **Plain output is the contract scripts read**: byte for byte what the reference shows, changed
+  only deliberately, its golden (`testdata/*.golden`, rewritten with `-update`) updated and the
+  CHANGELOG saying so in the same commit.
 - **Comments state what the code does now** and the invariant to preserve — never history or plans.
 
 ## Test rules
@@ -122,6 +130,10 @@ a personal credential.
 - Every package with logic has tests, run with the race detector.
 - A decision against a boundary is tested on both sides of it.
 - Tests never touch the network or a cloud; filesystem state lives in `t.TempDir()`.
+- The UI rule is held by tests: `TestOnlyTheUIPackageImportsCharm`, `TestNoEscapeOutsideTheUIPackage`
+  (a test elsewhere may hold escapes, to strip them), and the plain output against its goldens
+  (`TestThePlainOutputIsTheGolden`, `TestThePlainHelpIsTheGolden`,
+  `TestThePlainCheckAndChangelogAreTheGolden`); a new kind of output gets its case there.
 - A program a test runs is written with `testutil.WriteExecutable`, never `os.WriteFile`
   (`TestNoTestWritesAProgramWithWriteFile`).
 - What stowage-deploy reads of Stowage's machine interface, and what the tests' fake box answers,

@@ -3,6 +3,25 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.9.2]
+
+### Changed
+
+- One rule decides plain or styled output, for standard output and standard error each on its
+  own: styled only on a terminal, never with `ACCESSIBLE` set (non-empty) or `TERM=dumb`
+  (accessible mode), never with `NO_COLOR` set, even empty. Plain output is unchanged but for a
+  tab in a coloured word, kept as written (it was four spaces).
+- With standard error plain, every question (an option's value, the slug `remove` and `restore`
+  ask for, a plan's confirmation) is a plain line, written on the terminal itself when standard
+  error is redirected; Ctrl-C, Ctrl-D, a hang-up or a termination there ends the command
+  (`aborted`), never an empty answer or a "no", and gives the terminal its echo back after a
+  secret. Forms are drawn on standard error.
+
+### Fixed
+
+- `list`, `show`, `templates`, `releases`, `changelog` and `check` styled their standard output
+  whenever standard error was a terminal: piped or redirected, it now gets the plain text.
+
 ## [0.9.1] - 2026-12-16
 
 ### Changed

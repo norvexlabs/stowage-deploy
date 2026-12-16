@@ -196,7 +196,7 @@ func (a *App) Check(ctx context.Context, slug string) ([]CheckLine, error) {
 // PrintCheck prints a check's lines.
 func PrintCheck(lines []CheckLine) {
 	for _, l := range lines {
-		mark := map[string]string{"ok": ui.Green("✔ ok     "), "FAIL": ui.Red("✖ FAIL   "), "SKIPPED": ui.Yellow("- SKIPPED")}[l.Verdict]
+		mark := map[string]string{"ok": ui.Out.Green("✔ ok     "), "FAIL": ui.Out.Red("✖ FAIL   "), "SKIPPED": ui.Out.Yellow("- SKIPPED")}[l.Verdict]
 		fmt.Printf("%s %s\n", mark, l.What)
 	}
 }

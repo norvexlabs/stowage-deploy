@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
 
 	"github.com/norvexlabs/stowage-deploy/internal/app"
@@ -95,14 +94,7 @@ func loadFlows() (*app.App, error) {
 		return nil, err
 	}
 	if ui.Prompting {
-		a.Ask = func(name string, secret bool) (string, error) {
-			var v string
-			in := huh.NewInput().Title("--" + name).Value(&v)
-			if secret {
-				in = in.EchoMode(huh.EchoModePassword)
-			}
-			return v, in.Run()
-		}
+		a.Ask = func(name string, secret bool) (string, error) { return ui.Ask("--"+name, secret) }
 	}
 	return a, nil
 }
@@ -239,12 +231,11 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 					if !ui.Prompting {
 						return fmt.Errorf("no terminal to confirm on: --yes")
 					}
-					var typed string
-					if err := huh.NewInput().Title("Remove " + what + " and everything made for it?").
-						Description("Not undone. Type the slug to confirm.").Value(&typed).Run(); err != nil {
+					ok, err := ui.Typed("Remove "+what+" and everything made for it?", "Not undone. Type the slug to confirm.", pos[0])
+					if err != nil {
 						return err
 					}
-					if typed != pos[0] {
+					if !ok {
 						return fmt.Errorf("not removed")
 					}
 				}

@@ -128,6 +128,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 | `internal/unit`, `internal/tofu`, `internal/plan`, `internal/rootmod` | one unit's OpenTofu runs, the plan checks, a root's variables |
 | `internal/stowagecli`, `internal/roots`, `internal/mirror` | releases through `stowage`, the package cache, the provider mirror |
 | `internal/remote`, `internal/backup`, `internal/operator`, `internal/store`, `internal/provider` | SSH, backup sets, the sealed operator files, the store, the clouds |
+| `internal/ui` | the terminal: every output, table, wait and question, styled or plain ([Plain and styled output](docs/operations.md#plain-and-styled-output)) |
 | `testdata/` | fictional products, roots and stacks; Stowage's machine objects (`testdata/machine`) |
 | `test/` | the hooks' test, `stack-sync.sh` |
 | `docs/demo/` | how `docs/img/demo.gif` is recorded: a real cycle on a throwaway TrueNAS VM (`record.sh`, the tape, the fictional product's OpenTofu root and descriptor) |
