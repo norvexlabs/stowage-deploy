@@ -3,6 +3,28 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.9.0]
+
+### Added
+
+- `recipients` seals the backup identity and the operator's files again once `AGE_RECIPIENTS`
+  changed. A key added keeps the backup identity, now opened by the operator added, every older
+  set included. A key removed makes a new backup identity for the backups from here on; the one
+  before is kept, sealed for the operators left, and `restore` gives each box the identity its
+  backup was encrypted to. Each deployment whose boxes keep their own backups for other keys is
+  named, with the `reconfigure` that moves them. A first run on a store made before this release
+  makes a new backup identity, as it cannot tell an addition from a removal.
+- `unlock operator` takes away the operator's lock, which `recipients` and each seal of the
+  operator's files now hold.
+
+### Changed
+
+- The keys the sealed objects are sealed for are recorded in the store (by a new store's first
+  backup identity, or by `recipients`). Once they are, a backup, `create`, `reconfigure`, `backup
+  import` or a seal of the operator's files for other `AGE_RECIPIENTS` is refused, naming the keys
+  it adds and lacks, until `recipients` runs; every operator takes the new `AGE_RECIPIENTS`, and
+  this release (an older one restores no set encrypted to a retired identity).
+
 ## [0.8.0] - 2026-12-16
 
 ### Added

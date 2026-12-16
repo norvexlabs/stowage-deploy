@@ -58,14 +58,26 @@ func (k *Keys) BackupRecipients(ctx context.Context) ([]age.Recipient, []string,
 	if err != nil {
 		return nil, nil, err
 	}
-	if pq(bid) != pq(names[0]) {
-		return nil, nil, fmt.Errorf("the backup identity (%s) is %s and AGE_RECIPIENTS %s: a file is encrypted to one kind alone, and a store's backup identity keeps the kind it was made with, as its backups need it: give AGE_RECIPIENTS of its kind, or keys of the new kind to a new store (another STATE_PREFIX, its deployments made from sets this store imports: backup import, create --from-set)", bid, kind(bid), kind(names[0]))
+	if err := sameKind(bid, names[0]); err != nil {
+		return nil, nil, err
+	}
+	if err := k.CheckSealedFor(ctx); err != nil {
+		return nil, nil, err
 	}
 	br, err := ParseRecipient(bid)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", k.Layout.BackupRecipient(), err)
 	}
 	return append([]age.Recipient{br}, rs...), append([]string{bid}, names...), nil
+}
+
+// sameKind refuses AGE_RECIPIENTS (one of them: recipient) of another kind than the backup
+// identity's public key bid.
+func sameKind(bid, recipient string) error {
+	if pq(bid) != pq(recipient) {
+		return fmt.Errorf("the backup identity (%s) is %s and AGE_RECIPIENTS %s: a file is encrypted to one kind alone, and a store's backup identity keeps the kind it was made with, as its backups need it: give AGE_RECIPIENTS of its kind, or keys of the new kind to a new store (another STATE_PREFIX, its deployments made from sets this store imports: backup import, create --from-set)", bid, kind(bid), kind(recipient))
+	}
+	return nil
 }
 
 // MaxRecipients is how many age keys a box's backup, secrets export and backup settings take
@@ -265,6 +277,9 @@ func (k *Keys) BackupRecipient(ctx context.Context) (string, error) {
 			return "", err
 		}
 		if err := k.Store.Put(ctx, k.Layout.BackupRecipient(), []byte(id.Public+"\n")); err != nil {
+			return "", err
+		}
+		if err := k.putSealedFor(ctx, names); err != nil {
 			return "", err
 		}
 		ui.Ok("a backup identity made (%s), sealed for AGE_RECIPIENTS in the store", id.Public)

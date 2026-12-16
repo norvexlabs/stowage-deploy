@@ -48,27 +48,54 @@ func (a *App) takeLock(ctx context.Context, slug, command string) (func(), error
 	if err := model.ValidSlug(slug); err != nil {
 		return nil, err
 	}
+	return a.lockKey(ctx, slug, command, 0)
+}
+
+// OperatorLock is the name unlock takes for the operator's lock (a slug no deployment takes).
+const OperatorLock = "operator"
+
+// lockOperator takes the operator's lock for command: one run at a time seals the operator's
+// objects (the backup identities, the operator's files) and records the keys they are sealed for.
+// A lock held is waited for up to wait (a seal's is short), then refused, naming its holder.
+func (a *App) lockOperator(ctx context.Context, command string, wait time.Duration) (func(), error) {
+	return a.lockKey(ctx, OperatorLock, command, wait)
+}
+
+// lockKey takes the lock named (a slug, or OperatorLock) by a conditional create of its object,
+// trying again every lockPoll up to wait.
+func (a *App) lockKey(ctx context.Context, name, command string, wait time.Duration) (func(), error) {
 	host, _ := os.Hostname()
 	b, err := json.Marshal(lockHolder{Command: command, Host: host, PID: os.Getpid(), Since: time.Now().UTC().Format(time.RFC3339)})
 	if err != nil {
 		return nil, err
 	}
-	key := a.Layout.Lock(slug)
-	err = a.Store.PutNew(ctx, key, b)
-	if errors.Is(err, store.ErrExists) {
-		// Released between the two: taken again, once.
-		if _, herr := a.lockHolder(ctx, slug); errors.Is(herr, store.ErrNotFound) {
-			err = a.Store.PutNew(ctx, key, b)
+	key := a.lockObject(name)
+	deadline := time.Now().Add(wait)
+	for {
+		err = a.Store.PutNew(ctx, key, b)
+		if errors.Is(err, store.ErrExists) {
+			// Released between the two: taken again, once.
+			if _, herr := a.lockHolder(ctx, name); errors.Is(herr, store.ErrNotFound) {
+				err = a.Store.PutNew(ctx, key, b)
+			}
+		}
+		if !errors.Is(err, store.ErrExists) || !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(lockPoll):
 		}
 	}
 	if errors.Is(err, store.ErrExists) {
-		h, herr := a.lockHolder(ctx, slug)
+		h, herr := a.lockHolder(ctx, name)
 		if herr != nil {
-			return nil, fmt.Errorf("%s is in use by another run (its lock: %v); once no run is left on it, stowage-deploy unlock %s", slug, herr, slug)
+			return nil, fmt.Errorf("%s is in use by another run (its lock: %v); once no run is left on it, stowage-deploy unlock %s", name, herr, name)
 		}
-		return nil, fmt.Errorf("%s is in use: %s; once that run is gone (stopped, its machine lost), stowage-deploy unlock %s", slug, h, slug)
+		return nil, fmt.Errorf("%s is in use: %s; once that run is gone (stopped, its machine lost), stowage-deploy unlock %s", name, h, name)
 	} else if err != nil {
-		return nil, fmt.Errorf("%s: its lock: %w", slug, err)
+		return nil, fmt.Errorf("%s: its lock: %w", name, err)
 	}
 	return func() {
 		// Its own context: a run cancelled still releases it.
@@ -84,36 +111,50 @@ func (a *App) takeLock(ctx context.Context, slug, command string) (func(), error
 			err = a.Store.Delete(ctx, key)
 		}
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			ui.Warn("%s: its lock not released: %v (stowage-deploy unlock %s)", slug, err, slug)
+			ui.Warn("%s: its lock not released: %v (stowage-deploy unlock %s)", name, err, name)
 		}
 	}, nil
 }
 
-// lockHolder reads slug's lock.
-func (a *App) lockHolder(ctx context.Context, slug string) (*lockHolder, error) {
-	h, _, err := a.readLock(ctx, slug)
+// lockPoll is how often a lock held is tried again while a run waits for it; tests shorten it.
+var lockPoll = 250 * time.Millisecond
+
+// lockObject is the lock named's key: a deployment's, or the operator's.
+func (a *App) lockObject(name string) string {
+	if name == OperatorLock {
+		return a.Layout.OperatorLock()
+	}
+	return a.Layout.Lock(name)
+}
+
+// lockHolder reads the lock named.
+func (a *App) lockHolder(ctx context.Context, name string) (*lockHolder, error) {
+	h, _, err := a.readLock(ctx, name)
 	return h, err
 }
 
-// readLock is slug's lock, read, and its bytes (nil when absent).
-func (a *App) readLock(ctx context.Context, slug string) (*lockHolder, []byte, error) {
-	b, err := a.Store.Get(ctx, a.Layout.Lock(slug))
+// readLock is the lock named, read, and its bytes (nil when absent).
+func (a *App) readLock(ctx context.Context, name string) (*lockHolder, []byte, error) {
+	key := a.lockObject(name)
+	b, err := a.Store.Get(ctx, key)
 	if err != nil {
 		return nil, nil, err
 	}
 	var h lockHolder
 	if err := json.Unmarshal(b, &h); err != nil {
-		return nil, b, fmt.Errorf("%s does not read: %w", a.Layout.Lock(slug), err)
+		return nil, b, fmt.Errorf("%s does not read: %w", key, err)
 	}
 	return &h, b, nil
 }
 
-// Unlock takes away slug's lock, which a run gone without releasing it left: its holder is said,
-// then confirm (nil: none) is asked — a run still holding it would share the deployment with the
-// next —, and the lock deleted only if it is still the one shown.
+// Unlock takes away slug's lock (OperatorLock: the operator's), which a run gone without releasing
+// it left: its holder is said, then confirm (nil: none) is asked — a run still holding it would
+// share the deployment with the next —, and the lock deleted only if it is still the one shown.
 func (a *App) Unlock(ctx context.Context, slug string, confirm func() (bool, error)) error {
-	if err := model.ValidSlug(slug); err != nil {
-		return err
+	if slug != OperatorLock {
+		if err := model.ValidSlug(slug); err != nil {
+			return err
+		}
 	}
 	h, shown, err := a.readLock(ctx, slug)
 	switch {
@@ -136,7 +177,7 @@ func (a *App) Unlock(ctx context.Context, slug string, confirm func() (bool, err
 		}
 	}
 	// The lock shown, never one another run took since.
-	now, err := a.Store.Get(ctx, a.Layout.Lock(slug))
+	now, err := a.Store.Get(ctx, a.lockObject(slug))
 	if errors.Is(err, store.ErrNotFound) {
 		ui.Ok("%s: released meanwhile, not locked", slug)
 		return nil
@@ -149,7 +190,7 @@ func (a *App) Unlock(ctx context.Context, slug string, confirm func() (bool, err
 	}
 	// The store deletes unconditionally: a lock released and taken again in the instant between
 	// that read and this delete would go too. Unlock is for a run gone, never one being released.
-	if err := a.Store.Delete(ctx, a.Layout.Lock(slug)); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := a.Store.Delete(ctx, a.lockObject(slug)); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	ui.Ok("%s: unlocked", slug)

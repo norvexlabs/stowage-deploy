@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"filippo.io/age"
+
 	"github.com/norvexlabs/stowage-deploy/internal/backup"
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
@@ -496,7 +498,7 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 	if len(missing) > 0 && !partial {
 		return fmt.Errorf("%s: set %s holds no backup of %s: a restore would leave them as they are (--partial restores the rest alone)", slug, set.Time, strings.Join(missing, ", "))
 	}
-	boxes, bid, err := a.setBoxes(ctx, slug, set)
+	boxes, err := a.setBoxes(ctx, slug, set)
 	if err != nil {
 		return err
 	}
@@ -535,7 +537,7 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 				return err
 			}
 		}
-		if err := r.finishRestore(ref, su, boxes[ref.String()], bid); err != nil {
+		if err := r.finishRestore(ref, su, boxes[ref.String()]); err != nil {
 			return err
 		}
 	}
@@ -559,9 +561,11 @@ func containsStr(l []string, s string) bool {
 // errNotItself is a box restored that is not the box its set is of.
 var errNotItself = errors.New("not as itself")
 
-// setBox is one box of a set, checked: its backup, and its secrets export opened.
+// setBox is one box of a set, checked: its backup, the backup identity it opens with, and its
+// secrets export opened.
 type setBox struct {
 	archive *spool.File
+	id      *operator.BackupKey
 	export  string
 }
 
@@ -577,18 +581,19 @@ func closeSet(boxes map[string]map[string]*setBox) {
 }
 
 // setBoxes is every box of a set, checked before anything changes: each backup's sha256 and
-// objects opened with the backup identity, each export opened with the operator's key and marked an
+// objects opened with a backup identity (the current one, or one a recipient's removal retired:
+// the first its first object opens with), each export opened with the operator's key and marked an
 // export. Each backup is kept in a spool file (closeSet frees them), checked as it comes from the
-// store: never whole in memory. The backup identity is returned with them.
-func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (_ map[string]map[string]*setBox, _ *operator.BackupKey, err error) {
+// store: never whole in memory.
+func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (_ map[string]map[string]*setBox, err error) {
 	keys := a.keys()
-	bid, err := keys.BackupIdentity(ctx)
+	bids, err := keys.BackupIdentities(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	ids, err := keys.Identities()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	boxes := map[string]map[string]*setBox{}
 	defer func() {
@@ -604,33 +609,53 @@ func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (_ map
 			k := a.Layout.Backup(slug, set.Time, ref, name)
 			archive, err := spool.New(spool.Dir(a.Cache))
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			boxes[ref][name] = &setBox{archive: archive}
 			if err := a.Store.GetTo(ctx, k, archive); err != nil {
-				return nil, nil, fmt.Errorf("%s: %w", k, err)
+				return nil, fmt.Errorf("%s: %w", k, err)
 			}
 			if archive.SHA256() != b.SHA256 {
-				return nil, nil, fmt.Errorf("%s differs from its set's description (sha256)", k)
+				return nil, fmt.Errorf("%s differs from its set's description (sha256)", k)
 			}
-			if _, err := backup.Objects(archive.Reader(), bid); err != nil {
-				return nil, nil, fmt.Errorf("%s: %w", k, err)
+			if boxes[ref][name].id, err = openingIdentity(archive, bids); err != nil {
+				return nil, fmt.Errorf("%s: %w", k, err)
 			}
 			sealed, err := a.Store.Get(ctx, a.Layout.Export(slug, set.Time, ref, name))
 			if err != nil {
-				return nil, nil, fmt.Errorf("%s/%s: box %s's secrets export: %w", slug, ref, name, err)
+				return nil, fmt.Errorf("%s/%s: box %s's secrets export: %w", slug, ref, name, err)
 			}
 			plain, err := operator.Open(sealed, ids)
 			if err != nil {
-				return nil, nil, fmt.Errorf("%s/%s: box %s's secrets export is not for this operator's key: %w", slug, ref, name, err)
+				return nil, fmt.Errorf("%s/%s: box %s's secrets export is not for this operator's key: %w", slug, ref, name, err)
 			}
 			if !backup.IsExport(plain) {
-				return nil, nil, fmt.Errorf("%s/%s: box %s's secrets export carries no export: true: restore it by hand", slug, ref, name)
+				return nil, fmt.Errorf("%s/%s: box %s's secrets export carries no export: true: restore it by hand", slug, ref, name)
 			}
 			boxes[ref][name].export = string(plain)
 		}
 	}
-	return boxes, bid, nil
+	return boxes, nil
+}
+
+// openingIdentity is the backup identity of bids that opens archive's every object: the first its
+// first object opens with (one backup run encrypts every object to the same identity).
+func openingIdentity(archive *spool.File, bids []*operator.BackupKey) (*operator.BackupKey, error) {
+	for i, id := range bids {
+		_, err := backup.Objects(archive.Reader(), id)
+		var miss *age.NoIdentityMatchError
+		if errors.As(err, &miss) && i < len(bids)-1 {
+			continue // another identity's: the next tried
+		}
+		if errors.As(err, &miss) {
+			return nil, fmt.Errorf("%w (no backup identity the store keeps opens it: the current one and %d retired)", err, len(bids)-1)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return id, nil
+	}
+	return nil, fmt.Errorf("no backup identity")
 }
 
 // exportsOf is a unit's secrets_export: each box's export by name.
@@ -721,7 +746,7 @@ func (r *run) remakeFromExports(ref model.Ref, su *backup.Unit, boxes map[string
 // its backup and its identity compared with the set's, the unit recorded restored and no longer
 // pending, then applied as usual (the run's exports given no more). Taken up after its boxes were
 // restored, it runs the last apply alone.
-func (r *run) finishRestore(ref model.Ref, su *backup.Unit, boxes map[string]*setBox, bid *operator.BackupKey) error {
+func (r *run) finishRestore(ref model.Ref, su *backup.Unit, boxes map[string]*setBox) error {
 	p := r.dep.Restore
 	inst, _ := r.dep.Get(ref)
 	if !containsStr(p.Restored, ref.String()) {
@@ -735,7 +760,7 @@ func (r *run) finishRestore(ref model.Ref, su *backup.Unit, boxes map[string]*se
 		}
 		for _, name := range sortedNames(su.Boxes) {
 			b := made[name]
-			if err := r.restoreBox(ref, name, b, bid, boxes[name].archive); err != nil {
+			if err := r.restoreBox(ref, name, b, boxes[name].id, boxes[name].archive); err != nil {
 				return err
 			}
 			got, err := r.identity(o, name, b)

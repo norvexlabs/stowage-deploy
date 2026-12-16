@@ -19,6 +19,9 @@ func TestTheKeysAreTheDocumentedLayout(t *testing.T) {
 		l.OperatorFiles():                                        "p/operator/files.tar.age",
 		l.BackupIdentity():                                       "p/operator/backup-identity.age",
 		l.BackupRecipient():                                      "p/operator/backup-identity.pub",
+		l.RetiredIdentities():                                    "p/operator/backup-identity.retired.age",
+		l.SealedFor():                                            "p/operator/recipients",
+		l.OperatorLock():                                         "p/operator/lock",
 	} {
 		if got != want {
 			t.Errorf("got %s, want %s", got, want)

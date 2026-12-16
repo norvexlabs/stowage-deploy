@@ -101,7 +101,8 @@ Each command is described in [operations.md](docs/operations.md#commands).
 | `list`, `show`, `logs`, `templates` | deployments, a deployment's boxes, the runs' logs, the products' templates |
 | `tf` | OpenTofu itself on a unit's state |
 | `ssh` | a shell on a deployment's box, or one command there, trusting its pinned host key alone |
-| `unlock` | a deployment's lock, left by a run gone, taken away |
+| `recipients` | the backup identity and the operator's files sealed again once `AGE_RECIPIENTS` changed: a key removed makes a new backup identity, the one before kept for older sets ([Changing AGE_RECIPIENTS](docs/operations.md#changing-age_recipients)) |
+| `unlock` | a deployment's lock (or the operator's: `unlock operator`), left by a run gone, taken away |
 | `bootstrap` | this machine an operator's again, from the sealed operator files (`.env` included), given the cloud's keys in the environment and the age identity ([Bootstrap](docs/operations.md#bootstrap)) |
 | `version` | this stowage-deploy's version |
 

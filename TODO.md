@@ -36,8 +36,6 @@ here (CLAUDE.md); a done item is deleted.
 
 - **`doctor`: the DNS token's scope**, once stowage-deploy holds a DNS token (none today).
 
-- **Adding or removing an age recipient**: a command seals the operator archive and the backup
-  identity again for the new `AGE_RECIPIENTS`.
 - **Disconnected sites**: `stowage mirror export`/`import` carries the release with its package;
   the provider mirror filled from a file the vendor gives; documented in the guide.
 - **Costs left behind**: `remove` aborts the unit's unfinished disk uploads; `doctor` lists

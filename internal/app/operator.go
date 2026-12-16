@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
@@ -207,14 +208,33 @@ func (a *App) warnClassic() {
 	})
 }
 
-// SealOperator seals the operator's files, with their manifest, for AGE_RECIPIENTS in the store.
+// sealLockWait is how long a seal waits for the operator's lock another run holds; tests shorten it.
+var sealLockWait = 30 * time.Second
+
+// SealOperator seals the operator's files, with their manifest, for AGE_RECIPIENTS in the store,
+// under the operator's lock: never for keys other than those the store's sealed objects are sealed
+// for (recipients changes them).
 func (a *App) SealOperator(ctx context.Context) error {
 	a.warnClassic()
+	release, err := a.lockOperator(ctx, "seal", sealLockWait)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return a.sealOperatorLocked(ctx)
+}
+
+// sealOperatorLocked is SealOperator by a run holding the operator's lock.
+func (a *App) sealOperatorLocked(ctx context.Context) error {
 	names, patterns, err := a.operatorFiles(ctx)
 	if err != nil {
 		return fmt.Errorf("the operator's files: %w", err)
 	}
-	f := &operator.Files{Dir: a.Home, UserHome: a.UserHome, Keys: a.keys()}
+	k := a.keys()
+	if err := k.CheckSealedFor(ctx); err != nil {
+		return err
+	}
+	f := &operator.Files{Dir: a.Home, UserHome: a.UserHome, Keys: k}
 	return f.Seal(ctx, names, patterns)
 }
 

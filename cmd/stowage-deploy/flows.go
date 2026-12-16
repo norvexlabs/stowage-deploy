@@ -253,10 +253,11 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 			},
 		},
 		{
-			Use: "unlock <slug>", Short: "the deployment's lock, left by a run gone, taken away", Args: cobra.ExactArgs(1),
+			Use: "unlock <slug> | operator", Short: "the deployment's lock, left by a run gone, taken away", Args: cobra.ExactArgs(1),
 			Long: "A run that changes a deployment holds its lock; one stopped before releasing it (killed, its\n" +
 				"machine lost) leaves it, and every command after names its holder. Take it away once that run is\n" +
-				"gone: a run still holding it would share the deployment with the next.",
+				"gone: a run still holding it would share the deployment with the next. unlock operator takes away\n" +
+				"the operator's lock, held by recipients and by each seal of the operator's files.",
 			RunE: func(_ *cobra.Command, in []string) error {
 				a, err := loadFlows()
 				if err != nil {
@@ -327,6 +328,22 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 					return err
 				}
 				return a.Rekey(ctx, p.pos, p.bools["all"])
+			},
+		},
+		{
+			Use: "recipients", Short: "the backup identity and the operator's files sealed for AGE_RECIPIENTS again", Args: cobra.NoArgs,
+			Long: "Run once AGE_RECIPIENTS changed in .env, with an age identity the store's objects are sealed for\n" +
+				"(AGE_IDENTITY_FILE). A key removed makes a new backup identity for the backups from here on; the\n" +
+				"one it replaces is kept, sealed with the others, for the sets encrypted to it. A key added alone\n" +
+				"keeps the identity. The operator's files are sealed again last. Each deployment whose boxes\n" +
+				"keep their own backups for other keys is named: stowage-deploy reconfigure <slug> gives them the\n" +
+				"new ones. A run stopped is taken up by the next.",
+			RunE: func(*cobra.Command, []string) error {
+				a, err := load()
+				if err != nil {
+					return err
+				}
+				return a.Recipients(ctx)
 			},
 		},
 		powerCmd(ctx, "start", "on", "power on, unit by unit in order, until every box is ready"),

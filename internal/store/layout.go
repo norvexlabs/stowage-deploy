@@ -48,6 +48,18 @@ func (l Layout) BackupIdentity() string { return l.Prefix + "/operator/backup-id
 // BackupRecipient is the backup identity's public key, in clear.
 func (l Layout) BackupRecipient() string { return l.Prefix + "/operator/backup-identity.pub" }
 
+// RetiredIdentities is the backup identities replaced by a recipient's removal, one private key a
+// line, sealed for AGE_RECIPIENTS: what the sets encrypted to them are restored with.
+func (l Layout) RetiredIdentities() string {
+	return l.Prefix + "/operator/backup-identity.retired.age"
+}
+
+// SealedFor is the AGE_RECIPIENTS the operator's sealed objects are sealed for, one a line, in clear.
+func (l Layout) SealedFor() string { return l.Prefix + "/operator/recipients" }
+
+// OperatorLock is the operator's lock: the run sealing the operator's objects holds it.
+func (l Layout) OperatorLock() string { return l.Prefix + "/operator/lock" }
+
 // Slugs is the deployments among keys (a listing of the prefix): those with a record.
 func (l Layout) Slugs(keys []string) []string {
 	var out []string

@@ -31,7 +31,8 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 | `reconfigure <slug> [--input [<unit>:]KEY=VALUE]… [options]` | `later` values (a secret one into its option's operator file, sealed; the variable added to `given`), changed options (a map's or a list's given whole) and release inputs; SSH sources from `.env`; every unit applied, powered-off units left off |
 | `credentials <slug>… \| --all` | the `.env` credentials given again: `secret_inputs_version` raised (a root replaces what depends on it), per unit whose root declares it |
 | `rekey <slug>… \| --all` | every state written again with `STATE_PASSPHRASE`, those written with `STATE_PASSPHRASE_OLD` read with it; with `--all`, once every one is, `STATE_PASSPHRASE_OLD` taken out of `.env`; the operator's files sealed again ([Rotating the state passphrase](#rotating-the-state-passphrase)); refused when `STATE_PASSPHRASE_OLD` is not set |
-| `unlock <slug>` | the deployment's lock taken away once the run that held it is gone: its holder said, then asked (`--yes` without a terminal), the lock deleted when it is still the one shown ([One run at a time](#one-run-at-a-time)) |
+| `recipients` | the store's sealed objects sealed again for `AGE_RECIPIENTS` once it changed, under the operator's lock: a key removed makes a new backup identity, the one before kept for the sets encrypted to it; a key added alone keeps it; then the operator's files; each deployment whose boxes keep their own backups for other keys named, with its `reconfigure` ([Changing AGE_RECIPIENTS](#changing-age_recipients)) |
+| `unlock <slug> \| operator` | the deployment's lock (`operator`: the operator's, which `recipients` and each seal of the operator's files hold) taken away once the run that held it is gone: its holder said, then asked (`--yes` without a terminal), the lock deleted when it is still the one shown ([One run at a time](#one-run-at-a-time)) |
 | `releases <product>` | the product's pin, then the releases of its channel after the pinned version, from the registry alone (`stowage resolve --after`), each its version's latest revision signed by a release key, in the release scheme's order (Stowage's), a yanked one marked; the pinned version's latest revision when it is not the pin's (`pin` it again). It needs `.env`'s release keys, not the cloud's |
 | `changelog <product> [<version>] [--to V]` | the changelog from the product's signed releases: each release after the pin on its channel up to the latest (`--to V`: up to V, refused when V is not after the pin: `V is not after the pin …`), or one version's section alone (a yanked one taken too); each section headed `## <version> (revision N)`, a yanked one marked, a release recording none said so. A version and `--to` together are refused |
 | `pin <product> <version> [--from <prefix>/<name>-installer] [--channel C]` | the release's OpenTofu package fetched by `stowage fetch` (its signature checked with `RELEASE_PUBLIC_KEY_FILES`) into the cache; its descriptor read there (refused when it is another product's); the version is any word of letters, digits, `.`, `_`, `+` and `-` (up to 128, beginning with a letter or a digit): Stowage's release scheme validates it (`stowage fetch` refuses a version no scheme of the repository's releases takes); each box's installer resolved by `stowage resolve`, `<prefix>/<descriptor's name>` at that version on the package's channel (the `--from` installer at the revision fetched), refused when its release names another OpenTofu package than the one fetched; the roots' providers mirrored; the pin written ([Releases and pins](#releases-and-pins)). Before it fetches, the changelog from the current pin to the version is printed, as `changelog --to` prints it, when the product is pinned from the same installer repository on the same channel; a version not after the pin there is warned of (`… is not after the pin … (before it, on another channel, or not published there): no changelog`), and a list Stowage refuses too; a first pin prints none. `--from` names the installer repository whose release ships the package, on a product's first pin; afterwards from the current pin. `--channel`: the channel to take it from (default: the one channel holding the version) |
@@ -40,7 +41,7 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 | `check <slug>` | per box: `status --json`, the descriptor's check, `closed_ports`, `kit check` for every checkable handoff |
 | `backup <slug>… \| --all [--new-identity]` | one set: every made box of every unit. The set's time (to the second) is taken first, by a conditional create of `backups/<time>/claimed`: a backup of the deployment started in a second another took is refused ("run it again"), and one that fails removes what it stored and gives its second back |
 | `backup import <slug> [--stack S] --identity <file> --box <unit>[.<name>]/<box>=<archive>,<export>…` | a set of a deployment that does not exist yet, from backups taken elsewhere ([A deployment made from a set](#a-deployment-made-from-a-set)); the slug `import` is reserved |
-| `restore <slug> [--set <time>] [--partial]` | everything checked before anything changes (sha256, objects opened with the backup identity, exports marked `export: true`, each unit's restore plan planned and refused if it destroys anything outside its `remake`: contract rule 7, a wired unit planned with its upstream units' values as they are now, so a set older than an upgrade that changed those values may still be refused at a later unit's plan); then from the set: per unit in order, protection lifted, `-replace` of every `remake` address at the set's release with the exports, `restore --input -` per box, identities compared |
+| `restore <slug> [--set <time>] [--partial]` | everything checked before anything changes (sha256, objects opened with the backup identity, each box's with the one of the store's that opens its first object — the current one, or one a removal retired —, which that box is then given; exports marked `export: true`, each unit's restore plan planned and refused if it destroys anything outside its `remake`: contract rule 7, a wired unit planned with its upstream units' values as they are now, so a set older than an upgrade that changed those values may still be refused at a later unit's plan); then from the set: per unit in order, protection lifted, `-replace` of every `remake` address at the set's release with the exports, `restore --input -` per box, identities compared |
 | `adopt <slug> [--drop '<unit>: <address>: <KEY>']…` | the units carried from another tool ([A deployment carried from another tool](#a-deployment-carried-from-another-tool)), in order: each planned at its product's pin, once the made boxes of every carried unit say the pin comes after what they run, asked before any unit is planned as `upgrade` asks them (a carried unit whose `settings.power` is `off`, or whose state has no `boxes` output, is warned of, not asked: stowage-deploy cannot start it; a box that does not answer is refused, naming its start by the tool that made it); refused (nothing recorded) when the record holds no carried unit, and, in one refusal, for a plan that destroys or replaces anything, or that, for an install it updates, takes away (or gives empty) an input the state gives a value (the provider would give it empty) or gives it another value; an input given empty or null counts as never given, and a new input passes. Each input is named `'<unit>: <address>: <KEY>'`, quoted as `--drop` takes it (the unit `<unit>[.<name>]`; never a value). The carried record's unit settings (its `deployment.json`, written by hand for an adopt) give the root variables that keep them, until the plan keeps every one. An input known only at the apply cannot be checked at plan: it is warned of, by name, before that unit's plan is shown and asked. `--drop`, an input taken away named as the refusal names it, lets that one go (one the root now gives in `secret_inputs_wo`, which the provider does not give empty); a malformed one is refused, one no plan of the run took away is warned of. An install the state holds by an import, whose inputs the state does not hold, is compared by the provider: its `plan_dry_run` (a root variable the unit's settings may give) says what taking it over changes. A unit applied records its product's pin and is no longer carried; a run that stops is run again, and takes up the units still carried |
 | `version` | this stowage-deploy's version (the top CHANGELOG.md entry it was built from; `dev` from `go build`) |
 | `list`, `show <slug>` | deployments (`↑` a unit at another release than its product's pin: `upgrade`; `⇢` a unit carried from another tool: `adopt`); a deployment's units, boxes, names, power, releases |
@@ -199,6 +200,13 @@ each deployment's lock in turn; `upgrade`'s backup runs under its lock. `list`, 
 `logs`, `ssh` and `templates` read and take no lock: a session left open never holds the deployment
 from another run.
 
+The operator's lock, `<prefix>/operator/lock`, is taken the same way by `recipients` and by each seal
+of the operator's files (after every command that changes a deployment, `rekey`, and first by
+`backup`): one run at a time seals the operator's objects. A seal waits up to 30 seconds for it
+(another run's seal is short), then is refused as a deployment's lock is (`operator is in use: …;
+… stowage-deploy unlock operator`), warned of after a command, a failure of `backup`; `recipients`
+is refused at once. `unlock operator` takes it away once that run is gone.
+
 ## Rotating the state passphrase
 
 `STATE_PASSPHRASE` encrypts every state and plan. To change it (one that leaked, an operator gone):
@@ -244,6 +252,52 @@ stops the run, named, and is left as it was; the refusal says that a state a sto
 once opens only with that run's `STATE_PASSPHRASE`. `rekey <slug>…` rekeys those
 deployments alone. A bucket that keeps object versions keeps each state's earlier versions,
 written with the old passphrase: delete them where a leaked passphrase is the reason.
+
+## Changing AGE_RECIPIENTS
+
+The backup identity and the operator's files are sealed for `AGE_RECIPIENTS`, and the keys they are
+sealed for are recorded beside them (`<prefix>/operator/recipients`). To add or remove an operator:
+
+1. Change `AGE_RECIPIENTS` in `.env`.
+2. `stowage-deploy recipients`, with `AGE_IDENTITY_FILE` holding an identity the store's objects
+   are sealed for and one of the new `AGE_RECIPIENTS` (an operator kept; to replace your own key,
+   the old identity and the new, both in the file). It is refused, nothing written, when the file
+   holds no identity of `AGE_RECIPIENTS` (`AGE_IDENTITY_FILE holds no identity of AGE_RECIPIENTS'
+   keys: …`): sealed for keys no one holds, every backup would be lost. Under the operator's lock,
+   it compares `AGE_RECIPIENTS` with the keys recorded:
+   - a key added alone: the backup identity is kept, sealed again for `AGE_RECIPIENTS`, with the
+     retired ones; the operator added opens every set the store holds;
+   - a key removed (or no keys recorded: a store made before stowage-deploy 0.9.0, where an
+     addition cannot be told from a removal): a new backup identity, of the store's kind, for the
+     backups from here on; the one before is retired, kept with the others in
+     `<prefix>/operator/backup-identity.retired.age`, all sealed for `AGE_RECIPIENTS`, so every set
+     encrypted to one of them is restored with it (`restore` gives each box the one that opens its
+     backup);
+   - nothing changed: everything sealed again.
+
+   Then the keys are recorded and the operator's files sealed for them. It writes the retired
+   identities first, the backup identity next, its public key, the record last: a run stopped
+   anywhere leaves every identity sealed in the store, for the keys before or the new ones, and
+   the keys before recorded, so the same operator runs it again as is. No backup identity yet: nothing is sealed but the operator's files (the first
+   `create`, `reconfigure`, `backup` or `backup import` makes it, and records the keys).
+3. Each deployment whose boxes keep their own backups (`keep_local`, the root's `backup` variable)
+   encrypted to other keys is named: `stowage-deploy reconfigure <slug>` gives them the new ones.
+   A backup pulled by `backup` is encrypted to the keys of the run, so needs none.
+4. The other operators take the new `AGE_RECIPIENTS` (by hand, or the sealed `.env` again with
+   `bootstrap`). Until then, with the keys recorded, a backup, `create`, `reconfigure`, `backup
+   import` or a seal of the operator's files for any other keys is refused before it encrypts
+   anything: `AGE_RECIPIENTS differs from the keys the store's sealed objects are sealed for
+   (<prefix>/operator/recipients); it adds …; it lacks …: if you changed it, stowage-deploy
+   recipients seals them for it; if another operator did, take their AGE_RECIPIENTS into .env`.
+   A backup that started before the record changed is encrypted to the keys it started with.
+
+What a removed operator keeps: every set made before the removal (each backup and export is
+encrypted to `AGE_RECIPIENTS` too, and they could open the identity it was encrypted to), any key
+or file they copied (the backup identities, `.env` with the cloud's keys and `STATE_PASSPHRASE`),
+and, in a bucket that keeps object versions, the earlier versions of the sealed objects. Removing
+them stops the sets made from here on and the sealed objects' current versions alone: where they
+are no longer trusted, also rotate what `.env` holds (the cloud's and the store's keys,
+`STATE_PASSPHRASE`: [Rotating the state passphrase](#rotating-the-state-passphrase)).
 
 ## The provider mirror
 
@@ -304,6 +358,9 @@ or, with `STATE_STORE=local`, in a directory of this machine (below):
 <prefix>/<slug>/backups/<time>/set.json                  {format, time, units: {<ref>: {product, pin, boxes: {<box>: {object, sha256, release, identity}}}}}, written last
 <prefix>/operator/files.tar.age                          the operator's files, sealed for AGE_RECIPIENTS
 <prefix>/operator/backup-identity.age, .pub              the backup identity
+<prefix>/operator/backup-identity.retired.age            the backup identities a removal retired, one private key a line, sealed for AGE_RECIPIENTS
+<prefix>/operator/recipients                             the keys the sealed objects are sealed for, one a line (sorted)
+<prefix>/operator/lock                                   {command, host, pid, since}: the run sealing the operator's objects holds it
 ```
 
 **The backup identity** is made by the store's first create, reconfigure, backup or import: an
@@ -311,8 +368,10 @@ age identity of `AGE_RECIPIENTS`' kind, post-quantum (ML-KEM-768 + X25519, `age1
 are post-quantum, classic (X25519, `age1…`) otherwise. Its private key is sealed for
 `AGE_RECIPIENTS`, its public key in clear beside. Every box's backup is encrypted to it and to
 `AGE_RECIPIENTS`, which are therefore of its kind: `AGE_RECIPIENTS` of the other kind is refused by
-create, reconfigure, backup and import (`the backup identity (…) is classic (age1…) and
-AGE_RECIPIENTS post-quantum …`). To move a store's deployments to keys of the other kind, give
+create, reconfigure, backup, import and `recipients` (`the backup identity (…) is classic (age1…) and
+AGE_RECIPIENTS post-quantum …`). The keys it is sealed for are recorded with it; `recipients` seals
+it again for others, and replaces it when one is removed, keeping the one before
+([Changing AGE_RECIPIENTS](#changing-age_recipients)). To move a store's deployments to keys of the other kind, give
 them to a new store (another `STATE_PREFIX`), and make each deployment there from a set of this
 one: `backup import` of its archives and exports, then `create --from-set`.
 
@@ -565,7 +624,7 @@ The tool's `.env` keys:
 | `REGISTRY_PULL_USER`, `REGISTRY_PULL_PASSWORD` | the registry's pull account (given to `stowage` in a Docker configuration of its own, never an argument; unset: the operator's own Docker login) and to the boxes |
 | `REGISTRY_CA_FILE` | a PEM file the registry's certificate is checked against besides the system's (a mirror's) |
 | `STOWAGE` | the `stowage` binary: a name is looked up on `PATH` (default `stowage`); a path with a `/`, the operator directory's when relative. Before it is first run for a release, a command asks it `stowage capabilities --json` once and refuses one that does not name `release-discovery` (or has no such command): `… names no release-discovery capability (stowage capabilities): stowage-deploy needs Stowage 0.62.0 or later: install it (or set STOWAGE in .env to one)` |
-| `AGE_RECIPIENTS` | the age recipients the operator's files and the backup identity are sealed for (comma-separated, 1 to 15): post-quantum keys (`age1pq1…`, `age-keygen -pq` makes one) or classic ones (`age1…`), never both kinds (refused, naming the classic keys to replace), of the backup identity's kind ([Store](#store)). Classic keys alone are warned of, never refused, by `doctor` and once by each run that seals for them, before it writes anything sealed (`create`, whose own `doctor` leaves it to that warning, `add`, `reconfigure`, `restore`, `remove`, `backup`, `upgrade` backing up first, `rekey`, `backup import`): `AGE_RECIPIENTS holds classic age keys alone (age1…): what is sealed for them … opens to a quantum computer later; post-quantum keys (age-keygen -pq makes one) go to a new store, …` |
+| `AGE_RECIPIENTS` | the age recipients the operator's files and the backup identity are sealed for (comma-separated, 1 to 15; changed, `recipients` seals them for it, and until then a backup or seal for it is refused: [Changing AGE_RECIPIENTS](#changing-age_recipients)): post-quantum keys (`age1pq1…`, `age-keygen -pq` makes one) or classic ones (`age1…`), never both kinds (refused, naming the classic keys to replace), of the backup identity's kind ([Store](#store)). Classic keys alone are warned of, never refused, by `doctor` and once by each run that seals for them, before it writes anything sealed (`create`, whose own `doctor` leaves it to that warning, `add`, `reconfigure`, `restore`, `remove`, `backup`, `upgrade` backing up first, `rekey`, `backup import`): `AGE_RECIPIENTS holds classic age keys alone (age1…): what is sealed for them … opens to a quantum computer later; post-quantum keys (age-keygen -pq makes one) go to a new store, …` |
 | `AGE_IDENTITY_FILE` | the age identity that opens them (default `~/.config/sops/age/keys.txt`) |
 
 With `AGE_RECIPIENTS` set, every file `.env` names that is sealed with the operator's files

@@ -156,10 +156,9 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 	defer r.close()
 	r.sealing()
 	var boxes map[string]map[string]*setBox
-	var bid *operator.BackupKey
 	if set != nil {
 		// The set checked whole before any option is asked.
-		if boxes, bid, err = a.setBoxes(ctx, slug, set); err != nil {
+		if boxes, err = a.setBoxes(ctx, slug, set); err != nil {
 			return err
 		}
 		defer closeSet(boxes)
@@ -170,7 +169,7 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 		return err
 	}
 	if set != nil {
-		if err := a.fromSet(r, set, refs, boxes, bid); err != nil {
+		if err := a.fromSet(r, set, refs, boxes); err != nil {
 			return err
 		}
 	}
@@ -243,7 +242,7 @@ func setRefs(set *backup.Set, stack *model.Stack, refs []model.Ref, pins map[str
 // its boxes' exports and pending its restore; the handoffs to the set's boxes marked taken; the create from
 // set recorded; and each unit's first plan checked to make the set's boxes, then each unit
 // restored once it is made.
-func (a *App) fromSet(r *run, set *backup.Set, refs []model.Ref, boxes map[string]map[string]*setBox, bid *operator.BackupKey) error {
+func (a *App) fromSet(r *run, set *backup.Set, refs []model.Ref, boxes map[string]map[string]*setBox) error {
 	dep := r.dep
 	if dep.Restore == nil {
 		dep.Restore = &model.Restore{Set: set.Time, Create: true}
@@ -295,7 +294,7 @@ func (a *App) fromSet(r *run, set *backup.Set, refs []model.Ref, boxes map[strin
 		if su == nil || containsStr(dep.Restore.Done, ref.String()) {
 			return nil
 		}
-		return r.finishRestore(ref, su, boxes[ref.String()], bid)
+		return r.finishRestore(ref, su, boxes[ref.String()])
 	}
 	return nil
 }
