@@ -46,9 +46,10 @@ type Check struct {
 // Doctor checks the operator's directory home before anything is made, each check on its own:
 // the stowage and OpenTofu found, .env complete (the tool's keys, the cloud's, each pinned
 // product's), each pin's release still signed by a release key, the store reachable and honouring
-// conditional writes, this machine within SSH_SOURCES, and the age identity opening what is sealed
-// for AGE_RECIPIENTS (unset: nothing is sealed, said). load opens the directory as every command
-// does (Load); nil: Load.
+// conditional writes, this machine within SSH_SOURCES, the age identity opening what is sealed
+// for AGE_RECIPIENTS (unset: nothing is sealed, said), and AGE_RECIPIENTS the keys the store
+// records its sealed objects sealed for. load opens the directory as every command does (Load);
+// nil: Load.
 func Doctor(ctx context.Context, home, cache string, load func(home, cache string) (*App, error), o DoctorOpts) []Check {
 	if load == nil {
 		load = Load
@@ -108,8 +109,34 @@ func Doctor(ctx context.Context, home, cache string, load func(home, cache strin
 		if !o.SealsAfter {
 			out[len(out)-1].Warn = operator.ClassicWarning(a.Env.Get("AGE_RECIPIENTS"))
 		}
+		add("recipients", "", nil)
+		c := &out[len(out)-1]
+		c.Detail, c.Warn, c.Err = recordedKeys(ctx, a.keys())
 	}
 	return out
+}
+
+// recordedKeys checks AGE_RECIPIENTS against the keys the store's sealed objects are sealed for,
+// with the comparison and the refusal every backup and seal gives (operator.Keys.CompareSealedFor).
+// A store whose backup identity's keys are not recorded passes with a note: recipients would make
+// a new backup identity, as it cannot tell a key added from one removed.
+func recordedKeys(ctx context.Context, k *operator.Keys) (detail, warn string, err error) {
+	rec, err := k.CompareSealedFor(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if rec != nil {
+		return fmt.Sprintf("AGE_RECIPIENTS are the %d key(s) the store's sealed objects are sealed for", len(rec)), "", nil
+	}
+	has, err := k.HasBackupIdentity(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if !has {
+		return "no backup identity in the store yet: the first create, reconfigure, backup or backup import makes it and records AGE_RECIPIENTS", "", nil
+	}
+	return "the keys the store's sealed objects are sealed for are not recorded (a store made before stowage-deploy 0.9.0)",
+		"stowage-deploy recipients would make a new backup identity on its first run, as it cannot tell a key added from one removed; nothing is refused until it records them", nil
 }
 
 // doctorPin checks product's pin: its release still signed by a release key (stowage resolve

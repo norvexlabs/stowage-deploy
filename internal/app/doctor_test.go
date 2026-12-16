@@ -18,6 +18,7 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
 	"github.com/norvexlabs/stowage-deploy/internal/testutil"
 )
@@ -251,4 +252,108 @@ func (f failSecond) PutNew(ctx context.Context, key string, data []byte) error {
 	}
 	*f.once = true
 	return f.Store.PutNew(ctx, key, data)
+}
+
+// failGet is a store whose Get of one key fails as a store down would.
+type failGet struct {
+	store.Store
+	key string
+}
+
+func (f failGet) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == f.key {
+		return nil, errors.New("503 Service Unavailable")
+	}
+	return f.Store.Get(ctx, key)
+}
+
+// doctor's recipients check compares AGE_RECIPIENTS with the keys the store records, as every seal
+// does: a match passes; a key added, one missing or both fail with the refusal's keys and fix; no
+// keys recorded passes, with a note when a backup identity is there; a store error fails it.
+func TestDoctorRecipients(t *testing.T) {
+	fl := newFlows(t)
+	ctx := context.Background()
+	op := fl.a.Env.Get("AGE_RECIPIENTS")
+	other, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2 := other.Recipient().String()
+	recips, failKey := op, ""
+	run := func() Check {
+		t.Helper()
+		load := func(string, string) (*App, error) {
+			a := load(t, fl.home, fl.rel)
+			a.UserHome, a.Here = fl.user, fl.a.Here
+			a.Env["AGE_RECIPIENTS"] = recips
+			if failKey != "" {
+				a.Store = failGet{a.Store, failKey}
+			}
+			return a, nil
+		}
+		for _, c := range Doctor(ctx, fl.home, fl.a.Cache, load, DoctorOpts{}) {
+			if c.Name == "recipients" {
+				return c
+			}
+		}
+		return Check{}
+	}
+	record := func(keys ...string) {
+		t.Helper()
+		if err := fl.a.Store.Put(ctx, fl.a.Layout.SealedFor(), []byte(strings.Join(keys, "\n")+"\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No backup identity yet: nothing recorded, nothing to make again.
+	if c := run(); c.Err != nil || c.Warn != "" || !strings.Contains(c.Detail, "no backup identity in the store yet") {
+		t.Errorf("no backup identity: %+v", c)
+	}
+	// A backup identity whose keys are not recorded: a note, not a failure.
+	if err := fl.a.Store.Put(ctx, fl.a.Layout.BackupIdentity(), []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	if c := run(); c.Err != nil || !strings.Contains(c.Detail, "not recorded") || !strings.Contains(c.Warn, "recipients would make a new backup identity on its first run") {
+		t.Errorf("none recorded: %+v", c)
+	}
+	record(op)
+	if c := run(); c.Err != nil || c.Warn != "" || !strings.Contains(c.Detail, "the 1 key(s) the store's sealed objects are sealed for") {
+		t.Errorf("match: %+v", c)
+	}
+	for _, tc := range []struct {
+		name, now    string
+		rec          []string
+		want, unwant string
+	}{
+		{"added", op + "," + k2, []string{op}, "; it adds " + k2 + ":", "lacks"},
+		{"missing", op, []string{op, k2}, "; it lacks " + k2 + ":", "adds"},
+		{"both", k2, []string{op}, "; it adds " + k2 + "; it lacks " + op + ":", ""},
+	} {
+		recips = tc.now
+		record(tc.rec...)
+		c := run()
+		if c.Err == nil || !strings.Contains(c.Err.Error(), tc.want) || !strings.Contains(c.Err.Error(), "stowage-deploy recipients seals them for it") || (tc.unwant != "" && strings.Contains(c.Err.Error(), tc.unwant)) {
+			t.Errorf("%s: %+v", tc.name, c)
+		}
+		// The refusal every backup and seal gives, word for word.
+		if want := (&operator.Keys{Store: fl.a.Store, Layout: fl.a.Layout, Recipients: tc.now}).CheckSealedFor(ctx); c.Err == nil || want == nil || c.Err.Error() != want.Error() {
+			t.Errorf("%s: doctor %v, a seal %v", tc.name, c.Err, want)
+		}
+	}
+	recips = op
+	// A store that cannot be read fails the check, whichever object it reads.
+	for _, key := range []string{fl.a.Layout.SealedFor(), fl.a.Layout.BackupIdentity()} {
+		failKey = key
+		if err := fl.a.Store.Delete(ctx, fl.a.Layout.SealedFor()); err != nil {
+			t.Fatal(err)
+		}
+		if c := run(); c.Err == nil || !strings.Contains(c.Err.Error(), "503 Service Unavailable") {
+			t.Errorf("%s unreadable: %+v", key, c)
+		}
+	}
+	failKey = ""
+	// AGE_RECIPIENTS unset: nothing is sealed, nothing compared.
+	recips = ""
+	if c := run(); c.Name != "" {
+		t.Errorf("AGE_RECIPIENTS unset: %+v", c)
+	}
 }

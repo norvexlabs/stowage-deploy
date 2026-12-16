@@ -51,15 +51,32 @@ func (k *Keys) putSealedFor(ctx context.Context, names []string) error {
 // for (none recorded: nothing to compare): a backup or a seal for other keys would give a removed
 // operator what is made from here on, or leave an added one without the backup identity.
 func (k *Keys) CheckSealedFor(ctx context.Context) error {
+	_, err := k.CompareSealedFor(ctx)
+	return err
+}
+
+// CompareSealedFor is the keys the store's sealed objects are sealed for (nil: none recorded,
+// nothing compared) and, when AGE_RECIPIENTS differs from them, the refusal every backup and seal
+// gives, naming the keys it adds and lacks and the fix. doctor reports it before a run refuses it.
+func (k *Keys) CompareSealedFor(ctx context.Context) ([]string, error) {
 	rec, err := k.SealedFor(ctx)
 	if err != nil || rec == nil {
-		return err
+		return rec, err
 	}
 	added, removed := diff(rec, env.List(k.Recipients))
 	if len(added) == 0 && len(removed) == 0 {
-		return nil
+		return rec, nil
 	}
-	return fmt.Errorf("AGE_RECIPIENTS differs from the keys the store's sealed objects are sealed for (%s)%s: if you changed it, stowage-deploy recipients seals them for it; if another operator did, take their AGE_RECIPIENTS into .env", k.Layout.SealedFor(), changes(added, removed))
+	return rec, fmt.Errorf("AGE_RECIPIENTS differs from the keys the store's sealed objects are sealed for (%s)%s: if you changed it, stowage-deploy recipients seals them for it; if another operator did, take their AGE_RECIPIENTS into .env", k.Layout.SealedFor(), changes(added, removed))
+}
+
+// HasBackupIdentity is whether the store holds a backup identity (read sealed, never opened).
+func (k *Keys) HasBackupIdentity(ctx context.Context) (bool, error) {
+	_, err := k.Store.Get(ctx, k.Layout.BackupIdentity())
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // diff is what now adds to rec and what it lacks of it, each sorted.
@@ -208,11 +225,11 @@ func (k *Keys) Reseal(ctx context.Context) (*Resealed, error) {
 		return nil, fmt.Errorf("AGE_IDENTITY_FILE holds no identity of AGE_RECIPIENTS' keys: the backup identities sealed for them would open with none of this operator's, and sealed for keys no one holds, every backup is lost; give AGE_IDENTITY_FILE an identity of one of them (to replace your own key: the new identity and the one the store is sealed for, both in the file)")
 	}
 	res := &Resealed{}
-	if _, err := k.Store.Get(ctx, k.Layout.BackupIdentity()); errors.Is(err, store.ErrNotFound) {
+	if has, err := k.HasBackupIdentity(ctx); err != nil {
+		return nil, err
+	} else if !has {
 		res.None = true
 		return res, nil
-	} else if err != nil {
-		return nil, err
 	}
 	cur, err := k.BackupIdentity(ctx)
 	if err != nil {

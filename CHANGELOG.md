@@ -3,6 +3,16 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.9.1]
+
+### Changed
+
+- `doctor` compares `AGE_RECIPIENTS` with the keys the store records its sealed objects sealed
+  for: other keys fail its `recipients` check with the refusal a backup or seal would give (the
+  keys added and missing, and `recipients` to run), before a command refuses it; a store made
+  before 0.9.0, whose keys are not recorded, is noted: `recipients` would make a new backup
+  identity on its first run.
+
 ## [0.9.0] - 2026-12-16
 
 ### Added
