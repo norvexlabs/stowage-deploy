@@ -333,7 +333,8 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 		{
 			Use: "recipients", Short: "the backup identity and the operator's files sealed for AGE_RECIPIENTS again", Args: cobra.NoArgs,
 			Long: "Run once AGE_RECIPIENTS changed in .env, with an age identity the store's objects are sealed for\n" +
-				"(AGE_IDENTITY_FILE). A key removed makes a new backup identity for the backups from here on; the\n" +
+				"(AGE_IDENTITY_FILE) that also holds an identity of the new AGE_RECIPIENTS (to replace your own\n" +
+				"key, put the old and the new identity in the file). A key removed makes a new backup identity for the backups from here on; the\n" +
 				"one it replaces is kept, sealed with the others, for the sets encrypted to it. A key added alone\n" +
 				"keeps the identity. The operator's files are sealed again last. Each deployment whose boxes\n" +
 				"keep their own backups for other keys is named: stowage-deploy reconfigure <slug> gives them the\n" +

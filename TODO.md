@@ -34,6 +34,8 @@ here (CLAUDE.md); a done item is deleted.
 
 ## Later
 
+- **`doctor`: AGE_RECIPIENTS against the store's recorded keys**, so a mismatch shows before a
+  command refuses it.
 - **`doctor`: the DNS token's scope**, once stowage-deploy holds a DNS token (none today).
 
 - **Disconnected sites**: `stowage mirror export`/`import` carries the release with its package;
