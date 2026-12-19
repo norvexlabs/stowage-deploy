@@ -34,6 +34,12 @@ here (CLAUDE.md); a done item is deleted.
 
 ## Later
 
+- **A box's restore checked** (Stowage 0.74.0): a backup carries a seal, which a box made from the
+  old one's `secrets export` proves it by. `restoreBox` always passes `--unrecorded`, which still
+  refuses a backup that differs from a seal it can read, but loads one whose seal is missing or
+  not the box's: `restore` would run without it first and, refused for want of a proof (an
+  older release's backup or export), ask before it passes `--unrecorded`.
+
 - **`doctor`: the DNS token's scope**, once stowage-deploy holds a DNS token (none today).
 
 - **Disconnected sites**: `stowage mirror export`/`import` carries the release with its package;
