@@ -88,10 +88,11 @@ when the user asks for one.
    credential helper alone.
 3. Watch the release run. Its build job refuses a tag that is not a version, not on `main`, not the
    top entry's version or naming an undated entry, then runs `make check` and `make
-   release-check`; its publish job (no secret: `id-token: write` alone) refuses a tag moved since
+   release-check`; its publish job (no secret: `id-token: write`, and `attestations: write`) refuses a tag moved since
    the run started, signs `SHA256SUMS` keyless with cosign (an ephemeral P-384 key, the certificate
    naming the workflow and the tag), verifies the bundle as README's Install does, refuses one whose
-   digest is not SHA-384 or whose key is not P-384, and publishes the draft as
+   digest is not SHA-384 or whose key is not P-384, attests each archive's build provenance, and
+   publishes the draft as
    `github-actions`. A failed run is fixed on `main` and the tag moved while the release is a draft
    or absent; a published release is never changed.
 

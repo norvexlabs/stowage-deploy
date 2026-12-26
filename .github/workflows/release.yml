@@ -54,7 +54,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write     # the release and its assets
-      id-token: write     # the signing identity of the checksums' signature
+      id-token: write     # the signing identity of the checksums' signature and the attestation
+      attestations: write # the build provenance
     env:
       TAG: ${{ github.ref_name }}
       GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
@@ -133,6 +134,15 @@ jobs:
           set -- dist/stowage-deploy_"${v}"_*.tar.gz
           [ "$n" = 4 ] && [ "$n" = "$#" ] || { echo "$sums lists $n archives, dist holds $# (want linux and darwin, amd64 and arm64)"; exit 1; }
           (cd dist && sha256sum --check --strict "${sums#dist/}")
+      # Before anything is attested: an attestation is permanent, and a moved tag's files are not released.
+      - name: the tag is still this commit, before the attestation
+        run: bash "$RUNNER_TEMP/tag-is-this-commit.sh"
+      # Each archive's build provenance: which commit and workflow run built it, signed keyless. GitHub's attestations need a
+      # public repository (or Enterprise): a private one skips them.
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
       - name: publish
         run: |
           bash "$RUNNER_TEMP/tag-is-this-commit.sh"

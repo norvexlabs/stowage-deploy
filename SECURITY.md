@@ -34,6 +34,14 @@ cosign verify-blob stowage-deploy_${v}_SHA256SUMS --bundle stowage-deploy_${v}_S
 sha256sum --check --ignore-missing stowage-deploy_${v}_SHA256SUMS
 ```
 
+From 0.10.1 on, each archive also has a build provenance attestation, which names the commit and the
+workflow run that built it. Check it with the GitHub CLI (2.68 or later):
+
+```sh
+gh attestation verify stowage-deploy_${v}_<os>_<arch>.tar.gz --repo norvexlabs/stowage-deploy \
+  --signer-workflow norvexlabs/stowage-deploy/.github/workflows/release.yml --source-ref refs/tags/v${v}
+```
+
 Each binary keeps its symbol table and is refused at release when govulncheck finds a known
 vulnerable function linked in it.
 

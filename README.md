@@ -65,6 +65,9 @@ tar -xzf stowage-deploy_${v}_${os}_${arch}.tar.gz stowage-deploy && install -m 0
 stowage-deploy version
 ```
 
+From 0.10.1 on, each archive also has a build provenance attestation, checked with
+`gh attestation verify` ([SECURITY.md](SECURITY.md)).
+
 From a checkout: `make build` (Docker alone) writes `./bin/stowage-deploy`.
 
 ## Quick start

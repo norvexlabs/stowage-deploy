@@ -3,6 +3,13 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.10.1]
+
+### Added
+
+- Each archive has a build provenance attestation on GitHub, which names the commit and the workflow
+  run that built it: `gh attestation verify`, as SECURITY.md says.
+
 ## [0.10.0] - 2026-12-26
 
 ### Added
