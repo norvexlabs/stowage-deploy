@@ -532,8 +532,8 @@ func TestADeploymentRecordsUnknownKeyOrMixedUnitIsRefused(t *testing.T) {
 func TestARecordOfAnotherFormatIsNamedForWhatItIs(t *testing.T) {
 	for format, want := range map[string]string{
 		`"format": 1`: "format 1, recorded when releases came from a git repository",
-		`"format": 3`: "newer than this stowage-deploy's 2: upgrade stowage-deploy",
-		`"format": 0`: "format 0, this stowage-deploy reads format 2",
+		`"format": 4`: "newer than this stowage-deploy's 3: upgrade stowage-deploy",
+		`"format": 0`: "format 0, this stowage-deploy reads formats 2 and 3",
 	} {
 		doc := strings.Replace(depDoc, `"format": 2`, format, 1)
 		for name, err := range map[string]error{

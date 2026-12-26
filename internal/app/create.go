@@ -469,6 +469,9 @@ func (a *App) prepare(r *run, refs []model.Ref, pins map[string]*model.Pin, o Cr
 				return nil, err
 			}
 		}
+		if _, err := a.keysOf(un); err != nil {
+			return nil, err
+		}
 		units = append(units, un)
 		var tpl model.Template
 		if o.Template != "" {

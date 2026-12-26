@@ -23,7 +23,7 @@ import (
 type InitOpts struct {
 	// From is the installer repository whose release ships the product's package.
 	From string
-	// Keys are the release public keys (PEM files), copied into keys/.
+	// Keys are the release public keys (PEM files) or workflows' identities, copied into keys/.
 	Keys []string
 	// Channel is the channel the first release is taken from (default stable).
 	Channel string
@@ -135,7 +135,7 @@ func initWith(ctx context.Context, home, cache, user, product string, o InitOpts
 		return fmt.Errorf("--from %w", err)
 	}
 	if len(o.Keys) == 0 {
-		return errors.New("--key is required: the public key the product signs its releases with (the only trust)")
+		return errors.New("--key is required: the public key the product signs its releases with, or its release workflow's identity (the only trust)")
 	}
 	vals := env.Values{}
 	for _, k := range initFromEnv {
@@ -221,7 +221,7 @@ func copyKeys(home string, files []string) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("--key: %w", err)
 		}
-		if _, err := publicKey(b); err != nil {
+		if _, err := signer(b); err != nil {
 			return nil, fmt.Errorf("--key %s: %v", f, err)
 		}
 	}

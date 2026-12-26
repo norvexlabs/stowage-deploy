@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -214,7 +213,7 @@ func (a *App) backupLocked(ctx context.Context, slug string, o BackupOpts) (_ st
 	if len(set.Units) == 0 {
 		return "", "", fmt.Errorf("no made box to back up")
 	}
-	js, _ := json.MarshalIndent(set, "", "  ")
+	js := set.Marshal()
 	// The description last: a set without it is no set (a run cut off). A write that failed may
 	// have stored it all the same: removed with the rest.
 	wrote = append(wrote, a.Layout.Set(slug, t))

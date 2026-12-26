@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/norvexlabs/stowage-deploy/internal/env"
+	"github.com/norvexlabs/stowage-deploy/internal/identity"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/roots"
@@ -83,17 +86,22 @@ func Doctor(ctx context.Context, home, cache string, load func(home, cache strin
 	}
 	add(".env", "the tool's and "+a.P.Name()+"'s keys", nil)
 	if o.Releases {
+		judged := true
 		fps, err := keyFingerprints(a)
 		add("release keys", strings.Join(fps, ", "), err)
 		if err != nil {
-			fps = nil // the pins' signers are not judged against a partial list
+			judged = false // a refusal could be the failed file's, not a key's taken out
 		}
 		for _, product := range pinnedProducts(home) {
 			if !o.Pins {
 				break
 			}
 			add("release "+product, "", nil)
-			out[len(out)-1].Detail, out[len(out)-1].Err = a.doctorPin(ctx, product, fps)
+			out[len(out)-1].Detail, out[len(out)-1].Err = a.doctorPin(ctx, product)
+		}
+		if o.Pins && judged {
+			detail, err := a.deployedReleases(ctx)
+			add("deployed releases", detail, err)
 		}
 	}
 	add("store", a.Store.Describe(), conditionalWrite(ctx, a.Store, a.Layout.Prefix))
@@ -139,30 +147,21 @@ func recordedKeys(ctx context.Context, k *operator.Keys) (detail, warn string, e
 		"stowage-deploy recipients would make a new backup identity on its first run, as it cannot tell a key added from one removed; nothing is refused until it records them", nil
 }
 
-// doctorPin checks product's pin: its release still signed by a release key (stowage resolve
-// verified it; the pin's signer among fps, fps nil: not judged, the keys' own check failed), and
-// its .env keys as every run checks them.
-func (a *App) doctorPin(ctx context.Context, product string, fps []string) (string, error) {
+// doctorPin checks product's pin: its release and each box's installer still signed by a release key
+// its roots check them with, and its .env keys as every run checks them.
+func (a *App) doctorPin(ctx context.Context, product string) (string, error) {
 	p, err := model.ReadPin(a.Home, product)
 	if err != nil {
 		return "", err
 	}
-	r, err := a.Releases.Resolve(ctx, stowagecli.Want{Repo: p.From, Version: p.Version, Channel: p.Channel, Revision: p.Revision, AllowYanked: true})
-	if err != nil {
+	r, d, err := a.checkPin(ctx, product, p, nil)
+	if r == nil {
 		return "", err
 	}
 	detail := fmt.Sprintf("%s (revision %d) on %s", p.Version, p.Revision, p.Channel)
 	if r.Yanked {
 		detail += ", yanked since it was pinned"
 	}
-	if fps != nil && !slices.Contains(fps, p.SignedBy) {
-		return detail, fmt.Errorf("pinned as signed by %s, which RELEASE_PUBLIC_KEY_FILES does not hold: add that key, or pin the product again", p.SignedBy)
-	}
-	dir, err := roots.Ensure(ctx, a.Releases, a.Cache, p)
-	if err != nil {
-		return detail, err
-	}
-	d, err := Descriptor(dir, product)
 	if err != nil {
 		return detail, err
 	}
@@ -172,8 +171,157 @@ func (a *App) doctorPin(ctx context.Context, product string, fps []string) (stri
 	return detail, nil
 }
 
-// keyFingerprints is each release key's sha256 of its DER public key, as a pin's SIGNED_BY names
-// it (Stowage's signed_by).
+// checkPin checks what a run of a unit at p reads: its package's release signed by a release key, asked
+// though the package is in the cache (another machine fetches it), and each box's installer by a key
+// its roots are given (rootKeys; root names a unit's, nil any). Which key is not compared: a release may carry several signatures.
+// It returns the release once it is signed, and the package's descriptor.
+func (a *App) checkPin(ctx context.Context, product string, p *model.Pin, root *string) (*stowagecli.Release, *model.Descriptor, error) {
+	r, err := a.Releases.Resolve(ctx, stowagecli.Want{Repo: p.From, Version: p.Version, Channel: p.Channel, Revision: p.Revision, AllowYanked: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	if r.OpenTofu != "" && r.OpenTofu != p.OpenTofu { // what roots.Ensure refuses once it fetches it
+		return r, nil, fmt.Errorf("%s %s (revision %d) now names the package %s, not the pinned %s: pin the product again", p.From, p.Version, p.Revision, r.OpenTofu, p.OpenTofu)
+	}
+	dir, err := roots.Ensure(ctx, a.Releases, a.Cache, p)
+	if err != nil {
+		return r, nil, err
+	}
+	d, err := Descriptor(dir, product)
+	if err != nil {
+		return r, nil, err
+	}
+	takes, err := a.takesKeys(dir, d, root)
+	if err != nil {
+		return r, d, err
+	}
+	if takes {
+		if _, err := a.rootKeys(d); err != nil {
+			return r, d, err
+		}
+	}
+	for _, box := range slices.Sorted(maps.Keys(p.Installers)) {
+		if err := a.checkInstaller(ctx, p, p.Installers[box], takes && !d.WorkflowIdentities); err != nil {
+			return r, d, fmt.Errorf("box %s: %w", box, err)
+		}
+	}
+	return r, d, nil
+}
+
+// checkInstaller checks that a release signed by a release key (public: a public one) names ref, the
+// installer of a box of p. A pin records its package's revision alone: another repository's is looked
+// for from the one Stowage answers downwards, then above it (Stowage answers one not yanked first).
+func (a *App) checkInstaller(ctx context.Context, p *model.Pin, ref string, public bool) error {
+	repo, _, _ := strings.Cut(ref, "@")
+	w := stowagecli.Want{Repo: repo, Version: p.Version, Channel: p.Channel, AllowYanked: true, PublicOnly: public}
+	if repo == p.From {
+		w.Revision = p.Revision
+	}
+	r, err := a.Releases.Resolve(ctx, w)
+	if err != nil || r.Installer == ref {
+		return err
+	}
+	if repo != p.From {
+		// at is whether revision rev is signed, and names ref.
+		at := func(rev int) (signed, found bool, err error) {
+			w.Revision = rev
+			r, err := a.Releases.Resolve(ctx, w)
+			if errors.As(err, new(*stowagecli.Refused)) {
+				return false, false, nil
+			}
+			return err == nil, err == nil && r.Installer == ref, err
+		}
+		answered := r.Release.Revision
+		for rev := answered - 1; rev > 0; rev-- {
+			if _, found, err := at(rev); err != nil || found {
+				return err
+			}
+		}
+		for rev, signed := answered+1, true; signed; rev++ {
+			var found bool
+			if signed, found, err = at(rev); err != nil || found {
+				return err
+			}
+		}
+	}
+	return &stowagecli.Refused{Msg: fmt.Sprintf("no release of %s %s on %s that a key its roots are given signs names the installer pinned, %s: it is signed by a key left out, or was replaced (pin the product again, then upgrade)", repo, p.Version, p.Channel, ref)}
+}
+
+// deployedReleases checks each release a deployment's units are at as doctorPin checks a pin's: their
+// next run may fetch it again (another machine, a cleared cache). A key taken out before every unit
+// left the releases it alone signed is named here, not by that run.
+func (a *App) deployedReleases(ctx context.Context) (string, error) {
+	slugs, err := a.Slugs(ctx)
+	if err != nil {
+		return "", err
+	}
+	type release struct {
+		product string
+		pin     *model.Pin
+		root    *string // its units' root; nil: their stack does not say
+		units   []string
+	}
+	at := map[string]*release{}
+	var errs []error
+	var elsewhere []string
+	for _, slug := range slugs {
+		d, err := a.Record(ctx, slug)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if d.Cloud != a.P.Name() {
+			elsewhere = append(elsewhere, slug+" ("+d.Cloud+")") // no run here opens it
+			continue
+		}
+		stack, _ := a.Stack(d.Stack) // one that cannot be read is told by a run: any root stands for its units'
+		for _, ref := range d.Refs() {
+			inst, _ := d.Get(ref)
+			if inst.Pin == nil || inst.Dev != nil {
+				continue // carried from another tool, or a local package: no release is fetched
+			}
+			product := d.Units[ref.Unit].Product
+			b, err := json.Marshal(inst.Pin)
+			if err != nil {
+				return "", err
+			}
+			var root *string
+			k := product + " " + string(b)
+			if stack != nil {
+				if su, ok := stack.Units[ref.Unit]; ok {
+					root = &su.Root
+					k += " " + su.Root
+				}
+			}
+			if at[k] == nil {
+				at[k] = &release{product: product, pin: inst.Pin, root: root}
+			}
+			at[k].units = append(at[k].units, slug+"/"+ref.String())
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(at)) {
+		r := at[k]
+		_, _, err := a.checkPin(ctx, r.product, r.pin, r.root)
+		if err == nil {
+			continue
+		}
+		fix := ""
+		if errors.As(err, new(*stowagecli.Refused)) {
+			fix = " (if a release key was taken out of RELEASE_PUBLIC_KEY_FILES, put it back until every unit is upgraded from this release)"
+		}
+		errs = append(errs, fmt.Errorf("%s, at %s %s: %w%s", strings.Join(r.units, ", "), r.pin.From, r.pin.Version, err, fix))
+	}
+	if len(errs) > 0 {
+		return "", errors.Join(errs...)
+	}
+	detail := fmt.Sprintf("the %d release(s) deployed units are at are signed by a release key", len(at))
+	if len(elsewhere) > 0 {
+		detail += fmt.Sprintf("; not checked, on another cloud than PROVIDER=%s: %s", a.P.Name(), strings.Join(elsewhere, ", "))
+	}
+	return detail, nil
+}
+
+// keyFingerprints is what each release key is called in a pin's SIGNED_BY (Stowage's signed_by).
 func keyFingerprints(a *App) ([]string, error) {
 	files, err := a.releaseKeys()
 	if err != nil {
@@ -188,18 +336,35 @@ func keyFingerprints(a *App) ([]string, error) {
 		if err != nil {
 			return out, fmt.Errorf("RELEASE_PUBLIC_KEY_FILES: %w", err)
 		}
-		pub, err := publicKey(b)
+		s, err := signer(b)
 		if err != nil {
 			return out, fmt.Errorf("RELEASE_PUBLIC_KEY_FILES: %s: %v", f, err)
 		}
-		der, err := x509.MarshalPKIXPublicKey(pub) // re-marshalled, as Stowage's signed_by hashes it
-		if err != nil {
-			return out, fmt.Errorf("RELEASE_PUBLIC_KEY_FILES: %s: %v", f, err)
-		}
-		sum := sha256.Sum256(der)
-		out = append(out, "sha256:"+hex.EncodeToString(sum[:]))
+		out = append(out, s)
 	}
 	return out, nil
+}
+
+// signer is what a release key's file is called in a pin's SIGNED_BY: a public key's sha256:, or the
+// name of the release workflow whose identity it holds.
+func signer(b []byte) (string, error) {
+	if identity.Is(b) {
+		i, err := identity.Parse(b)
+		if err != nil {
+			return "", fmt.Errorf("not a release workflow's identity: %w", err)
+		}
+		return i.String(), nil
+	}
+	pub, err := publicKey(b)
+	if err != nil {
+		return "", err
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub) // re-marshalled, as Stowage's signed_by hashes it
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(der)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // publicKey is a PEM file's public key as Stowage reads a release key: its first block, a PUBLIC

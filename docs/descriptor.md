@@ -16,6 +16,9 @@ location_var: <variable>         # the root's cloud-location variable (Scaleway:
                                  # or one per cloud: { <cloud>: <variable> }, each cloud roots names given one
 roots:                           # the root module per cloud: a directory directly under the package, not modules
   <cloud>: <dir>
+workflow_identities: false       # true: the roots' provider (terraform-provider-stowage 0.22.0 or later) takes a
+                                 # release workflow's identity as a key: release_public_key_files then holds
+                                 # the operator's identities beside the public keys. Needs stowage-deploy 0.10.0
 installers:                      # box → installer image name under the registry prefix
   <box>: <name>-installer
 

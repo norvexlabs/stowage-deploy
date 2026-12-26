@@ -68,6 +68,9 @@ type Descriptor struct {
 	Identity      map[string]string   `yaml:"identity"`
 	ClosedPorts   map[string][]int    `yaml:"closed_ports"`
 	Handoffs      map[string]Handoff  `yaml:"handoffs"`
+	// WorkflowIdentities is whether the roots' provider takes a release workflow's identity as a
+	// key: release_public_key_files then holds the operator's identities beside the public keys.
+	WorkflowIdentities bool `yaml:"workflow_identities"`
 	// Stacks are the stacks the product offers, each a stack file's content under its name:
 	// `init` writes them to stacks/<name>.yaml.
 	Stacks map[string]yaml.Node `yaml:"stacks"`

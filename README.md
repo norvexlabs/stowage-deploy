@@ -45,7 +45,8 @@ On the operator's machine:
   ([The provider mirror](docs/operations.md#the-provider-mirror));
 - a cloud account: Scaleway, or a TrueNAS SCALE host or a vCenter with an S3-compatible store
   ([Clouds](docs/operations.md#clouds)); or `STATE_STORE=local` to keep states on this machine;
-- from the product's vendor: the registry prefix, a pull account, the release public key.
+- from the product's vendor: the registry prefix, a pull account, the release public key (or its release
+  workflow's identity).
 
 ## Install
 

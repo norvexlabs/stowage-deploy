@@ -70,7 +70,7 @@ func TestDoctor(t *testing.T) {
 			t.Errorf("%s: %v", name, c.Err)
 		}
 	}
-	for _, name := range []string{"stowage", "opentofu", ".env", "release keys", "release alpha", "release beta", "release gamma", "store", "SSH_SOURCES", "age"} {
+	for _, name := range []string{"stowage", "opentofu", ".env", "release keys", "release alpha", "release beta", "release gamma", "deployed releases", "store", "SSH_SOURCES", "age"} {
 		if _, ok := got[name]; !ok {
 			t.Errorf("no %s check: %v", name, got)
 		}
@@ -84,8 +84,7 @@ func TestDoctor(t *testing.T) {
 		t.Errorf("without pins: %v", got)
 	}
 	pins = true
-	// A release stowage now reports signed by another trusted key (a rotation) still passes: the
-	// pin's signer is among the release keys.
+	// A release stowage now reports signed by another trusted key (a rotation) still passes.
 	fl.rel.signer = "sha256:" + strings.Repeat("c", 64)
 	if c := run()["release alpha"]; c.Err != nil {
 		t.Errorf("another trusted signer: %+v", c)
@@ -127,6 +126,34 @@ func TestDoctor(t *testing.T) {
 	if c := got["release alpha"]; c.Err != nil {
 		t.Errorf("a pin judged against a partial list: %v", c.Err)
 	}
+	// A workflow's identity beside the key: named as a pin's SIGNED_BY names it, which a pin it signed
+	// is judged by; an identity cut short fails the keys' check.
+	const san = "https://github.com/acme/notes/.github/workflows/release.yml@refs/tags/v{v}"
+	workflow := `{"kind":"github-workflow","issuer":"https://token.actions.githubusercontent.com","repository":"acme/notes","repository_id":12,"owner_id":3,"workflow":"release.yml","tag":"v{v}"}`
+	writeFile(t, filepath.Join(fl.home, "keys", "workflow.json"), workflow)
+	writeFile(t, filepath.Join(fl.home, ".env"), strings.Replace(base, "keys/release.pub", "keys/release.pub,keys/workflow.json", 1))
+	t.Setenv("FAKE_CAPS", `{"format":2,"capabilities":["keyless-identity","release-discovery"]}`)
+	alpha := filepath.Join(fl.home, "pins", "alpha.env")
+	pinned := mustRead(t, alpha)
+	writeFile(t, alpha, strings.Replace(pinned, "SIGNED_BY="+fp, "SIGNED_BY="+san, 1))
+	got = run()
+	if c := got["release keys"]; c.Err != nil || !strings.Contains(c.Detail, san) {
+		t.Errorf("identity: %+v", c)
+	}
+	if c := got["release alpha"]; c.Err != nil {
+		t.Errorf("a pin the workflow signed: %v", c.Err)
+	}
+	writeFile(t, filepath.Join(fl.home, ".env"), base)
+	if c := run()["release alpha"]; c.Err != nil {
+		t.Errorf("a pin whose release another key listed signs too: %+v", c)
+	}
+	writeFile(t, alpha, pinned)
+	writeFile(t, filepath.Join(fl.home, "keys", "workflow.json"), `{"kind":"github-workflow"}`)
+	writeFile(t, filepath.Join(fl.home, ".env"), strings.Replace(base, "keys/release.pub", "keys/release.pub,keys/workflow.json", 1))
+	if c := run()["release keys"]; c.Err == nil || !strings.Contains(c.Err.Error(), "workflow.json: not a release workflow's identity") {
+		t.Errorf("an incomplete identity: %+v", c)
+	}
+	t.Setenv("FAKE_CAPS", `{"format":1,"stowage_version":"0.62.0","capabilities":["release-discovery"]}`)
 	writeFile(t, filepath.Join(fl.home, ".env"), base)
 	// AGE_RECIPIENTS unset: nothing is sealed, said, not failed.
 	writeFile(t, filepath.Join(fl.home, ".env"), strings.Replace(base, "AGE_RECIPIENTS=", "#AGE_RECIPIENTS=", 1))
@@ -161,14 +188,10 @@ func TestDoctor(t *testing.T) {
 	other := filepath.Join(t.TempDir(), "other.txt")
 	writeFile(t, other, id.String()+"\n")
 	writeFile(t, filepath.Join(fl.home, ".env"), strings.Replace(base, "SSH_SOURCES=192.0.2.0/24", "SSH_SOURCES=198.51.100.0/24", 1)+"AGE_IDENTITY_FILE="+other+"\n")
-	f := filepath.Join(fl.home, "pins", "beta.env")
-	pb, _ := os.ReadFile(f)
-	writeFile(t, f, strings.Replace(string(pb), "SIGNED_BY="+fp, "SIGNED_BY="+signedBy, 1))
 	writeFile(t, filepath.Join(fl.home, ".env"), strings.Replace(mustRead(t, filepath.Join(fl.home, ".env")), "ALPHA_TOKEN=tok-app-test-1\n", "", 1))
 	got = run()
 	for name, want := range map[string]string{
 		"stowage":       "names no release-discovery capability",
-		"release beta":  "pinned as signed by " + signedBy + ", which RELEASE_PUBLIC_KEY_FILES does not hold",
 		"release alpha": ".env lacks ALPHA_TOKEN (product alpha)",
 		"SSH_SOURCES":   "which SSH_SOURCES (198.51.100.0/24) does not admit",
 		"age":           "AGE_IDENTITY_FILE opens nothing sealed for AGE_RECIPIENTS",

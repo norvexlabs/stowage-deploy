@@ -67,7 +67,7 @@ then):
 | `secrets_export` | map(string) | box name → its secrets export, at a restore or a create from a set only; null otherwise |
 | `restore_pending` | bool | true from a restore's apply (or a create from a set's first apply) until its backup is restored |
 | `registry_pull_user`, `registry_pull_password` | string | the release registry's pull account (the root's `stowage` provider block) |
-| `release_public_key_files` | list(string) | the keys a release is checked against (the root's `stowage` provider block) |
+| `release_public_key_files` | list(string) | the keys the unit's release is checked against (the root's `stowage` provider block, each file's content an entry of `public_keys`): the public keys alone, or with the release workflows' identities when the descriptor says `workflow_identities: true` ([descriptor](descriptor.md)), which the provider takes from 0.22.0 |
 | `disk_dir` | string | where a release's disk is written before its image is registered: `~/…` when it lies under the operator's home directory |
 | `stack_ipv6` | bool | the unit's `stack_ipv6` in the stack, recorded before the unit is first planned and given from the record on every run, not given when recorded left out ([stack.md](stack.md#stack_ipv6)): IPv6 on the boxes' stacks apart from their links, which the root gives its boxes' `stack_ipv6` (`terraform-stowage-vm` 0.7.0 or later). Given to a root that does not declare it, refused |
 | `inputs` | map(string) | the release's inputs `--input` and a template gave the unit, as recorded; `{}` when none. The root gives them to its installs' `inputs`, whose provider refuses a key the release declares no input for, or a secret one, at plan |

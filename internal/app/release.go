@@ -205,6 +205,9 @@ func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error 
 		if err := stackIPv6Root(un); err != nil {
 			return err
 		}
+		if _, err := a.keysOf(un); err != nil {
+			return err
+		}
 	}
 	for _, ref := range moving {
 		if _, err := a.orderChecked(cr, slug, ref, pins[dep.Units[ref.Unit].Product]); err != nil {

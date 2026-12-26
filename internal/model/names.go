@@ -12,6 +12,8 @@ import (
 	"regexp"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/norvexlabs/stowage-deploy/internal/identity"
 )
 
 var (
@@ -107,6 +109,21 @@ func decodeYAML(name string, data []byte, v any) error {
 // releases by a git repository and tag.
 const RecordFormat = 2
 
+// workflowFormat is RecordFormat's, a pin of it signed by a release workflow, which a
+// stowage-deploy before 0.10.0 cannot read: written only then, so such a one reads every other
+// record, and names the upgrade for this one.
+const workflowFormat = 3
+
+// FormatOf is the format a record holding pins is written in.
+func FormatOf(pins ...*Pin) int {
+	for _, p := range pins {
+		if p != nil && identity.IsWorkflow(p.SignedBy) {
+			return workflowFormat
+		}
+	}
+	return RecordFormat
+}
+
 // checkFormat refuses a record (deployment.json, set.json) of another format, before its fields
 // are read strictly: an older one is named for what it is.
 func checkFormat(name string, data []byte) error {
@@ -117,14 +134,14 @@ func checkFormat(name string, data []byte) error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	switch {
-	case f.Format == RecordFormat:
+	case f.Format == RecordFormat || f.Format == workflowFormat:
 		return nil
 	case f.Format == 1:
-		return fmt.Errorf("%s: format 1, recorded when releases came from a git repository: this stowage-deploy reads format %d alone (a deployment: made again; a backup set: restore it with the stowage-deploy that wrote it, upgrade, then back up)", name, RecordFormat)
-	case f.Format > RecordFormat:
-		return fmt.Errorf("%s: format %d, newer than this stowage-deploy's %d: upgrade stowage-deploy", name, f.Format, RecordFormat)
+		return fmt.Errorf("%s: format 1, recorded when releases came from a git repository: this stowage-deploy reads formats %d and %d (a deployment: made again; a backup set: restore it with the stowage-deploy that wrote it, upgrade, then back up)", name, RecordFormat, workflowFormat)
+	case f.Format > workflowFormat:
+		return fmt.Errorf("%s: format %d, newer than this stowage-deploy's %d: upgrade stowage-deploy", name, f.Format, workflowFormat)
 	}
-	return fmt.Errorf("%s: format %d, this stowage-deploy reads format %d", name, f.Format, RecordFormat)
+	return fmt.Errorf("%s: format %d, this stowage-deploy reads formats %d and %d", name, f.Format, RecordFormat, workflowFormat)
 }
 
 // CheckFormat is checkFormat for the records another package reads (set.json).

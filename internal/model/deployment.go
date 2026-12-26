@@ -179,6 +179,13 @@ func ParseDeployment(name string, data []byte) (*Deployment, error) {
 
 // Marshal is the record as stored.
 func (d *Deployment) Marshal() ([]byte, error) {
+	var pins []*Pin
+	for _, ref := range d.Refs() {
+		if i, _ := d.Get(ref); i != nil {
+			pins = append(pins, i.Pin)
+		}
+	}
+	d.Format = FormatOf(pins...)
 	if err := d.Validate(); err != nil {
 		return nil, err
 	}
@@ -189,8 +196,8 @@ func (d *Deployment) Marshal() ([]byte, error) {
 func (d *Deployment) Validate() error {
 	var errs []string
 	bad := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
-	if d.Format != RecordFormat {
-		bad("format: %d, this stowage-deploy writes format %d", d.Format, RecordFormat)
+	if d.Format != RecordFormat && d.Format != workflowFormat {
+		bad("format: %d, this stowage-deploy writes format %d or %d", d.Format, RecordFormat, workflowFormat)
 	}
 	if err := ValidSlug(d.Slug); err != nil {
 		bad("%v", err)

@@ -3,6 +3,33 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.10.0]
+
+### Added
+
+- `RELEASE_PUBLIC_KEY_FILES` and `init --key` take a release workflow's identity (a JSON file) beside
+  public keys: for a product that signs with its GitHub workflow and keeps no key. It needs Stowage
+  0.76.0 or later; a `stowage` that cannot read one is refused before it is run on a release. A pin's
+  `SIGNED_BY` then names the workflow.
+- `workflow_identities: true` in a product's descriptor: its roots' provider (`terraform-provider-stowage`
+  0.22.0 or later) takes a workflow's identity, and `release_public_key_files` holds the operator's. Other
+  products' roots are given the public keys alone.
+- `doctor` checks `deployed releases`: a release key still signs each release a deployment's units are at,
+  so a key taken out too early is named before a run needs it.
+
+### Changed
+
+- A deployment's record and a backup set naming a release a workflow signed are written as format 3, which
+  an earlier stowage-deploy refuses: upgrade stowage-deploy on every machine sharing the store before pinning
+  such a release. Every other record stays format 2.
+- `doctor` checks each box's installer of a pin too, at the revision pinned, with the keys its roots are
+  given.
+
+### Fixed
+
+- `doctor` no longer refuses a pin whose recorded signer was taken out when another release key signs the
+  same release.
+
 ## [0.9.2] - 2026-12-16
 
 ### Changed

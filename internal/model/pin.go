@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/norvexlabs/stowage-deploy/internal/env"
+	"github.com/norvexlabs/stowage-deploy/internal/identity"
 )
 
 // Pin is a product's pins/<product>.env: the release its units are made at and upgraded to. Its
@@ -27,7 +28,7 @@ type Pin struct {
 	// OpenTofu is the package by digest (<prefix>/<name>-opentofu@sha256:…), as the release's
 	// signed manifest names it.
 	OpenTofu string `json:"opentofu"`
-	// SignedBy is sha256: of the DER public key that signed the release.
+	// SignedBy is what signed the release: sha256: of the DER public key, or a release workflow's name.
 	SignedBy   string            `json:"signed_by"`
 	Installers map[string]string `json:"installers"` // box → <registry>/<name>@sha256:…
 }
@@ -36,7 +37,6 @@ var (
 	installerRe = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 	fromRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]*(/[a-z0-9]+([._-][a-z0-9]+)*)+-installer$`)
 	opentofuRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]*(/[a-z0-9]+([._-][a-z0-9]+)*)+-opentofu@sha256:[0-9a-f]{64}$`)
-	signedByRe  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	channelRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 )
 
@@ -128,8 +128,8 @@ func (p *Pin) Validate() error {
 	if !opentofuRe.MatchString(p.OpenTofu) {
 		errs = append(errs, fmt.Sprintf("OPENTOFU %q is not an OpenTofu package by digest (<prefix>/<name>-opentofu@sha256:…)", p.OpenTofu))
 	}
-	if !signedByRe.MatchString(p.SignedBy) {
-		errs = append(errs, fmt.Sprintf("SIGNED_BY %q is not a key's sha256:", p.SignedBy))
+	if !identity.IsSigner(p.SignedBy) {
+		errs = append(errs, fmt.Sprintf("SIGNED_BY %q is neither a key's sha256: nor a release workflow's name", p.SignedBy))
 	}
 	if len(p.Installers) == 0 {
 		errs = append(errs, "no INSTALLER_<box>")

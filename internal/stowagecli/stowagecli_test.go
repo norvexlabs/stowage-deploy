@@ -179,6 +179,55 @@ func TestStowagesRefusalsAndBadAnswers(t *testing.T) {
 	}
 }
 
+// A workflow's identity among the release keys needs a stowage that takes one, asked before it is run;
+// its releases' signed_by is the workflow's name.
+func TestAWorkflowsIdentityIsAKey(t *testing.T) {
+	bin, dir := fakeStowage(t)
+	id := filepath.Join(dir, "workflow.json")
+	if err := os.WriteFile(id, []byte(`{"kind":"github-workflow"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const san = "https://github.com/acme/notes/.github/workflows/release.yml@refs/tags/v{v}"
+	signed := func(by string) string {
+		return strings.Replace(answer(`,"installer":"r.example/p/notes-installer@sha256:`+sum+`"`), `"signed_by":"sha256:`+sum, `"signed_by":"`+by, 1)
+	}
+	t.Setenv("FAKE_EXIT", "0")
+	t.Setenv("FAKE_OUT", signed(san))
+	w := Want{Repo: "r.example/acme/notes-installer", Version: "2.0.0"}
+	_, err := (&CLI{Bin: bin, Keys: []string{id}}).Resolve(context.Background(), w)
+	if err == nil || !strings.Contains(err.Error(), "names no keyless-identity capability") || !strings.Contains(err.Error(), "0.76.0 or later") {
+		t.Errorf("a stowage that takes no identity: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "args")); err == nil {
+		t.Error("stowage was run on the release")
+	}
+	t.Setenv("FAKE_CAPS", `{"format":2,"capabilities":["keyless-identity","release-discovery"]}`)
+	r, err := (&CLI{Bin: bin, Keys: []string{id}}).Resolve(context.Background(), w)
+	if err != nil || r.SignedBy != san {
+		t.Errorf("resolve: %+v, %v", r, err)
+	}
+	// PublicOnly gives stowage no identity; with none but identities, there is no trust to check with.
+	public := w
+	public.PublicOnly = true
+	pub := filepath.Join(dir, "release.pub")
+	if err := os.WriteFile(pub, []byte("a public key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&CLI{Bin: bin, Keys: []string{id, pub}}).Resolve(context.Background(), public); err != nil {
+		t.Error(err)
+	}
+	if args, err := os.ReadFile(filepath.Join(dir, "args")); err != nil || strings.Contains(string(args), id) || !strings.Contains(string(args), pub) {
+		t.Errorf("the public keys alone: %q %v", args, err)
+	}
+	if _, err := (&CLI{Bin: bin, Keys: []string{id}}).Resolve(context.Background(), public); !errors.Is(err, errNoKeys) {
+		t.Errorf("identities alone: %v", err)
+	}
+	t.Setenv("FAKE_OUT", signed(strings.Replace(san, "github.com/acme", "evil.example/acme", 1)))
+	if _, err := (&CLI{Bin: bin, Keys: []string{id}}).Resolve(context.Background(), w); err == nil || !strings.Contains(err.Error(), "signed by \"https://evil.example") {
+		t.Errorf("a signer that is neither a key nor a workflow: %v", err)
+	}
+}
+
 // A stowage naming no release-discovery, or without the capabilities command, is refused before it
 // is run for a release, naming the Stowage to install; the check runs once per CLI.
 func TestAStowageWithoutReleaseDiscoveryIsRefused(t *testing.T) {

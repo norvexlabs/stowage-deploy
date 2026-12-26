@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/norvexlabs/stowage-deploy/internal/identity"
 )
 
 // formats are the machine interface's formats stowage-deploy reads: 2, and 1, an installer built
@@ -90,6 +92,13 @@ const Capability = "release-discovery"
 // is never compared.
 const MinStowage = "0.62.0"
 
+// IdentityCapability is the name it gives for taking a release workflow's identity as a --key, asked
+// when a release key is one, and MinIdentity the first Stowage release naming it.
+const (
+	IdentityCapability = "keyless-identity"
+	MinIdentity        = "0.76.0"
+)
+
 // Want is the release asked for: the installer repository, the version, and the channel and
 // revision when known ("" and 0: Stowage's choice, the one channel holding it and its latest
 // revision).
@@ -98,6 +107,21 @@ type Want struct {
 	Revision               int
 	// AllowYanked takes a yanked release (a pinned one taken again) instead of refusing it.
 	AllowYanked bool
+	// PublicOnly checks the release with the public keys alone, as a root whose provider takes no
+	// workflow's identity does.
+	PublicOnly bool
+}
+
+// PublicKeys is files without those holding a release workflow's identity; one that cannot be read
+// is kept: what reads it names it.
+func PublicKeys(files []string) []string {
+	var out []string
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err != nil || !identity.Is(b) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // Releases takes releases from the registry, their signatures checked.
@@ -168,7 +192,6 @@ func (c *CLI) Fetch(ctx context.Context, w Want, dir string) (*Release, error) {
 
 var (
 	digestRef   = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
-	signedByRe  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	maxOutput   = 1 << 20
 	errNoKeys   = errors.New("RELEASE_PUBLIC_KEY_FILES names no key: the release keys are the only trust")
 	dockerHosts = regexp.MustCompile(`^[^/\s]+$`)
@@ -177,7 +200,7 @@ var (
 // After runs `stowage resolve <repo> --after <version> --channel <channel> --json`.
 func (c *CLI) After(ctx context.Context, repo, channel, version string) (*List, error) {
 	what := fmt.Sprintf("stowage resolve %s --after %s", repo, version)
-	b, err := c.exec(ctx, what, []string{"resolve", repo, "--after", version, "--channel", channel}, repo)
+	b, err := c.exec(ctx, what, []string{"resolve", repo, "--after", version, "--channel", channel}, c.Keys, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -244,6 +267,12 @@ func (c *CLI) capabilities(ctx context.Context) (bool, error) {
 	if !slices.Contains(caps.Capabilities, Capability) {
 		return true, old
 	}
+	for _, k := range c.Keys {
+		b, err := os.ReadFile(k) // stowage refuses the one it cannot read, naming it
+		if err == nil && identity.Is(b) && !slices.Contains(caps.Capabilities, IdentityCapability) {
+			return true, fmt.Errorf("%s names no %s capability (stowage capabilities), and %s is a release workflow's identity: it needs Stowage %s or later: install it (or set STOWAGE in .env to one)", bin, IdentityCapability, k, MinIdentity)
+		}
+	}
 	return true, nil
 }
 
@@ -265,7 +294,11 @@ func (c *CLI) run(ctx context.Context, verb string, w Want, extra []string) (*Re
 	if w.AllowYanked {
 		args = append(args, "--allow-yanked")
 	}
-	b, err := c.exec(ctx, fmt.Sprintf("stowage %s %s %s", verb, w.Repo, w.Version), args, w.Repo)
+	keys := c.Keys
+	if w.PublicOnly {
+		keys = PublicKeys(keys)
+	}
+	b, err := c.exec(ctx, fmt.Sprintf("stowage %s %s %s", verb, w.Repo, w.Version), args, keys, w.Repo)
 	if err != nil {
 		return nil, err
 	}
@@ -275,14 +308,14 @@ func (c *CLI) run(ctx context.Context, verb string, w Want, extra []string) (*Re
 // exec runs stowage with args, the release keys, the registry's CA and --json (the pull account
 // in a Docker configuration for repo's host), once Capabilities holds: its standard output, a
 // refusal (exit 3) as Refused.
-func (c *CLI) exec(ctx context.Context, what string, args []string, repo string) ([]byte, error) {
-	if len(c.Keys) == 0 {
+func (c *CLI) exec(ctx context.Context, what string, args, keys []string, repo string) ([]byte, error) {
+	if len(keys) == 0 {
 		return nil, errNoKeys
 	}
 	if err := c.Capabilities(ctx); err != nil {
 		return nil, err
 	}
-	for _, k := range c.Keys {
+	for _, k := range keys {
 		args = append(args, "--key", k)
 	}
 	if c.CA != "" {
@@ -339,7 +372,7 @@ func parse(verb string, w Want, b []byte) (*Release, error) {
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, fmt.Errorf("stowage %s %s %s: %v", verb, w.Repo, w.Version, err)
 	}
-	if (r.Release.Version != w.Version && (w.Version != Latest || r.Release.Version == "")) || r.Release.Revision < 1 || r.Channel == "" || !signedByRe.MatchString(r.SignedBy) {
+	if (r.Release.Version != w.Version && (w.Version != Latest || r.Release.Version == "")) || r.Release.Revision < 1 || r.Channel == "" || !identity.IsSigner(r.SignedBy) {
 		return nil, fmt.Errorf("stowage %s %s %s: its answer names %s revision %d on %q signed by %q", verb, w.Repo, w.Version, r.Release.Version, r.Release.Revision, r.Channel, r.SignedBy)
 	}
 	if (w.Channel != "" && r.Channel != w.Channel) || (w.Revision > 0 && r.Release.Revision != w.Revision) {

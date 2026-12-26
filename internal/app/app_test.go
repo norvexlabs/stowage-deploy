@@ -20,6 +20,7 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/provider/localtest"
 	"github.com/norvexlabs/stowage-deploy/internal/remote/fake"
+	"github.com/norvexlabs/stowage-deploy/internal/rootmod"
 	"github.com/norvexlabs/stowage-deploy/internal/roots"
 	"github.com/norvexlabs/stowage-deploy/internal/stowagecli"
 	"github.com/norvexlabs/stowage-deploy/internal/testutil"
@@ -183,6 +184,30 @@ func TestADeploymentsUnitsAreOpenedAtTheirPinsAndGivenTheirVariables(t *testing.
 	if got, _ := in["release_public_key_files"].V.([]any); !slices.Equal(got, want) {
 		t.Errorf("release_public_key_files: %v, want %v", got, want)
 	}
+	// A workflow's identity reaches the roots of a product whose descriptor says they take one alone;
+	// a list of identities alone is refused for another.
+	pub, _ := releaseKey(t)
+	writeFile(t, filepath.Join(home, "keys", "c.pub"), pub)
+	writeFile(t, filepath.Join(home, "keys", "w.json"), `{"kind":"github-workflow"}`)
+	a.Env["RELEASE_PUBLIC_KEY_FILES"] = "keys/w.json,keys/c.pub"
+	if in, err := a.Inputs(hub, nil); err != nil || !slices.Equal(in["release_public_key_files"].V.([]any), []any{filepath.Join(home, "keys", "c.pub")}) {
+		t.Errorf("an identity given to a root that takes none: %v, %v", in["release_public_key_files"].V, err)
+	}
+	hub.Descriptor.WorkflowIdentities = true
+	if in, err := a.Inputs(hub, nil); err != nil || len(in["release_public_key_files"].V.([]any)) != 2 {
+		t.Errorf("a root that takes identities: %v, %v", in["release_public_key_files"].V, err)
+	}
+	hub.Descriptor.WorkflowIdentities = false
+	a.Env["RELEASE_PUBLIC_KEY_FILES"] = "keys/w.json"
+	if _, err := a.Inputs(hub, nil); err != nil {
+		t.Errorf("identities alone, for a root that declares no keys: %v", err)
+	}
+	hub.Module.Variables[keysVariable] = &rootmod.Variable{Name: keysVariable}
+	if _, err := a.Inputs(hub, nil); err == nil || !strings.Contains(err.Error(), "alpha's package does not say its roots take one") || !strings.Contains(err.Error(), "workflow_identities: true") {
+		t.Errorf("identities alone: %v", err)
+	}
+	delete(hub.Module.Variables, keysVariable)
+	a.Env["RELEASE_PUBLIC_KEY_FILES"] = "keys/c.pub"
 	for k, want := range map[string]any{"slug": "acme", "zone": "here", "size": "large", "release_version": "2026.12.3", "power": "on", "bucket": "local-disks"} {
 		if in[k].V != want {
 			t.Errorf("%s: %v, want %v", k, in[k].V, want)

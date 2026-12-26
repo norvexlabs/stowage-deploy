@@ -45,6 +45,10 @@ type releases struct {
 	signer string
 	// refuse, set, is the refusal stowage answers every resolve and fetch with (exit 3).
 	refuse string
+	// down, set, is what every resolve and fetch fails with, no refusal.
+	down error
+	// judge, set, answers a resolve in place of the rest: the installer's digest, its revision.
+	judge func(w stowagecli.Want) (digest string, revision int, err error)
 	// yanked and changelog are each version's, as After and Resolve give them.
 	yanked    map[string]bool
 	changelog map[string]string
@@ -74,6 +78,9 @@ func packageOf(product, version string) string {
 }
 
 func (r *releases) release(w stowagecli.Want, product string) (*stowagecli.Release, error) {
+	if r.down != nil {
+		return nil, r.down
+	}
 	if r.refuse != "" {
 		return nil, &stowagecli.Refused{Msg: "stowage resolve " + w.Repo + " " + w.Version + " refused it: " + r.refuse}
 	}
@@ -124,6 +131,16 @@ func (r *releases) Resolve(_ context.Context, w stowagecli.Want) (*stowagecli.Re
 	rel, err := r.release(w, product)
 	if err != nil {
 		return nil, err
+	}
+	if r.judge != nil {
+		d, rev, err := r.judge(w)
+		if err != nil {
+			return nil, err
+		}
+		if d != "" {
+			rel.Installer, rel.Release.Revision = w.Repo+"@"+d, rev
+			return rel, nil
+		}
 	}
 	d, ok := r.installers[w.Repo+":"+w.Version]
 	if !ok {

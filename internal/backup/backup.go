@@ -64,6 +64,17 @@ func ValidTime(t string) error {
 	return nil
 }
 
+// Marshal is set.json as stored, its format the one its pins need.
+func (s *Set) Marshal() []byte {
+	var pins []*model.Pin
+	for _, u := range s.Units {
+		pins = append(pins, u.Pin)
+	}
+	s.Format = model.FormatOf(pins...)
+	b, _ := json.MarshalIndent(s, "", "  ") // strings, numbers and maps of them: always encoded
+	return b
+}
+
 // Parse reads set.json strictly.
 func Parse(name string, data []byte) (*Set, error) {
 	if err := model.CheckFormat(name, data); err != nil {

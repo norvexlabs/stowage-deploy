@@ -3,7 +3,8 @@
 # (STOWAGE_DIR, default ../stowage): the machine objects the tests read
 # (testdata/machine/*.json, each Stowage's internal/install/testdata/machine
 # file of that name), every Stowage machine file copied but those stowage-deploy never decodes
-# (unread, below). Prints PASS, or each difference and the copy that fixes it.
+# (unread, below); and the identity of a release workflow (internal/identity/identity.go), but for the
+# module's name. Prints PASS, or each difference and the copy that fixes it.
 set -eu
 cd "$(dirname "$0")/.."
 stowage=${STOWAGE_DIR:-../stowage}
@@ -25,7 +26,7 @@ for f in testdata/machine/*.json; do
 done
 # Stowage's machine objects stowage-deploy does not decode: a new one is copied and named in
 # internal/app/machine_test.go, or listed here.
-unread="backup-list backup-settings backup-status health result schema status-docker status-k8s status-refused vm-event vm-host-key vm-network vm-ps vm-seed vm-seed-disk-only vm-ssh-allow vm-vsphere-power"
+unread="backup-list backup-settings backup-status health result schema status-docker status-k8s status-refused vm-event vm-host-key vm-lan vm-network vm-ps vm-seed vm-seed-disk-only vm-ssh-allow vm-uplinks vm-vsphere-power"
 for f in "$stowage"/internal/install/testdata/machine/*.json; do
 	n=$(basename "$f" .json)
 	case " $unread " in *" $n "*) continue ;; esac
@@ -44,5 +45,15 @@ for n in $unread; do
 		fail=1
 	fi
 done
+# The entry a release workflow is trusted by: Stowage's file, the module's path apart.
+port() {
+	sed 's#github.com/norvexlabs/stowage/internal/#github.com/norvexlabs/stowage-deploy/internal/#' "$stowage/internal/identity/identity.go"
+}
+if [ "${1-}" = --copy ]; then
+	port >internal/identity/identity.go
+elif ! port | cmp -s - internal/identity/identity.go; then
+	echo "stack-sync: internal/identity/identity.go differs from Stowage's (or is missing): sh test/stack-sync.sh --copy" >&2
+	fail=1
+fi
 [ "$fail" = 0 ] || exit 1
 echo PASS

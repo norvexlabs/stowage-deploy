@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -212,7 +211,7 @@ func (a *App) Import(ctx context.Context, slug string, o ImportOpts) (_ string, 
 			}
 		}
 	}
-	js, _ := json.MarshalIndent(set, "", "  ")
+	js := set.Marshal()
 	wrote = append(wrote, a.Layout.Set(slug, t))
 	if err := a.Store.Put(ctx, a.Layout.Set(slug, t), js); err != nil {
 		return "", err

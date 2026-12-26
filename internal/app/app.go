@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,12 +19,14 @@ import (
 	"time"
 
 	"github.com/norvexlabs/stowage-deploy/internal/env"
+	"github.com/norvexlabs/stowage-deploy/internal/identity"
 	"github.com/norvexlabs/stowage-deploy/internal/mirror"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
 	"github.com/norvexlabs/stowage-deploy/internal/provider"
 	"github.com/norvexlabs/stowage-deploy/internal/remote"
+	"github.com/norvexlabs/stowage-deploy/internal/rootmod"
 	"github.com/norvexlabs/stowage-deploy/internal/roots"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
 	"github.com/norvexlabs/stowage-deploy/internal/stowagecli"
@@ -50,6 +53,8 @@ type App struct {
 	Yes bool
 	// classic warns of a classic AGE_RECIPIENTS alone once a run (warnClassic).
 	classic sync.Once
+	// keysTold is the products whose workflow's identity was said not to be given, once each.
+	keysTold sync.Map
 
 	// Remote runs commands on boxes; Taker gives a kit to a running box from here.
 	Remote remote.Runner
@@ -172,6 +177,69 @@ func (a *App) releases() (*stowagecli.CLI, error) {
 	}
 	cli.Keys = keys
 	return cli, nil
+}
+
+// keysVariable is the root variable the release keys are given in.
+const keysVariable = "release_public_key_files"
+
+// noPublicKey is rootKeys' refusal of a list holding no public key.
+type noPublicKey string
+
+func (e noPublicKey) Error() string { return string(e) }
+
+// takesKeys is whether d's root named root (nil: any on the operator's cloud), in the package dir,
+// declares keysVariable.
+func (a *App) takesKeys(dir string, d *model.Descriptor, root *string) (bool, error) {
+	var rels []string
+	if root != nil {
+		rel, err := d.Root(a.P.Name(), *root)
+		if err != nil {
+			return false, err
+		}
+		rels = []string{rel}
+	} else {
+		for _, k := range slices.Sorted(maps.Keys(d.Roots)) {
+			if c, _, _ := strings.Cut(k, "/"); c == a.P.Name() {
+				rels = append(rels, d.Roots[k])
+			}
+		}
+	}
+	kind, _ := a.P.Backend("")
+	for _, rel := range rels {
+		r, err := rootmod.Read(filepath.Join(dir, filepath.FromSlash(rel)), kind)
+		if err != nil {
+			return false, err
+		}
+		if r.Variables[keysVariable] != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// keysOf is the release keys o's root is given (rootKeys); a root that declares none has none to
+// refuse. Every unit of a run is asked it before the first is changed.
+func (a *App) keysOf(o *Opened) ([]string, error) {
+	keys, err := a.rootKeys(o.Descriptor)
+	if errors.As(err, new(noPublicKey)) && !o.Declares(keysVariable) {
+		return nil, nil
+	}
+	return keys, err
+}
+
+// rootKeys is the release keys d's roots are given: every one when the descriptor says their provider
+// takes a release workflow's identity, else the public keys alone, as an older provider refuses an
+// identity even listed for another product. A file that cannot be read is given: the run names it.
+func (a *App) rootKeys(d *model.Descriptor) ([]string, error) {
+	files, err := a.releaseKeys()
+	if err != nil || d.WorkflowIdentities {
+		return files, err
+	}
+	public := stowagecli.PublicKeys(files)
+	if len(public) == 0 && len(files) > 0 {
+		return nil, noPublicKey(fmt.Sprintf("RELEASE_PUBLIC_KEY_FILES holds release workflows' identities alone, and %s's package does not say its roots take one: its vendor pins terraform-provider-stowage 0.22.0 or later in them and writes workflow_identities: true in %s; until that release, keep the product's public key in the list", d.Product, model.DescriptorFile))
+	}
+	return public, nil
 }
 
 // releaseKeys is RELEASE_PUBLIC_KEY_FILES' files: each item ~/… the home directory's (Read takes
@@ -570,16 +638,21 @@ func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs,
 	if p := a.Env.Get("REGISTRY_PULL_PASSWORD"); p != "" {
 		in["registry_pull_password"] = unit.Value{V: p, Secret: true}
 	}
-	keys, err := a.releaseKeys()
+	keys, err := a.keysOf(o)
 	if err != nil {
 		return nil, err
+	}
+	if o.Declares(keysVariable) && !o.Descriptor.WorkflowIdentities && identity.IsWorkflow(inst.Pin.SignedBy) {
+		if _, told := a.keysTold.LoadOrStore(o.Descriptor.Product, true); !told {
+			warnf("%s: its release is signed by %s, whose identity its roots are not given (no workflow_identities: true in its %s): they check it with the public keys alone", o.Descriptor.Product, inst.Pin.SignedBy, model.DescriptorFile)
+		}
 	}
 	if len(keys) > 0 {
 		var files []any
 		for _, k := range keys {
 			files = append(files, k)
 		}
-		set("release_public_key_files", files)
+		set(keysVariable, files)
 	}
 	// ~/… when it lies there: the module's state keeps it, and another operator's plan sees no change.
 	set("disk_dir", env.Tilde(absolute(filepath.Join(a.Cache, "disks")), a.UserHome))
