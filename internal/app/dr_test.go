@@ -28,9 +28,13 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/tofu"
 )
 
-// armBackups gives every fake box a backup (age objects for the backup identity), a secrets export
-// marked an export (for the operators), and gamma's hub its identity and check.
-func (fl *flows) armBackups() {
+// armBackups gives every fake box a sealed backup (age objects for the backup identity), a secrets
+// export marked an export, with the backup key (for the operators), and gamma's hub its identity and
+// check.
+func (fl *flows) armBackups() { fl.armBackupsAs(true, true) }
+
+// armBackupsAs is armBackups, each backup with a seal or not, each export with the backup key or not.
+func (fl *flows) armBackupsAs(seal, key bool) {
 	fl.t.Helper()
 	ctx := context.Background()
 	bid, err := fl.a.keys().BackupRecipient(ctx)
@@ -42,14 +46,21 @@ func (fl *flows) armBackups() {
 	for addr, b := range fl.f.Boxes {
 		var buf bytes.Buffer
 		tw := tar.NewWriter(&buf)
-		for _, n := range []string{"etc.tar.zst.age", "db.pgdump.age"} {
+		objects, secret := []string{"etc.tar.zst.age", "db.pgdump.age"}, ""
+		if seal {
+			objects = append([]string{"db.seal.age"}, objects...)
+		}
+		if key {
+			secret = "  STOWAGE_BACKUP_KEY: " + strings.Repeat("k", 64) + "\n"
+		}
+		for _, n := range objects {
 			sealed, _ := operator.Seal([]byte(addr+n), []age.Recipient{br})
 			tw.WriteHeader(&tar.Header{Name: n, Mode: 0o600, Size: int64(len(sealed)), Typeflag: tar.TypeReg})
 			tw.Write(sealed)
 		}
 		tw.Close()
 		b.Archive = buf.Bytes()
-		b.Export, _ = operator.Seal([]byte("export: true\nsecrets:\n  KEY: "+addr+"\n  ADMIN: "+setAdmin+"\n"), []age.Recipient{op})
+		b.Export, _ = operator.Seal([]byte("export: true\nsecrets:\n  KEY: "+addr+"\n  ADMIN: "+setAdmin+"\n"+secret), []age.Recipient{op})
 		b.Status = fake.Status("2026.12.3")
 	}
 	hub := fl.f.Box("192.0.2.50")

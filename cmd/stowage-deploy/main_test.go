@@ -118,6 +118,21 @@ func TestACommandLineIsReadWithAProductsOptions(t *testing.T) {
 	}
 }
 
+// create's --unrecorded is for a set's backups: refused without --from-set, before anything loads.
+func TestCreatesUnrecordedGoesWithASet(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("STOWAGE_DEPLOY_HOME", t.TempDir())
+	t.Cleanup(func() { yes = false })
+	for args, refused := range map[string]bool{"create acme --unrecorded --yes": true, "create acme --from-set 20261204-120000 --unrecorded --yes": false} {
+		root := newRoot()
+		root.SetArgs(strings.Fields(args))
+		root.SetOut(io.Discard)
+		if err := run(root); err == nil || strings.Contains(err.Error(), "--unrecorded goes with --from-set") != refused {
+			t.Errorf("%s: %v", args, err)
+		}
+	}
+}
+
 // -h or --help to a command that reads its own flags prints that command's help, and succeeds.
 func TestHelpOfACommandThatReadsItsOwnFlags(t *testing.T) {
 	for _, args := range [][]string{{"adopt", "--help"}, {"pin", "-h"}, {"tf", "--help"}, {"ssh", "-h"}} {

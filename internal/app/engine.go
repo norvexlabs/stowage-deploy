@@ -63,7 +63,12 @@ type run struct {
 	// restoring, set by a create from set, restores a unit made from its exports.
 	restoring func(model.Ref) error
 	// again is the command that takes a restore under way up (restore --set, create --from-set).
+	// It holds --unrecorded when the operator gave it (takenUpBy).
 	again string
+	// unrecorded is --unrecorded: the operator's word for every backup nothing proves.
+	unrecorded bool
+	// create is a create from a set (else again is a restore's).
+	create bool
 	// removing is a remove's run: its units are given the stack_ipv6 recorded (none when nothing
 	// is) and run where they are recorded, whatever the stack says now: kept is not checked, nothing is
 	// recorded.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
+	"github.com/norvexlabs/stowage-deploy/internal/remote"
 	"github.com/norvexlabs/stowage-deploy/internal/spool"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
 	"github.com/norvexlabs/stowage-deploy/internal/tofu"
@@ -357,6 +359,8 @@ type RestoreOpts struct {
 	Set string
 	// Partial restores the units and boxes the set holds, leaving made boxes it lacks as they are.
 	Partial bool
+	// Unrecorded is the operator's word for the backups their boxes find no proof of (restoreBox).
+	Unrecorded bool
 }
 
 // Restore makes a deployment's boxes again as themselves from a set: everything checked first
@@ -420,7 +424,7 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 	}
 	partial := o.Partial || (dep.Restore != nil && dep.Restore.Partial)
 	r := a.newRun(ctx, dep, stack)
-	r.again = takeUp(slug, &model.Restore{Set: set.Time, Partial: partial})
+	r.takenUpBy(takeUp(slug, &model.Restore{Set: set.Time, Partial: partial}), o.Unrecorded)
 	defer r.close()
 	if err := r.kept(); err != nil {
 		return err
@@ -511,6 +515,9 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 		return err
 	}
 	defer closeSet(boxes)
+	if err := r.provable(set, boxes); err != nil {
+		return err
+	}
 	if err := r.preflight(); err != nil {
 		return err
 	}
@@ -578,6 +585,10 @@ type setBox struct {
 	archive *spool.File
 	id      *operator.BackupKey
 	export  string
+	// unproven is why the box made from the export will find no proof of the backup, as the set shows
+	// it ("": it shows none missing), and vouched the operator's yes to it (provable).
+	unproven string
+	vouched  bool
 }
 
 // closeSet frees the spool files of a set's boxes (setBoxes').
@@ -629,9 +640,11 @@ func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (_ map
 			if archive.SHA256() != b.SHA256 {
 				return nil, fmt.Errorf("%s differs from its set's description (sha256)", k)
 			}
-			if boxes[ref][name].id, err = openingIdentity(archive, bids); err != nil {
+			id, objects, err := openingIdentity(archive, bids)
+			if err != nil {
 				return nil, fmt.Errorf("%s: %w", k, err)
 			}
+			boxes[ref][name].id = id
 			sealed, err := a.Store.Get(ctx, a.Layout.Export(slug, set.Time, ref, name))
 			if err != nil {
 				return nil, fmt.Errorf("%s/%s: box %s's secrets export: %w", slug, ref, name, err)
@@ -644,29 +657,36 @@ func (a *App) setBoxes(ctx context.Context, slug string, set *backup.Set) (_ map
 				return nil, fmt.Errorf("%s/%s: box %s's secrets export carries no export: true: restore it by hand", slug, ref, name)
 			}
 			boxes[ref][name].export = string(plain)
+			if _, ok := backup.ExportSecret(plain, backup.Key); !ok {
+				boxes[ref][name].unproven = "its secrets export holds no " + backup.Key + ", the key a seal is proven with"
+			}
+			if !backup.Sealed(objects) {
+				boxes[ref][name].unproven = "it has no seal"
+			}
 		}
 	}
 	return boxes, nil
 }
 
 // openingIdentity is the backup identity of bids that opens archive's every object: the first its
-// first object opens with (one backup run encrypts every object to the same identity).
-func openingIdentity(archive *spool.File, bids []*operator.BackupKey) (*operator.BackupKey, error) {
+// first object opens with (one backup run encrypts every object to the same identity); and the objects'
+// names.
+func openingIdentity(archive *spool.File, bids []*operator.BackupKey) (*operator.BackupKey, []string, error) {
 	for i, id := range bids {
-		_, err := backup.Objects(archive.Reader(), id)
+		objects, err := backup.Objects(archive.Reader(), id)
 		var miss *age.NoIdentityMatchError
 		if errors.As(err, &miss) && i < len(bids)-1 {
 			continue // another identity's: the next tried
 		}
 		if errors.As(err, &miss) {
-			return nil, fmt.Errorf("%w (no backup identity the store keeps opens it: the current one and %d retired)", err, len(bids)-1)
+			return nil, nil, fmt.Errorf("%w (no backup identity the store keeps opens it: the current one and %d retired)", err, len(bids)-1)
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return id, nil
+		return id, objects, nil
 	}
-	return nil, fmt.Errorf("no backup identity")
+	return nil, nil, fmt.Errorf("no backup identity")
 }
 
 // exportsOf is a unit's secrets_export: each box's export by name.
@@ -788,7 +808,7 @@ func (r *run) finishRestore(ref model.Ref, su *backup.Unit, boxes map[string]*se
 		}
 		for _, name := range sortedNames(su.Boxes) {
 			b := made[name]
-			if err := r.restoreBox(ref, name, b, boxes[name].id, boxes[name].archive); err != nil {
+			if err := r.restoreBox(ref, name, b, boxes[name]); err != nil {
 				return err
 			}
 			got, err := r.identity(o, name, b)
@@ -892,26 +912,147 @@ func (r *run) reopen(ref model.Ref) (*Opened, error) {
 	return r.open(ref)
 }
 
-// restoreBox gives a box its backup: the backup identity on the box for that command alone
-// (root-only, removed when it ends however it ends, never on a command line), identity and archive
-// in one stream, the key's line first, the archive read from its spool file. The stream is stopped
-// when no byte of it moves for StreamIdle, and the box given BoxWork to restore once it is sent.
-func (r *run) restoreBox(ref model.Ref, name string, b plan.Box, id *operator.BackupKey, archive *spool.File) error {
-	const keyFile = "/run/stowage-deploy-restore.key"
-	script := fmt.Sprintf(`sudo sh -c 'umask 077; trap "rm -f %[1]s" EXIT HUP INT TERM; IFS= read -r k && printf "%%s\n" "$k" > %[1]s && unset k && %[2]s-stow restore --input - --identity %[1]s --yes --unrecorded'`, keyFile, b.ShortName)
-	work, idle := positive(r.a.BoxWork), positive(r.a.StreamIdle)
-	ctx, g, stop := watchIdle(r.ctx, idle, "no byte of the box's restore moved for "+idle.String())
-	defer stop()
-	payload := g.Reader(io.MultiReader(strings.NewReader(id.Secret+"\n"), archive.Reader()), work, "the box did not end its restore within "+work.String()+" of its archive")
+// restoreBox gives a box its backup, its proof required (the seal, which a box made from its export
+// reads). Only a backup the box says nothing proves (unprovenWhy) is given again unchecked
+// (--unrecorded), once the operator vouched for it: before anything changed when the set showed it
+// (provable), by the run's --unrecorded, else asked now, of what only the box knows (another key's
+// seal). Any other failure is reported as it is.
+func (r *run) restoreBox(ref model.Ref, name string, b plan.Box, sb *setBox) error {
 	ui.Say("%s/%s: restoring box %s", r.dep.Slug, ref, name)
-	res, err := r.a.Remote.Stream(ctx, r.a.target(b), script, payload, nil)
-	if err = g.explain(err); err != nil {
-		return fmt.Errorf("%w — it is made, pending its restore: run %s again once the box answers", err, r.again)
+	res, err := r.giveBackup(b, sb.id, sb.archive, false)
+	if err != nil {
+		return err
+	}
+	if why := unprovenWhy(res.Code, res.Stderr); why != "" {
+		if !r.unrecorded && !sb.vouched {
+			at := fmt.Sprintf("%s/%s: nothing proves box %s's backup", r.dep.Slug, ref, name)
+			if err := r.vouch(at+" ("+why+"): not restored", at+": "+why, r.again+" --unrecorded"); err != nil {
+				return err
+			}
+		}
+		ui.Warn("%s/%s: restoring box %s unchecked (--unrecorded): %s", r.dep.Slug, ref, name, why)
+		if res, err = r.giveBackup(b, sb.id, sb.archive, true); err != nil {
+			return err
+		}
 	}
 	if res.Code != 0 {
 		return fmt.Errorf("%s/%s: box %s: restore exited %d: %s", r.dep.Slug, ref, name, res.Code, strings.TrimSpace(res.Stderr))
 	}
 	return nil
+}
+
+// giveBackup runs the box's restore on its backup once: the backup identity on the box for that
+// command alone (root-only, removed when it ends however it ends, never on a command line), identity
+// and archive in one stream, the key's line first, the archive read from its spool file. The stream is
+// stopped when no byte of it moves for StreamIdle, and the box given BoxWork to restore once it is
+// sent. unrecorded has it load a backup nothing proves.
+func (r *run) giveBackup(b plan.Box, id *operator.BackupKey, archive *spool.File, unrecorded bool) (remote.Result, error) {
+	const keyFile = "/run/stowage-deploy-restore.key"
+	flag := ""
+	if unrecorded {
+		flag = " --unrecorded"
+	}
+	script := fmt.Sprintf(`sudo sh -c 'umask 077; trap "rm -f %[1]s" EXIT HUP INT TERM; IFS= read -r k && printf "%%s\n" "$k" > %[1]s && unset k && %[2]s-stow restore --input - --identity %[1]s --yes%[3]s'`, keyFile, b.ShortName, flag)
+	work, idle := positive(r.a.BoxWork), positive(r.a.StreamIdle)
+	ctx, g, stop := watchIdle(r.ctx, idle, "no byte of the box's restore moved for "+idle.String())
+	defer stop()
+	payload := g.Reader(io.MultiReader(strings.NewReader(id.Secret+"\n"), archive.Reader()), work, "the box did not end its restore within "+work.String()+" of its archive")
+	res, err := r.a.Remote.Stream(ctx, r.a.target(b), script, payload, nil)
+	if err = g.explain(err); err != nil {
+		return res, fmt.Errorf("%w — it is made, pending its restore: run %s again once the box answers", err, r.again)
+	}
+	return res, nil
+}
+
+// provable asks, before anything is lifted, replaced or made, whether to restore unchecked the backups
+// the set shows no proof of (setBox.unproven), once, naming every box concerned: the run's --unrecorded
+// says yes. The units whose backups are restored already are left out. Such a box is a new install, made
+// from its export: it holds no record of the backup, so nothing else proves it. The yes is this run's,
+// not recorded: a run that takes it up without --unrecorded asks again.
+func (r *run) provable(set *backup.Set, boxes map[string]map[string]*setBox) error {
+	var found []*setBox
+	var names []string
+	for _, ref := range sortedNames(boxes) {
+		if p := r.dep.Restore; p != nil && (containsStr(p.Done, ref) || containsStr(p.Restored, ref)) {
+			continue
+		}
+		for _, name := range sortedNames(boxes[ref]) {
+			if b := boxes[ref][name]; b.unproven != "" {
+				found = append(found, b)
+				names = append(names, ref+"/"+name+" ("+b.unproven+")")
+			}
+		}
+	}
+	if len(found) == 0 || r.unrecorded {
+		return nil
+	}
+	what := fmt.Sprintf("%s: nothing proves these backups of set %s: %s", r.dep.Slug, set.Time, strings.Join(names, ", "))
+	way := r.again + " --unrecorded"
+	if r.create && !r.resume {
+		way = "the same create with --unrecorded" // nothing is recorded: its options are given again
+	}
+	if err := r.vouch(what+": nothing was changed", what, way); err != nil {
+		return err
+	}
+	for _, b := range found {
+		b.vouched = true
+	}
+	return nil
+}
+
+// takenUpBy sets the command that takes the run up (again): with --unrecorded when the operator gave it,
+// and never for a yes to a question (vouch), which is of the boxes it named alone.
+func (r *run) takenUpBy(cmd string, unrecorded bool) {
+	r.again, r.unrecorded = cmd, unrecorded
+	if unrecorded {
+		r.again += " --unrecorded"
+	}
+}
+
+// vouch asks whether to restore unchecked what nothing proves: nil on a yes, which is of what was named,
+// in this run; else refused, naming way, the command that says yes for every box left. --yes, which
+// confirms plans, says nothing of a backup. Not called when --unrecorded was given.
+func (r *run) vouch(refused, what, way string) error {
+	way = "run " + way + " to restore every box left unchecked, only for backups you made"
+	if r.a.Confirm == nil {
+		return fmt.Errorf("%s, and no terminal to ask on: %s", refused, way)
+	}
+	yes, err := r.a.Confirm(what + ". A backup taken, or a secrets export made, by a release built with Stowage before 0.74.0 has no proof; " +
+		"neither has another install's, or one whose seal was changed. Restored unchecked, a database dump's statements run with its migrate role's rights, " +
+		"and a volume's files are replaced as the archive has them: only for a backup you made. Restore unchecked?")
+	if err != nil {
+		return fmt.Errorf("%s: %w: %s", refused, err, way)
+	}
+	if !yes {
+		return fmt.Errorf("%s: %s", refused, way)
+	}
+	return nil
+}
+
+// unprovenLine is the whole line a box's restore ends its standard error with when nothing proves the
+// backup: no digest recorded, and no seal, another key's, or no key to read one with; the last form is
+// that of a release built before Stowage 0.74.0, which knows no seal. A damaged seal is none of them.
+// Stowage gives a missing proof no exit status or JSON of its own.
+var unprovenLine = regexp.MustCompile(`^error: restore failed: \S+: this install recorded no digest of it, ` +
+	`(?:and (the backup has no seal \(\S+\)|its seal \(\S+\) was not made under this install's backup key: another install took it, or the seal was changed|this install has no backup key to read a seal with), so nothing proves it is what one of its backups uploaded` +
+	`|so nothing proves it is what one of its backups uploaded \(a backup taken on another machine, or one past the newest \d+ objects\))` +
+	`: with restore --unrecorded, .+; give it only for a backup you made: nothing restored$`)
+
+// unprovenWhy is why a box's restore that exited code found nothing to prove the backup, "" when it
+// did not end so: the job's failure (exit 1), said on the last line.
+func unprovenWhy(code int, stderr string) string {
+	if code != 1 {
+		return ""
+	}
+	stderr = strings.TrimRight(stderr, "\r\n")
+	m := unprovenLine.FindStringSubmatch(stderr[strings.LastIndexByte(stderr, '\n')+1:])
+	switch {
+	case m == nil:
+		return ""
+	case m[1] == "":
+		return "the box's release, built before Stowage 0.74.0, recorded no digest of it"
+	}
+	return m[1]
 }
 
 func sortedNames[V any](m map[string]V) []string {

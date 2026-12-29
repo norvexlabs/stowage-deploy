@@ -175,7 +175,10 @@ store's keys. With these two, everything else comes back from the store.
   environment and run `stowage-deploy bootstrap` ([Bootstrap](operations.md#bootstrap)): `.env`,
   `stacks/`, `pins/` and every sealed file come back. Then `stowage-deploy doctor`.
 - **A deployment broken**: `stowage-deploy restore <slug>` takes its last set (`--set <time>` an
-  earlier one): everything is checked before anything changes, addresses are kept.
+  earlier one): everything is checked before anything changes, addresses are kept. It asks first, before
+  anything changes, whether to restore the backups of a release built before Stowage 0.74.0, which nothing
+  proves; `--unrecorded` says yes, `--yes` does not
+  ([A backup nothing proves](operations.md#a-backup-nothing-proves)).
 - **A deployment lost** (its states gone, or removed): `create <slug> --from-set <time>` makes it
   again from a set of its slug ([A deployment made from a set](operations.md#a-deployment-made-from-a-set)).
 - **Moving from another tool**: `backup import` builds a set from backups taken elsewhere, and

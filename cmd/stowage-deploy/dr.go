@@ -88,9 +88,11 @@ func drCmds(ctx context.Context) []*cobra.Command {
 		},
 		backup,
 		{
-			Use: "restore <slug> [--set TIME] [--partial]", Short: "from the latest set: remake addresses replaced, backups restored", DisableFlagParsing: true,
+			Use: "restore <slug> [--set TIME] [--partial] [--unrecorded]", Short: "from the latest set: remake addresses replaced, backups restored", DisableFlagParsing: true,
+			Long: "A backup nothing proves (of a release built before Stowage 0.74.0) is asked about before it is\n" +
+				"restored; --unrecorded restores it unchecked (--yes does not).",
 			RunE: func(_ *cobra.Command, in []string) error {
-				p, err := parseArgs(in, map[string]bool{"partial": true}, nil)
+				p, err := parseArgs(in, map[string]bool{"partial": true, "unrecorded": true}, nil)
 				if err != nil {
 					return err
 				}
@@ -99,7 +101,7 @@ func drCmds(ctx context.Context) []*cobra.Command {
 					return err
 				}
 				if len(p.pos) != 1 || len(p.flags) > 0 {
-					return fmt.Errorf("usage: stowage-deploy restore <slug> [--set TIME] [--partial]")
+					return fmt.Errorf("usage: stowage-deploy restore <slug> [--set TIME] [--partial] [--unrecorded]")
 				}
 				a, err := loadFlows()
 				if err != nil {
@@ -118,7 +120,7 @@ func drCmds(ctx context.Context) []*cobra.Command {
 					}
 				}
 				a.Yes = true
-				return a.Restore(ctx, p.pos[0], app.RestoreOpts{Set: set, Partial: p.bools["partial"]})
+				return a.Restore(ctx, p.pos[0], app.RestoreOpts{Set: set, Partial: p.bools["partial"], Unrecorded: p.bools["unrecorded"]})
 			},
 		},
 		{

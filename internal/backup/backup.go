@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -132,44 +133,53 @@ func Times(prefix string, keys []string) []string {
 
 // Objects reads a streamed backup (a tar of Stowage's age-encrypted objects, the dump last) as
 // it flows, never whole in memory: each object an age file, read to its end; with id, each opened
-// with it to its end (a cut or altered object fails). The objects counted.
-func Objects(archive io.Reader, id age.Identity) (int, error) {
+// with it to its end (a cut or altered object fails). The objects' names, in order.
+func Objects(archive io.Reader, id age.Identity) ([]string, error) {
 	tr := tar.NewReader(archive)
-	n := 0
+	var names []string
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return n, fmt.Errorf("not a whole archive: %w", err)
+			return names, fmt.Errorf("not a whole archive: %w", err)
 		}
 		if h.Typeflag != tar.TypeReg {
 			continue
 		}
 		br := bufio.NewReader(tr)
 		if !operator.IsAgeStream(br) {
-			return n, fmt.Errorf("%s is no age file", h.Name)
+			return names, fmt.Errorf("%s is no age file", h.Name)
 		}
 		var body io.Reader = br
 		if id != nil {
 			if body, err = operator.Decrypt(br, []age.Identity{id}); err != nil {
-				return n, fmt.Errorf("%s does not open with the backup identity: %w", h.Name, err)
+				return names, fmt.Errorf("%s does not open with the backup identity: %w", h.Name, err)
 			}
 		}
 		if _, err := io.Copy(io.Discard, body); err != nil {
 			if id != nil {
-				return n, fmt.Errorf("%s does not open with the backup identity: %w", h.Name, err)
+				return names, fmt.Errorf("%s does not open with the backup identity: %w", h.Name, err)
 			}
-			return n, fmt.Errorf("%s cut short: %w", h.Name, err)
+			return names, fmt.Errorf("%s cut short: %w", h.Name, err)
 		}
-		n++
+		names = append(names, h.Name)
 	}
-	if n == 0 {
-		return 0, fmt.Errorf("no object in it")
+	if len(names) == 0 {
+		return nil, fmt.Errorf("no object in it")
 	}
-	return n, nil
+	return names, nil
 }
+
+// Sealed is whether a backup's objects (Objects' names) hold its seal, which a release built with
+// Stowage 0.74.0 or later stores beside them.
+func Sealed(objects []string) bool {
+	return slices.ContainsFunc(objects, func(o string) bool { return strings.HasSuffix(o, ".seal.age") })
+}
+
+// Key is the secret a backup's seal is made with: an export without it proves none.
+const Key = "STOWAGE_BACKUP_KEY"
 
 // Info is a backup run's --json line on standard error: its object, the archive's sha256, the
 // release it was taken from.

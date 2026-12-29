@@ -95,6 +95,7 @@ func loadFlows() (*app.App, error) {
 	}
 	if ui.Prompting {
 		a.Ask = func(name string, secret bool) (string, error) { return ui.Ask("--"+name, secret) }
+		a.Confirm = func(q string) (bool, error) { return ui.Confirm(q, false) }
 	}
 	return a, nil
 }
@@ -152,23 +153,28 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 	short := map[string]string{"t": "template"}
 	return []*cobra.Command{
 		{
-			Use: "create <slug> [--stack S] [-t T] [--with U] [--from-set TIME] [options]", Short: "the deployment's units in order, handoffs between them", DisableFlagParsing: true,
+			Use: "create <slug> [--stack S] [-t T] [--with U] [--from-set TIME [--unrecorded]] [options]", Short: "the deployment's units in order, handoffs between them", DisableFlagParsing: true,
 			Long: "Options: a product's create options (stowage-deploy templates), --location (of the units\n" +
 				"on PROVIDER's cloud that the stack gives none), and for development\n" +
 				"--product P with --root-dir DIR (a package directory). Run again, it takes a stopped create up.\n" +
 				"--from-set TIME makes a deployment that does not exist from its set (backup import makes one):\n" +
-				"the set's boxes made from their exports, then given their backups.",
+				"the set's boxes made from their exports, then given their backups. A backup nothing proves is\n" +
+				"asked about; --unrecorded restores it unchecked (--yes does not).",
 			RunE: func(_ *cobra.Command, in []string) error {
-				p, err := parseArgs(in, nil, short)
+				p, err := parseArgs(in, map[string]bool{"unrecorded": true}, short)
 				if err != nil {
 					return err
 				}
 				if len(p.pos) != 1 {
-					return fmt.Errorf("usage: stowage-deploy create <slug> [--stack S] [-t T] [--with U] [--from-set TIME] [options]")
+					return fmt.Errorf("usage: stowage-deploy create <slug> [--stack S] [-t T] [--with U] [--from-set TIME [--unrecorded]] [options]")
 				}
 				o, err := createOpts(p)
 				if err != nil {
 					return err
+				}
+				o.Unrecorded = p.bools["unrecorded"]
+				if o.Unrecorded && o.FromSet == "" {
+					return fmt.Errorf("--unrecorded goes with --from-set: it is for the backups of a set")
 				}
 				if err := confirmable(); err != nil {
 					return err

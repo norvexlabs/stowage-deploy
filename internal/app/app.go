@@ -78,6 +78,8 @@ type App struct {
 	Here func(ctx context.Context) string
 	// Ask asks the operator for an option's value on a terminal (nil: no terminal).
 	Ask func(prompt string, secret bool) (string, error)
+	// Confirm asks the operator a yes/no question on a terminal, whatever Yes (nil: no terminal).
+	Confirm func(question string) (bool, error)
 	// TempDir is where a run's kit files are (none: the system's).
 	TempDir string
 	// ReadyTimeout and ReadyEvery bound the wait for a started box to be ready.

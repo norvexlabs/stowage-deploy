@@ -45,6 +45,11 @@ type Box struct {
 	Older map[string]bool
 	// RestoreFails is how many restores fail (exit 1) before one succeeds.
 	RestoreFails int
+	// Unproven is why nothing proves the archives this box is given (one of the Why constants): a
+	// restore without --unrecorded is refused for it, as Stowage's is; with it, it loads.
+	Unproven string
+	// RestoreError is the restore job's error whatever the flags (a backup that differs from its seal).
+	RestoreError string
 	// RestoreHangs, set, has a streamed restore read all it is given, then never end: it returns
 	// when its context is done, as ssh killed.
 	RestoreHangs bool
@@ -52,6 +57,22 @@ type Box struct {
 	// Recorded.
 	Kits     []Kit
 	Restored [][]byte
+}
+
+// Why nothing proves a backup, as Stowage 0.76.1's restore says it (internal/install, readSeal and
+// checkDigests), and WhyOld, the text of a release built before Stowage 0.74.0, which knows no seal.
+const (
+	WhyNoSeal  = "and the backup has no seal (/usr/local/x/.stowage-restore-input/x.seal.age), so nothing proves it is what one of its backups uploaded"
+	WhyForeign = "and its seal (/usr/local/x/.stowage-restore-input/x.seal.age) was not made under this install's backup key: another install took it, or the seal was changed, so nothing proves it is what one of its backups uploaded"
+	WhyNoKey   = "and this install has no backup key to read a seal with, so nothing proves it is what one of its backups uploaded"
+	WhyDamaged = "and its seal (/usr/local/x/.stowage-restore-input/x.seal.age) does not decrypt whole (unexpected EOF), so nothing proves it is what one of its backups uploaded"
+	WhyOld     = "so nothing proves it is what one of its backups uploaded (a backup taken on another machine, or one past the newest 4096 objects)"
+)
+
+// unproven is the restore job's error for a backup nothing proves, for why.
+func unproven(why string) string {
+	return "/usr/local/x/.stowage-restore-input/x.pgdump.age: this install recorded no digest of it, " + why +
+		": with restore --unrecorded, the dump is loaded unchecked, its statements running with the role x's rights; give it only for a backup you made: nothing restored"
 }
 
 // Kit is one kit a box issued: the request it was given, the kit and code it answered.
@@ -222,6 +243,14 @@ func (f *Fake) answer(t remote.Target, cmd string, stdin []byte, streamed bool) 
 		if b.RestoreFails > 0 {
 			b.RestoreFails--
 			return remote.Result{Code: 1, Stderr: "restore failed"}, nil, nil
+		}
+		// A job's failure: exit 1 and the error on the last line, --unrecorded or not.
+		failed := b.RestoreError
+		if failed == "" && b.Unproven != "" && !strings.Contains(cmd, " --unrecorded") {
+			failed = unproven(b.Unproven)
+		}
+		if failed != "" {
+			return remote.Result{Code: 1, Stderr: "  checking the backup\nerror: restore failed: " + failed + "\n"}, nil, nil
 		}
 		if b.RestoreHangs && streamed { // never ends: not restored
 			return remote.Result{}, nil, errHangs

@@ -18,17 +18,22 @@ import (
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
 	"github.com/norvexlabs/stowage-deploy/internal/remote"
+	"github.com/norvexlabs/stowage-deploy/internal/remote/fake"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
 	"github.com/norvexlabs/stowage-deploy/internal/unit"
 )
 
 // oldBackup is a box's backup and export as another operator's keys left them: the objects and the
-// export for old, the dump named at release.
-func oldBackup(t *testing.T, dir, box, release string, old age.Recipient, export string) (string, string) {
+// export for old, the dump named at release, sealed unless unsealed.
+func oldBackup(t *testing.T, dir, box, release string, old age.Recipient, export string, unsealed ...bool) (string, string) {
 	t.Helper()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	for _, n := range []string{"gw-volumes-x.tar.zst.age", "gw-full-20261201T030000Z-" + release + ".pgdump.age"} {
+	objects := []string{"gw-full-20261201T030000Z-" + release + ".seal.age", "gw-volumes-x.tar.zst.age", "gw-full-20261201T030000Z-" + release + ".pgdump.age"}
+	if len(unsealed) > 0 && unsealed[0] {
+		objects = objects[1:]
+	}
+	for _, n := range objects {
 		sealed, _ := operator.Seal([]byte(box+n), []age.Recipient{old})
 		tw.WriteHeader(&tar.Header{Name: n, Mode: 0o600, Size: int64(len(sealed)), Typeflag: tar.TypeReg})
 		tw.Write(sealed)
@@ -44,7 +49,7 @@ func oldBackup(t *testing.T, dir, box, release string, old age.Recipient, export
 func importBoxes(t *testing.T, dir string, old age.Recipient, release string, boxes ...string) []ImportBox {
 	var out []ImportBox
 	for _, b := range boxes {
-		archive, exp := oldBackup(t, dir, b, release, old, "export: true\nsecrets:\n  KEY: "+b+"\n  ADMIN: "+setAdmin+"\n")
+		archive, exp := oldBackup(t, dir, b, release, old, "export: true\nsecrets:\n  KEY: "+b+"\n  STOWAGE_BACKUP_KEY: 0123\n  ADMIN: "+setAdmin+"\n")
 		out = append(out, ImportBox{Ref: model.Ref{Unit: "base"}, Box: b, Archive: archive, Export: exp})
 	}
 	return out
@@ -175,7 +180,14 @@ func TestACreateFromAnImportedSet(t *testing.T) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
-	if err := fl.a.Create(ctx, "acme", CreateOpts{FromSet: tm}); err != nil {
+	// The edge's backup, which only the box finds unproven: refused naming the way, then taken up with
+	// --unrecorded.
+	edge := fl.f.Box("192.0.2.51")
+	edge.Unproven = fake.WhyForeign
+	if err := fl.a.Create(ctx, "acme", CreateOpts{FromSet: tm}); err == nil || !strings.Contains(err.Error(), "run create acme --from-set "+tm+" --unrecorded") || len(edge.Restored) != 0 {
+		t.Fatalf("an unproven backup: %v", err)
+	}
+	if err := fl.a.Create(ctx, "acme", CreateOpts{FromSet: tm, Unrecorded: true}); err != nil {
 		t.Fatal(err)
 	}
 	for _, addr := range []string{"192.0.2.50", "192.0.2.51"} {
@@ -622,7 +634,7 @@ func TestAFromExportKeyIsInTheSetsExports(t *testing.T) {
 		var boxes []ImportBox
 		for i, b := range []string{"edge", "hub"} {
 			d := t.TempDir()
-			archive, exp := oldBackup(t, d, b, "2026.12.3-r1", old.Recipient(), "export: true\nsecrets:\n  KEY: "+b+"\n"+exports[i])
+			archive, exp := oldBackup(t, d, b, "2026.12.3-r1", old.Recipient(), "export: true\nsecrets:\n  KEY: "+b+"\n  STOWAGE_BACKUP_KEY: 0123\n"+exports[i])
 			boxes = append(boxes, ImportBox{Ref: model.Ref{Unit: "base"}, Box: b, Archive: archive, Export: exp})
 		}
 		tm, err := fl.a.Import(ctx, slug, ImportOpts{Stack: "staged", Identity: idf, Boxes: boxes})
@@ -642,7 +654,7 @@ func TestAFromExportKeyIsInTheSetsExports(t *testing.T) {
 	}
 	op, _ := operator.ParseRecipient(fl.a.Env.Get("AGE_RECIPIENTS"))
 	for _, addr := range []string{"192.0.2.50", "192.0.2.51"} {
-		fl.f.Box(addr).Export, _ = operator.Seal([]byte("export: true\nsecrets:\n  KEY: x\n"), []age.Recipient{op})
+		fl.f.Box(addr).Export, _ = operator.Seal([]byte("export: true\nsecrets:\n  KEY: x\n  STOWAGE_BACKUP_KEY: 0123\n"), []age.Recipient{op})
 	}
 	if err := fl.a.Backup(ctx, []string{"acme"}, BackupOpts{}); err != nil {
 		t.Fatal(err)

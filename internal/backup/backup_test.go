@@ -47,8 +47,8 @@ func TestAnArchiveIsEveryObjectOpenedToItsEndWithTheBackupIdentity(t *testing.T)
 	id, _ := age.GenerateX25519Identity()
 	other, _ := age.GenerateX25519Identity()
 	good := Archive(t, id.Recipient(), map[string]string{"etc.tar.zst.age": "etc", "db.pgdump.age": "db"})
-	if n, err := Objects(bytes.NewReader(good), id); err != nil || n != 2 {
-		t.Fatalf("a whole archive: %d %v", n, err)
+	if n, err := Objects(bytes.NewReader(good), id); err != nil || strings.Join(n, ",") != "db.pgdump.age,etc.tar.zst.age" {
+		t.Fatalf("a whole archive: %v %v", n, err)
 	}
 	if _, err := Objects(bytes.NewReader(good), other); err == nil || !strings.Contains(err.Error(), "does not open") {
 		t.Fatalf("another identity: %v", err)
@@ -197,8 +197,8 @@ func TestAnArchiveIsEncryptedAgainForTheOperator(t *testing.T) {
 	if err != nil || last != "b-20261010T030000Z-1.0.0-r1.pgdump.age" {
 		t.Fatalf("%q %v", last, err)
 	}
-	if n, err := Objects(bytes.NewReader(out), mine); err != nil || n != 2 {
-		t.Fatalf("%d %v", n, err)
+	if n, err := Objects(bytes.NewReader(out), mine); err != nil || len(n) != 2 {
+		t.Fatalf("%v %v", n, err)
 	}
 	if _, err := Objects(bytes.NewReader(out), old); err == nil {
 		t.Fatal("still open with the old identity")

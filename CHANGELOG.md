@@ -3,6 +3,18 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.12.0]
+
+### Changed
+
+- **A box's backup is checked as it is restored.** `restore` and `create --from-set` no longer tell
+  the box to load a backup whatever its proof: a box made from a secrets export proves its backup by
+  the seal Stowage 0.74.0 and later stores in it. A backup nothing proves (taken by an older release,
+  or with an older export) is asked about, before any box is made or replaced, and restored unchecked
+  on a yes; `--unrecorded` answers yes. `--yes` does not: a script restoring such a set adds
+  `--unrecorded`, or is refused before anything changes. A backup whose seal was made with another key is
+  found only once its box is made: it is asked about then. One that differs from its seal is refused.
+
 ## [0.11.0] - 2026-12-29
 
 ### Breaking

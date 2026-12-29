@@ -36,6 +36,8 @@ type CreateOpts struct {
 	Dev map[string]*model.Dev
 	// FromSet makes the deployment from its backup set taken at that time (--from-set).
 	FromSet string
+	// Unrecorded is, with FromSet, the operator's word for the backups nothing proves (--unrecorded).
+	Unrecorded bool
 }
 
 // Create makes a deployment: its units in the stack's order (repeated units and the optional
@@ -139,7 +141,8 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 	}
 	var check func(*Opened) error
 	if set != nil {
-		r.again = "create " + slug + " --from-set " + set.Time
+		r.create = true
+		r.takenUpBy("create "+slug+" --from-set "+set.Time, o.Unrecorded)
 		// Before its options are asked: each root of the set's units takes its exports.
 		check = func(un *Opened) error {
 			if set.Units[un.Ref.String()] != nil && (!un.Declares("secrets_export") || !un.Declares("restore_pending")) {
@@ -157,6 +160,9 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 			return err
 		}
 		defer closeSet(boxes)
+		if err := r.provable(set, boxes); err != nil {
+			return err
+		}
 		r.setExports = boxes
 	}
 	resolved, err := a.prepare(r, refs, pins, o, check)

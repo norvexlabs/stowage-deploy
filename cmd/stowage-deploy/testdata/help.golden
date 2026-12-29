@@ -7,7 +7,7 @@ Usage: stowage-deploy [-v] [-y] <command> [arguments]
 Deployments
   list                                           deployments: stack, units and releases, power
   show <slug>                                    a deployment's units, boxes, names, power, releases
-  create <slug> [--stack S] [-t T] [--with U] [--from-set TIME] [options] the deployment's units in order, handoffs between them
+  create <slug> [--stack S] [-t T] [--with U] [--from-set TIME [--unrecorded]] [options] the deployment's units in order, handoffs between them
   add <slug> <unit> [<name>] [options]           an optional unit, or an instance of a repeated one
   remove <slug> [<unit> [<name>]]                the deployment, a unit or an instance, destroyed in reverse order
   check <slug>                                   per box: status, the descriptor's check, closed ports, kits
@@ -20,7 +20,7 @@ Deployments
 
 Disaster recovery
   backup <slug>… | --all [--new-identity]        one set: every made box of every unit
-  restore <slug> [--set TIME] [--partial]        from the latest set: remake addresses replaced, backups restored
+  restore <slug> [--set TIME] [--partial] [--unrecorded] from the latest set: remake addresses replaced, backups restored
   adopt <slug> [--drop '<unit>: <address>: <KEY>']… a deployment's units carried from another tool, planned at their products' pins
   bootstrap                                      this machine an operator's again, from the sealed operator files
   recipients                                     the backup identity and the operator's files sealed for AGE_RECIPIENTS again
