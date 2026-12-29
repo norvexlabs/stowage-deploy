@@ -43,6 +43,8 @@ func (s *Scaleway) Configure(v env.Values) error {
 
 func (s *Scaleway) endpoint() string { return "https://s3." + s.region + ".scw.cloud" }
 
+func (s *Scaleway) OnPremise() bool { return false }
+
 func (s *Scaleway) DefaultLocation() string { return s.zone }
 
 // CheckLocation: a zone of the disk bucket's region (a disk is imported from the region's storage).

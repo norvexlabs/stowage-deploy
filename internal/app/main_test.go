@@ -69,6 +69,13 @@ if [ -n "${TF_ENCRYPTION+x}" ]; then
 	next='` + shimNext + `'
 	export TF_ENCRYPTION="${TF_ENCRYPTION/"$next"/"$next$cheap"}"
 fi
+# What the unit's OpenTofu was given of the test clouds' keys, for flows.keys.
+if [ -n "${TF_DATA_DIR:-}" ]; then
+	unit="${TF_DATA_DIR#*/tofu/}"
+	given="${TF_DATA_DIR%"/tofu/$unit"}/given"
+	[ -d "$given" ] || mkdir -p "$given"
+	echo "${LOCAL_KEY:+local}${FAR_KEY:+far} ${CLOUD_TOKEN:-}" >> "$given/${unit//\//-}"
+fi
 exec '` + strings.ReplaceAll(bin, "'", `'\''`) + `' "$@"
 `
 }

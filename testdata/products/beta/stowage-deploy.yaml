@@ -5,6 +5,7 @@ product: beta
 location_var: zone
 roots:
   local: local
+  far: far
 installers:
   app: beta-app-installer
 create_options:

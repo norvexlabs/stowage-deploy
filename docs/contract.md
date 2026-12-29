@@ -24,8 +24,9 @@ region, the endpoint and the lock; the store's credentials are in OpenTofu's env
 operator's AWS files and other `AWS_*` variables never reach it: a root with an `aws` provider is given
 that provider's credentials, region and endpoint by variables (a secret `.env` key of the
 [descriptor](descriptor.md)), never by the environment, where the provider would sign with the
-store's key. The
-root holds no override file and names no bucket or key. With the states kept on the
+store's key.
+
+The root holds no override file and names no bucket or key. With the states kept on the
 operator's machine (`STATE_STORE=local`, [operations](operations.md#store)),
 stowage-deploy writes its own `backend_override.tf` (`backend "local" {}`) into the unit's working
 copy of the package, and `-backend-config` gives the state's file.
@@ -64,7 +65,7 @@ then):
 | `slug` | string | the deployment's name, shared by its units |
 | `unit_name` | string | the instance's name, for a repeated unit only |
 | `power` | `"on"` \| `"off"` | every box of the unit |
-| `ssh_sources` | list(string) | CIDRs SSH answers from; never null, never empty |
+| `ssh_sources` | list(string) | CIDRs SSH answers from: `SSH_SOURCES_<CLOUD>` of the unit's cloud, else `SSH_SOURCES`; never null, never empty |
 | `ssh_key_file`, `user` | string | the operator's SSH key (`~/…`, as `.env` writes it), which the root gives the install's `private_key_file` as given, never expanded (ssh expands it on each machine: rule 5 compares the two), and the VM's SSH user |
 | `deletion_protection` | bool | true, except while a restore or a remove lifts it |
 | `installers` | map(string) | box name → installer image by digest |
@@ -78,7 +79,7 @@ then):
 | `disk_dir` | string | where a release's disk is written before its image is registered: `~/…` when it lies under the operator's home directory |
 | `stack_ipv6` | bool | the unit's `stack_ipv6` in the stack, recorded before the unit is first planned and given from the record on every run, not given when recorded left out ([stack.md](stack.md#stack_ipv6)): IPv6 on the boxes' stacks apart from their links, which the root gives its boxes' `stack_ipv6` (`terraform-stowage-vm` 0.7.0 or later). Given to a root that does not declare it, refused |
 | `inputs` | map(string) | the release's inputs `--input` and a template gave the unit, as recorded; `{}` when none. The root gives them to its installs' `inputs`, whose provider refuses a key the release declares no input for, or a secret one, at plan |
-| the cloud's account variables | | as the cloud's provider in stowage-deploy names them (Scaleway: `project`, `bucket`; TrueNAS: `parent_dataset`, `attach`, `gateway`, `dns`, `insecure`; vSphere: `datacenter`, `cluster`, `esxi_host`, `folder`, `network`, `gateway`, `dns`, the cluster and the folder null when unset: [operations.md](operations.md#clouds)) |
+| the cloud's account variables | | those of the unit's own cloud alone, as the cloud's provider in stowage-deploy names them (Scaleway: `project`, `bucket`; TrueNAS: `parent_dataset`, `attach`, `gateway`, `dns`, `insecure`; vSphere: `datacenter`, `cluster`, `esxi_host`, `folder`, `network`, `gateway`, `dns`, the cluster and the folder null when unset: [operations.md](operations.md#clouds)) |
 | the location variable | string | its name from the product descriptor (`location_var`: one for every cloud, or the cloud's) |
 
 Every other variable belongs to the product and is given through its descriptor.
@@ -146,12 +147,10 @@ the power its server is given: what the install does with it is
 
 A box's install refuses destroy and replace while `deletion_protection` is true. stowage-deploy
 reads a resource's protection by that name alone: a `deletion_protection` attribute at any depth
-of its values (the provider's installs hold it at the top). A restore lifts it with an apply of
-the whole unit with `deletion_protection = false` that does nothing else: every change an update
-in place turning a `deletion_protection` from true to false (and values the provider computes
-again); any other plan is refused, naming each other change.
-
-A remove lifts it with the same plan, applied as it is when it does nothing else. Otherwise it
+of its values (the provider's installs hold it at the top). A restore and a remove lift it with an
+apply of the whole unit with `deletion_protection = false` when it does nothing else: every change an
+update in place turning a `deletion_protection` from true to false (and values the provider computes
+again). Otherwise the lift
 applies protection changes alone, with the updates in place they need. A refusal comes before
 anything of that unit is applied; in a whole deployment's remove, the units after it in the stack
 are lifted first (reverse order) and stay lifted, the error naming them:
@@ -173,8 +172,8 @@ are lifted first (reverse order) and stay lifted, the error naming them:
   (`tf … state rm`, forgotten as above). An unprotected deposed object's delete is not counted:
   OpenTofu deletes it, as the destroy would.
 
-What the remove's lift leaves out (a resource the state lacks, a box whose install failed; a
-resource unprotected) is the destroy's: one absent is nothing to destroy. A `boxes` output a lift
+What a restore's lift leaves out is given by the apply that makes its boxes again. What a remove's
+lift leaves out (a resource the state lacks, a box whose install failed; a resource unprotected) is the destroy's: one absent is nothing to destroy. A `boxes` output a lift
 planned again or doing more than the protection cannot read (unknown, or left out by `-target`)
 is no refusal; one it reads is checked as rule 4 says.
 
@@ -217,6 +216,47 @@ takes the latest kit. An interrupted create then resumes by issuing again.
   suffix: its unit name, or `unit_name` for a repeated unit.
 - Disk and image keys follow the resource names, so a cloud's cleanup of one unit never matches
   another unit's.
+
+## A product on several clouds
+
+A unit runs on one cloud, and a deployment may hold units of one product, or of several, on
+different ones ([the operator's example](guide.md#one-deployment-on-two-clouds)). For a product to be
+one of them:
+
+- **A root per cloud**, each named under the descriptor's `roots`, with that cloud's location variable
+  under `location_var` ([descriptor](descriptor.md)). A unit on a cloud without one is refused before
+  anything is made: `product <product> has no root <cloud> (roots: …)`.
+- **The same outputs from every root**: the same boxes, and each output another product is wired from
+  under one name. A stack's wiring and a handoff name them whatever the cloud.
+- **The same product variables where another unit gives them**: a wired variable, a handoff's
+  `kit_var` and `code_var` are declared by every root. A root without one is refused (`<variable> is
+  given to the unit, and its root declares no such variable`). None bears the name of an account
+  variable of a cloud it runs on (rule 3: `network`, `gateway`, `dns`, `project`, `bucket`, …).
+- **What one cloud alone needs** is a create option, asked only where the root declares its variable (a
+  box's static address on premise). An `env` key is the product's on every cloud: one that a single
+  cloud's root reads is `optional: true`, and that root refuses it missing.
+- **A wired value may come from another cloud.** An output meant for another product is a name or an
+  address reachable from outside the producer's network, never a private address or a cloud's own
+  identifier (a security group). A producer whose firewall admits its consumers takes their sources
+  from the operator: a consumer's `address` is not what the producer sees through a site's NAT.
+- **A wired variable has a default, null.** A remove goes on when the producer's state is lost, and
+  leaves the variable out: a root that requires it stops there (`No value for required variable`), and
+  the operator gives the value by hand ([A state not in the
+  store](operations.md#a-state-not-in-the-store)). To require it all the same, except while a remove
+  lifts the protection and destroys:
+
+```hcl
+variable "endpoint" {
+  type    = string
+  default = null
+  validation {
+    condition     = var.endpoint != null || !var.deletion_protection
+    error_message = "endpoint is wired from the hub: give it."
+  }
+}
+```
+
+A variable a stack holds back until `reconfigure` ([`later`](stack.md#later)) accepts null always.
 
 ## What stowage-deploy checks
 

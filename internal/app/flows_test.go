@@ -100,7 +100,7 @@ func (fl *flows) outputs(slug string, ref model.Ref) map[string]any {
 			fl.t.Fatal(err)
 		}
 	}
-	o, err := fl.a.Open(context.Background(), d, s, ref)
+	o, err := fl.a.openFor(context.Background(), d, s, ref, opening{stateOnly: true})
 	if err != nil {
 		fl.t.Fatal(err)
 	}

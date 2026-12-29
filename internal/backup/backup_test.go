@@ -243,3 +243,58 @@ func dirArchive(t *testing.T) []byte {
 	tw.Close()
 	return b.Bytes()
 }
+
+// A set is of format 3 only while a pin of it names a workflow, and holds no cloud or location; both
+// formats are read, a later one (a deployment's record has its own) not.
+func TestASetsFormatFollowsItsSigners(t *testing.T) {
+	t.Parallel()
+	const san = "https://github.com/acme/notes/.github/workflows/release.yml@refs/tags/v{v}"
+	key := "sha256:" + strings.Repeat("a", 64)
+	for signer, format := range map[string]string{key: "2", san: "3"} {
+		doc := `{
+  "format": ` + format + `,
+  "time": "20261204-120000",
+  "units": {
+    "hub": {
+      "product": "alpha",
+      "pin": {
+        "from": "r.example/p/alpha-installer",
+        "version": "1.0.0",
+        "revision": 1,
+        "channel": "stable",
+        "opentofu": "r.example/p/alpha-opentofu@` + key + `",
+        "signed_by": "` + signer + `",
+        "installers": {
+          "box": "r.example/p/alpha-installer@` + key + `"
+        }
+      },
+      "boxes": {
+        "box": {
+          "object": "hub.box.age",
+          "sha256": "ab",
+          "release": "1.0.0"
+        }
+      }
+    }
+  }
+}`
+		s, err := Parse("set.json", []byte(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Format = 0
+		if b := s.Marshal(); string(b) != doc {
+			t.Errorf("signed by %s, written as:\n%s", signer, b)
+		}
+		for other, want := range map[string]string{
+			"1": "format 1, recorded when releases came from a git repository: this stowage-deploy reads formats 2 and 3 (",
+			"4": "format 4, newer than this stowage-deploy's 3: upgrade stowage-deploy",
+			"0": "format 0, this stowage-deploy reads formats 2 and 3",
+		} {
+			bad := strings.Replace(doc, `"format": `+format, `"format": `+other, 1)
+			if _, err := Parse("set.json", []byte(bad)); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("format %s: %v", other, err)
+			}
+		}
+	}
+}

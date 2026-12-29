@@ -174,7 +174,7 @@ func (a *App) backupLocked(ctx context.Context, slug string, o BackupOpts) (_ st
 			err = a.unstore(ctx, err, wrote, a.Layout.Claim(slug, t))
 		}
 	}()
-	set := &backup.Set{Format: model.RecordFormat, Time: t, Units: map[string]*backup.Unit{}}
+	set := &backup.Set{Time: t, Units: map[string]*backup.Unit{}}
 	for _, ref := range refs {
 		op, err := r.open(ref)
 		if err != nil {
@@ -422,12 +422,21 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 	r := a.newRun(ctx, dep, stack)
 	r.again = takeUp(slug, &model.Restore{Set: set.Time, Partial: partial})
 	defer r.close()
-	if err := r.stackIPv6Kept(); err != nil {
+	if err := r.kept(); err != nil {
 		return err
 	}
 	r.sealing()
 	refs, err := r.refs(false)
 	if err != nil {
+		return err
+	}
+	var restored []model.Ref // the units it makes again, those done already left out
+	for _, ref := range refs {
+		if set.Units[ref.String()] != nil && (dep.Restore == nil || !containsStr(dep.Restore.Done, ref.String())) {
+			restored = append(restored, ref)
+		}
+	}
+	if err := r.on(restored...); err != nil {
 		return err
 	}
 	if mustHold != "" {
@@ -502,7 +511,10 @@ func (a *App) Restore(ctx context.Context, slug string, o RestoreOpts) error {
 		return err
 	}
 	defer closeSet(boxes)
-	if err := a.preflight(ctx); err != nil {
+	if err := r.preflight(); err != nil {
+		return err
+	}
+	if err := r.givable(restored...); err != nil {
 		return err
 	}
 	// Contract rule 7 checked on every unit's restore plan before anything is lifted or recorded:
@@ -666,9 +678,8 @@ func exportsOf(boxes map[string]*setBox) map[string]any {
 	return out
 }
 
-// remakeFromExports is a made unit's boxes made again: its protection lifted (an apply of the
-// whole unit, unrefreshed, that changes the protection and nothing else), then every remake
-// address of the set's boxes replaced at the set's release from their exports, pending the
+// remakeFromExports is a made unit's boxes made again: its protection lifted
+// (liftAlone), then every remake address of the set's boxes replaced at the set's release from their exports, pending the
 // restore (recorded first, so a run taken up keeps it so).
 func (r *run) remakeFromExports(ref model.Ref, su *backup.Unit, boxes map[string]*setBox) error {
 	inst, _ := r.dep.Get(ref)
@@ -681,14 +692,7 @@ func (r *run) remakeFromExports(ref model.Ref, su *backup.Unit, boxes map[string
 		return err
 	}
 	if !(inst.Settings["restore_pending"] == true) {
-		// A lost box answers nothing: unrefreshed.
-		in, err := r.inputs(o)
-		if err != nil {
-			return err
-		}
-		in["deletion_protection"] = unit.Value{V: false}
-		lift := func(p *unit.Planned) error { return p.Plan.LiftOnly() }
-		if _, err := o.Change(in, unit.PlanOpts{Expect: o.Expect(), NoRefresh: true, Before: lift}, "its protection lifted"); err != nil {
+		if err := r.liftAlone(o); err != nil {
 			return err
 		}
 	}
@@ -739,6 +743,31 @@ func (r *run) remakeFromExports(ref model.Ref, su *backup.Unit, boxes map[string
 	}
 	delete(r.state, ref.String())
 	return nil
+}
+
+// liftAlone lifts a unit's protection by an apply of the whole unit, unrefreshed (a lost box answers
+// nothing), that changes the protection and nothing else. It gives the SSH sources recorded at the last
+// apply, else .env's: those the state holds when an apply failed after it gave them.
+func (r *run) liftAlone(o *Opened) error {
+	in, err := r.lifted(o)
+	if err != nil {
+		return err
+	}
+	var more error
+	opts := unit.PlanOpts{Expect: o.Expect(), NoRefresh: true, Before: func(p *unit.Planned) error {
+		more = p.Plan.LiftOnly()
+		return more
+	}}
+	env := in["ssh_sources"]
+	if src, ok := o.Instance.Settings["ssh_sources"]; ok && o.Declares("ssh_sources") && !sameJSON(src, env.V) {
+		in["ssh_sources"] = unit.Value{V: src}
+		if _, err := o.Change(in, opts, "its protection lifted"); err == nil || more == nil {
+			return err
+		}
+		in["ssh_sources"] = env
+	}
+	_, err = o.Change(in, opts, "its protection lifted")
+	return err
 }
 
 // finishRestore ends a unit's restore once its boxes are made from their exports: each box given

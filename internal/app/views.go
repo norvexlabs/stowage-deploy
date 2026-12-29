@@ -12,7 +12,10 @@ import (
 
 // Row is a deployment as list shows it.
 type Row struct {
-	Slug, Stack, Location string
+	Slug, Stack string
+	// Location is where its units are, each location once, with its cloud when they are on several
+	// ("" with no unit).
+	Location string
 	// Units is each state's <unit>[.<name>] product@version, by ref.
 	Units []string
 	// Power is "on", "off", or "mixed".
@@ -38,7 +41,11 @@ func (a *App) List(ctx context.Context) ([]Row, error) {
 		if err != nil {
 			return nil, err
 		}
-		r := Row{Slug: slug, Stack: d.Stack, Location: d.Location, Dev: d.IsDev()}
+		at := d.Locations()
+		if len(d.Clouds()) > 1 {
+			at = d.Places()
+		}
+		r := Row{Slug: slug, Stack: d.Stack, Location: strings.Join(at, ", "), Dev: d.IsDev()}
 		powers := map[string]bool{}
 		for _, ref := range d.Refs() {
 			inst, _ := d.Get(ref)
@@ -76,8 +83,9 @@ func (a *App) List(ctx context.Context) ([]Row, error) {
 
 // BoxRow is one box of a deployment as show shows it.
 type BoxRow struct {
-	Ref, Product, Version, Power, Box, Address, Made string
-	Names                                            []string
+	// Cloud and Location are where the box's unit is.
+	Ref, Cloud, Location, Product, Version, Power, Box, Address, Made string
+	Names                                                             []string
 }
 
 // Show is a deployment's units and their boxes, read from each unit's state.
@@ -97,8 +105,8 @@ func (a *App) Show(ctx context.Context, slug string) (*model.Deployment, []BoxRo
 		if power == "" {
 			power = "on"
 		}
-		base := BoxRow{Ref: ref.String(), Product: d.Units[ref.Unit].Product, Version: inst.Pin.Version, Power: power}
-		o, err := a.Open(ctx, d, s, ref)
+		base := BoxRow{Ref: ref.String(), Cloud: inst.Cloud, Location: inst.Location, Product: d.Units[ref.Unit].Product, Version: inst.Pin.Version, Power: power}
+		o, err := a.openFor(ctx, d, s, ref, opening{stateOnly: true})
 		if err != nil {
 			return nil, nil, err
 		}

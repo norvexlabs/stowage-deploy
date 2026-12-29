@@ -48,7 +48,7 @@ func newRekeyWorld(t *testing.T) *rekeyWorld {
 	t.Helper()
 	testutil.NeedTofu(t)
 	dir := t.TempDir()
-	p, err := provider.For(env.Values{"PROVIDER": localtest.Name})
+	p, err := provider.For(env.Values{"PROVIDER": localtest.Name, localtest.Key: "local-key-0123"})
 	if err != nil {
 		t.Fatal(err)
 	}

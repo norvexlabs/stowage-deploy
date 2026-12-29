@@ -19,7 +19,7 @@ var groups = []struct {
 	{"Disaster recovery", []string{"backup", "restore", "adopt", "bootstrap", "recipients"}},
 	{"First start", []string{"init", "doctor"}},
 	{"Releases and templates", []string{"releases", "changelog", "pin", "templates"}},
-	{"Troubleshooting", []string{"logs", "tf", "ssh"}},
+	{"Troubleshooting", []string{"logs", "tf", "ssh", "unlock", "version"}},
 }
 
 // help is stowage-deploy's help: grouped, styled; a command's own help lists its flags.

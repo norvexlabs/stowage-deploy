@@ -26,7 +26,7 @@ Disaster recovery
   recipients                                     the backup identity and the operator's files sealed for AGE_RECIPIENTS again
 
 First start
-  init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C] a new operator's directory: the release keys, the first pin, .env with every key explained, the product's stacks
+  init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C[,C]…] a new operator's directory: the release keys, the first pin, .env with every key explained, the product's stacks
   doctor                                         checks the operator's directory before anything is made: each failure with its fix
 
 Releases and templates
@@ -39,6 +39,8 @@ Troubleshooting
   logs [<slug>]                                  the latest runs' logs; with a slug, its last run's errors and its log
   tf <slug> <unit> [<name>] <tofu command…>      OpenTofu itself on a unit's state
   ssh <slug> [<box>] [-- <command>…]             a shell on a box, or one command there, over the pinned SSH
+  unlock <slug> | operator                       the deployment's lock, left by a run gone, taken away
+  version                                        this stowage-deploy's version
 
 Each change shows its plan's resources (+ made, ~ changed, ± replaced, - destroyed), then asks.
 deployments: stack, units and releases, power
@@ -53,3 +55,13 @@ Usage: stowage-deploy pin <product> <version> [--from <prefix>/<name>-installer]
 
 Options:
   -h, --help   help for pin
+a new operator's directory: the release keys, the first pin, .env with every key explained, the product's stacks
+
+Usage: stowage-deploy init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C[,C]…]
+
+--cloud: the clouds .env gets the keys of, separated by commas, of scaleway (the default), truenas
+and vsphere. The first is PROVIDER, the cloud of a unit whose stack names none; each other one has
+its own SSH_SOURCES_<CLOUD> and PUBLIC_ADDRESS_<CLOUD> beside its keys.
+
+Options:
+  -h, --help   help for init

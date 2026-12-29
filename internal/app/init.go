@@ -14,6 +14,7 @@ import (
 
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
+	"github.com/norvexlabs/stowage-deploy/internal/provider"
 	"github.com/norvexlabs/stowage-deploy/internal/roots"
 	"github.com/norvexlabs/stowage-deploy/internal/stowagecli"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
@@ -29,8 +30,8 @@ type InitOpts struct {
 	Channel string
 	// Version is the release to pin ("": the channel's latest).
 	Version string
-	// Cloud is .env's PROVIDER (default scaleway).
-	Cloud string
+	// Clouds is the clouds .env gets the keys of, each once (none: scaleway); the first is its PROVIDER.
+	Clouds []string
 }
 
 // envDoc is one .env key init writes: its meaning, and its value ("" left to fill; a default is
@@ -40,11 +41,10 @@ type envDoc struct {
 	required          bool
 }
 
-// toolEnv is stowage-deploy's own keys (operations.md, The operator's directory).
+// toolEnv is stowage-deploy's own keys but PUBLIC_ADDRESS, after SSH_SOURCES (addressEnv) (operations.md, The operator's directory).
 var toolEnv = []envDoc{
 	{"STATE_PASSPHRASE", "16 characters at least: the key OpenTofu encrypts each state and plan with", "", true},
 	{"SSH_SOURCES", "the CIDRs the boxes admit SSH from, comma-separated (this machine's among them)", "", true},
-	{"PUBLIC_ADDRESS", "this machine's address as the boxes see it, `lookup` to ask it at each apply, or `none`", "lookup", true},
 	{"SSH_KEY_FILE", "the private key the boxes admit, written ~/<path> (its .pub beside it)", "~/.ssh/id_ed25519", false},
 	{"SSH_USER", "the user on the boxes", "ops", false},
 	{"AGE_RECIPIENTS", "the age recipients the operator's files and the backup identity are sealed for (age-keygen -pq); unset, nothing is sealed", "", false},
@@ -102,9 +102,47 @@ var cloudEnv = map[string][]envDoc{
 	},
 }
 
+// accessEnv is what .env gives the boxes of cloud, one beside PROVIDER's, apart from PROVIDER's own. Left
+// empty, SSH_SOURCES falls back to the plain key, so it is asked for as required: an on-premise range
+// is not admitted on another cloud unless the operator leaves it so.
+func accessEnv(cloud string) []envDoc {
+	address := addressEnv(ofCloud(addressKey, cloud), "the boxes on "+cloud, cloud)
+	address.meaning += " (left empty: " + addressKey + ")"
+	return []envDoc{
+		{ofCloud(sourcesKey, cloud), "the CIDRs the boxes on " + cloud + " admit SSH from, this machine's as they see it among them (left empty, they admit " + sourcesKey + ")", "", true},
+		address,
+	}
+}
+
+// addressEnv is the key of this machine's address as boxes, of cloud, see it: lookup, but for a cloud on
+// premise, where a lookup would give the site's public address: the operator gives it.
+func addressEnv(key, boxes, cloud string) envDoc {
+	if provider.OnPremise(cloud) {
+		return envDoc{key, "this machine's address as " + boxes + " see it, the one on their network (`lookup` would give the site's public one), or `none`", "", true}
+	}
+	return envDoc{key, "this machine's address as " + boxes + " see it, `lookup` to ask it at each apply, or `none`", "lookup", true}
+}
+
+// initClouds is init's clouds as given (none: scaleway), each one there is, and once.
+func initClouds(given []string) ([]string, error) {
+	if len(given) == 0 {
+		return []string{"scaleway"}, nil
+	}
+	known := strings.Join(slices.Sorted(maps.Keys(cloudEnv)), ", ")
+	for i, c := range given {
+		if _, ok := cloudEnv[c]; !ok {
+			return nil, fmt.Errorf("--cloud %q: one of %s (several separated by commas alone, PROVIDER's first)", c, known)
+		}
+		if slices.Contains(given[:i], c) {
+			return nil, fmt.Errorf("--cloud: %s twice: each of %s once at most", c, known)
+		}
+	}
+	return given, nil
+}
+
 // Init makes a new operator's directory home for product: the release keys copied into keys/,
 // the product's first release pinned (o.Version, else the channel's latest), then .env written
-// with every key the tool, the store, the cloud and the product's descriptor name (each with its
+// with every key the tool, the store, each cloud and the product's descriptor name (each with its
 // meaning, secrets and values to give left empty), and each stack the descriptor offers under
 // stacks/, .env last: a run that fails is run again as is. A home holding .env is refused before anything
 // is written; a stack file already there is kept.
@@ -121,13 +159,9 @@ func initWith(ctx context.Context, home, cache, user, product string, o InitOpts
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	cloud := o.Cloud
-	if cloud == "" {
-		cloud = "scaleway"
-	}
-	if _, ok := cloudEnv[cloud]; !ok {
-		names := slices.Sorted(maps.Keys(cloudEnv))
-		return fmt.Errorf("--cloud %q: one of %s", cloud, strings.Join(names, ", "))
+	clouds, err := initClouds(o.Clouds)
+	if err != nil {
+		return err
 	}
 	if err := model.ValidFrom(o.From); err != nil {
 		return fmt.Errorf("--from %w", err)
@@ -198,12 +232,24 @@ func initWith(ctx context.Context, home, cache, user, product string, o InitOpts
 			return err
 		default:
 			ui.Ok("stacks/%s.yaml: the stack %s offers", name, product)
+			st, err := model.ParseStack(name, b)
+			if err != nil {
+				return err
+			}
+			for _, u := range slices.Sorted(maps.Keys(st.Units)) {
+				if c := st.Units[u].Cloud; c != "" && !slices.Contains(clouds, c) {
+					ui.Warn("the stack %s %s offers makes %s on %s, whose keys this .env has no line for: add them (docs/operations.md, Clouds), or change units.%s.cloud in stacks/%s.yaml", name, product, u, c, u, name)
+				}
+			}
 		}
 	}
-	if err := writeNew(filepath.Join(home, ".env"), initEnv(cloud, vals, d)); err != nil {
+	if err := writeNew(filepath.Join(home, ".env"), initEnv(clouds, vals, d)); err != nil {
 		return err
 	}
-	ui.Ok(".env: every key %s, its store, %s and %s need; fill the empty ones (docs/operations.md)", "stowage-deploy", cloud, product)
+	ui.Ok(".env: every key %s, its store, %s and %s need; fill the empty ones (docs/operations.md)", "stowage-deploy", strings.Join(clouds, ", "), product)
+	if len(clouds) > 1 {
+		ui.Say("a unit is made on %s, PROVIDER's, unless its stack says another: units.<unit>.cloud: %s in stacks/<stack>.yaml; doctor checks another cloud's keys once a stack names it", clouds[0], strings.Join(clouds[1:], " or "))
+	}
 	ui.Say("next: fill .env, then `stowage-deploy doctor`")
 	return nil
 }
@@ -275,9 +321,9 @@ func writeNew(path string, data []byte) error {
 // given is written into .env.
 var initFromEnv = []string{"STOWAGE", "REGISTRY_CA_FILE", "REGISTRY_PULL_USER", "REGISTRY_PULL_PASSWORD"}
 
-// initEnv is the .env init writes: the tool's keys, the store's, the cloud's and the product's, each
+// initEnv is the .env init writes: the tool's keys, the store's, each cloud's and the product's, each
 // under a comment of its meaning; a value vals holds written, else a default commented out, else empty.
-func initEnv(cloud string, vals env.Values, d *model.Descriptor) []byte {
+func initEnv(clouds []string, vals env.Values, d *model.Descriptor) []byte {
 	var b bytes.Buffer
 	section := func(title string, docs []envDoc) {
 		fmt.Fprintf(&b, "\n# --- %s ---\n", title)
@@ -298,11 +344,22 @@ func initEnv(cloud string, vals env.Values, d *model.Descriptor) []byte {
 	}
 	fmt.Fprintf(&b, "# Written by stowage-deploy init: each key under its meaning (docs/operations.md, The operator's directory).\n")
 	fmt.Fprintf(&b, "# A commented key holds its default.\n")
-	fmt.Fprintf(&b, "\n# the cloud: scaleway, truenas or vsphere\nPROVIDER=%s\n", cloud)
+	meaning := "the cloud"
+	if len(clouds) > 1 {
+		meaning = "the cloud of a new unit whose stack names none"
+	}
+	fmt.Fprintf(&b, "\n# %s: scaleway, truenas or vsphere\nPROVIDER=%s\n", meaning, clouds[0])
 	fmt.Fprintf(&b, "# the release public keys, the only trust\nRELEASE_PUBLIC_KEY_FILES=%s\n", vals.Get("RELEASE_PUBLIC_KEY_FILES"))
-	section("stowage-deploy", toolEnv)
+	at := 1 + slices.IndexFunc(toolEnv, func(e envDoc) bool { return e.key == sourcesKey })
+	section("stowage-deploy", slices.Insert(slices.Clone(toolEnv), at, addressEnv(addressKey, "the boxes", clouds[0])))
 	section("the state store", storeEnv)
-	section(cloud, cloudEnv[cloud])
+	for i, c := range clouds {
+		docs := cloudEnv[c]
+		if i > 0 {
+			docs = append(accessEnv(c), docs...)
+		}
+		section(c, docs)
+	}
 	var prod []envDoc
 	for _, k := range slices.Sorted(maps.Keys(d.Env)) {
 		e := d.Env[k]

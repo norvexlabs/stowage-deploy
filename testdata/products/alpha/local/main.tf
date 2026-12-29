@@ -25,6 +25,11 @@ variable "secret_inputs_version" {
   default = 1
 }
 variable "zone" { type = string }
+# The cloud's account variable.
+variable "bucket" {
+  type    = string
+  default = null
+}
 # The release's inputs (--input), never null.
 variable "inputs" {
   type     = map(string)
@@ -132,4 +137,13 @@ output "credentials_id" {
 
 output "inputs" {
   value = var.inputs
+}
+
+# What the unit's own cloud gives it, and where it is.
+output "given" {
+  value = {
+    bucket   = var.bucket
+    sources  = var.ssh_sources
+    location = var.zone
+  }
 }

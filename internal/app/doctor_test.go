@@ -59,7 +59,7 @@ func TestDoctor(t *testing.T) {
 	pins, releases := true, true
 	run := func() map[string]Check {
 		out := map[string]Check{}
-		for _, c := range Doctor(ctx, fl.home, fl.a.Cache, load, DoctorOpts{Releases: releases, Pins: pins}) {
+		for _, c := range Doctor(ctx, fl.home, fl.a.Cache, load, DoctorOpts{Releases: releases, Pins: pins, Clouds: true}) {
 			out[c.Name] = c
 		}
 		return out

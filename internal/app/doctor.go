@@ -36,6 +36,10 @@ type DoctorOpts struct {
 	// SealsAfter is a run that seals for AGE_RECIPIENTS after the checks (create): its seal warns
 	// of classic keys alone, so the age check does not.
 	SealsAfter bool
+	// Clouds checks each cloud a deployment uses, and each a stack names, beside
+	// PROVIDER's. Without it (create) PROVIDER's alone
+	// is looked at, and what it lacks is not a failure: create refuses what its own clouds lack.
+	Clouds bool
 }
 
 // Check is one doctor check: what it looked at, what it found, and its failure (nil: passed).
@@ -47,9 +51,9 @@ type Check struct {
 }
 
 // Doctor checks the operator's directory home before anything is made, each check on its own:
-// the stowage and OpenTofu found, .env complete (the tool's keys, the store's, the cloud's, each pinned
+// the stowage and OpenTofu found, .env complete (the tool's keys, the store's, each cloud's, each pinned
 // product's), each pin's release still signed by a release key, the store reachable and honouring
-// conditional writes, this machine within SSH_SOURCES, the age identity opening what is sealed
+// conditional writes, this machine within each cloud's SSH_SOURCES, the age identity opening what is sealed
 // for AGE_RECIPIENTS (unset: nothing is sealed, said), and AGE_RECIPIENTS the keys the store
 // records its sealed objects sealed for. load opens the directory as every command does (Load);
 // nil: Load.
@@ -86,7 +90,18 @@ func Doctor(ctx context.Context, home, cache string, load func(home, cache strin
 		add(".env", "", err)
 		return out
 	}
-	add(".env", "the tool's, the store's and "+a.P.Name()+"'s keys", nil)
+	clouds := []checkedCloud{{name: a.Provider, why: "PROVIDER"}}
+	if o.Clouds {
+		clouds, err = a.checkedClouds(ctx)
+	}
+	clouds, c := a.cloudKeys(clouds)
+	if err != nil { // a stack that does not read may name another
+		c.Warn = joinWarn(c.Warn, "not read for the clouds it names: "+err.Error())
+	}
+	if c.Err != nil && !o.Clouds {
+		c = Check{Name: c.Name, Detail: "the tool's and the store's keys"}
+	}
+	out = append(out, c)
 	if o.Releases {
 		judged := true
 		fps, err := keyFingerprints(a)
@@ -107,10 +122,43 @@ func Doctor(ctx context.Context, home, cache string, load func(home, cache strin
 		}
 	}
 	add("store", a.Store.Describe(), conditionalWrite(ctx, a.Store, a.Layout.Prefix))
-	if err := a.preflight(ctx); err != nil {
-		add("SSH_SOURCES", "", err)
-	} else {
-		add("SSH_SOURCES", "this machine admitted ("+a.Env.Or("PUBLIC_ADDRESS", "unset")+")", nil)
+	pre := a.newPreflight()
+	shared := a.sharedSources(clouds)
+	pairs, on := [][2]string{}, map[[2]string][]checkedCloud{} // the clouds given each pair of keys
+	for _, c := range clouds {
+		k := [2]string{a.cloudKey(sourcesKey, c.name), a.cloudKey(addressKey, c.name)}
+		if on[k] == nil {
+			pairs = append(pairs, k)
+		}
+		on[k] = append(on[k], c)
+		pre.told[c.name] = true // shared says it
+	}
+	for _, k := range pairs {
+		var names []string
+		planned := true // no cloud of the pair but by a stack
+		for _, c := range on[k] {
+			names, planned = append(names, c.name), planned && c.planned
+		}
+		c := Check{Name: k[0], Detail: "on " + strings.Join(names, " and ") + ": "}
+		err := pre.check(ctx, names[0])
+		switch {
+		case err == nil:
+			if here, why, _ := pre.address(ctx, k[1]); here == "" {
+				c.Detail += "not checked, " + why
+			} else {
+				c.Detail += "this machine admitted (" + a.Env.Get(k[1]) + ")"
+			}
+		case !o.Clouds:
+			continue
+		case planned:
+			c.Detail, c.Warn = c.Detail+"no unit there yet", err.Error()
+		default:
+			c.Detail, c.Err = "", fmt.Errorf("%s%w", c.Detail, err)
+		}
+		if k[0] == sourcesKey {
+			c.Warn, shared = joinWarn(c.Warn, shared), "" // once, whatever the addresses
+		}
+		out = append(out, c)
 	}
 	if a.Env.Get("AGE_RECIPIENTS") == "" {
 		add("age", "AGE_RECIPIENTS unset: nothing is sealed (no backup of the operator's files, no backup settings)", nil)
@@ -124,6 +172,86 @@ func Doctor(ctx context.Context, home, cache string, load func(home, cache strin
 		c.Detail, c.Warn, c.Err = recordedKeys(ctx, a.keys())
 	}
 	return out
+}
+
+// checkedCloud is a cloud doctor checks, and why: PROVIDER's, one deployments use, or one only the
+// operator's stacks name (planned), which no unit is on: what it lacks is warned of, as the stack may
+// never be used, and refused by the create that uses it.
+type checkedCloud struct {
+	name, why string
+	planned   bool
+}
+
+// checkedClouds is PROVIDER's cloud, those deployments use and those stacks/ names, sorted. A stack that
+// does not read is in the error, beside the clouds of the rest; a record that does not is named by the
+// deployed releases' check.
+func (a *App) checkedClouds(ctx context.Context) ([]checkedCloud, error) {
+	named, err := a.cloudsNamed("")
+	used, _ := a.cloudsUsed(ctx, "")
+	in := map[string]checkedCloud{}
+	for c, stacks := range named {
+		in[c] = checkedCloud{name: c, why: strings.Join(stacks, ", "), planned: true}
+	}
+	for c, slugs := range used {
+		in[c] = checkedCloud{name: c, why: strings.Join(slugs, ", ")}
+	}
+	in[a.Provider] = checkedCloud{name: a.Provider, why: "PROVIDER"}
+	var out []checkedCloud
+	for _, c := range slices.Sorted(maps.Keys(in)) {
+		out = append(out, in[c])
+	}
+	return out, err
+}
+
+// joinWarn is two warnings as one, either empty.
+func joinWarn(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "; " + b
+}
+
+// sharedSources warns when the boxes of several of clouds admit the same SSH sources, SSH_SOURCES: an
+// on-premise range in it is admitted on every one.
+func (a *App) sharedSources(clouds []checkedCloud) string {
+	var on, own []string
+	for _, c := range clouds {
+		if a.cloudKey(sourcesKey, c.name) == sourcesKey {
+			on, own = append(on, c.name), append(own, ofCloud(sourcesKey, c.name))
+		}
+	}
+	if len(on) < 2 {
+		return ""
+	}
+	return fmt.Sprintf("the boxes on %s all admit %s: %s gives one cloud its own (and PUBLIC_ADDRESS_<CLOUD> this machine's address as its boxes see it)", strings.Join(on, " and "), sourcesKey, strings.Join(own, " or "))
+}
+
+// cloudKeys is the check that .env has the keys of each of clouds, each named with why it is checked,
+// and clouds less the planned ones that lack theirs, which are warned of.
+func (a *App) cloudKeys(clouds []checkedCloud) ([]checkedCloud, Check) {
+	var errs []error
+	var left []checkedCloud
+	c := Check{Name: ".env"}
+	has := []string{"the tool's", "the store's"}
+	for _, cl := range clouds {
+		_, err := a.cloud(cl.name)
+		if err != nil && cl.planned {
+			c.Warn = joinWarn(c.Warn, fmt.Sprintf("%s: %v: a create there is refused", cl.why, err))
+			continue
+		}
+		left = append(left, cl)
+		has = append(has, fmt.Sprintf("%s's (%s)", cl.name, cl.why))
+		if err != nil && cl.name != a.Provider {
+			err = fmt.Errorf("%s: %w", cl.why, err)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.Err = errors.Join(errs...); c.Err == nil {
+		c.Detail = strings.Join(has[:len(has)-1], ", ") + " and " + has[len(has)-1] + " keys"
+	}
+	return left, c
 }
 
 // recordedKeys checks AGE_RECIPIENTS against the keys the store's sealed objects are sealed for,
@@ -156,7 +284,8 @@ func (a *App) doctorPin(ctx context.Context, product string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	r, d, err := a.checkPin(ctx, product, p, nil)
+	clouds, _ := a.cloudsOf(ctx, product) // of what reads: the deployed releases are checked on their own
+	r, d, err := a.checkPin(ctx, product, p, clouds, nil)
 	if r == nil {
 		return "", err
 	}
@@ -175,9 +304,9 @@ func (a *App) doctorPin(ctx context.Context, product string) (string, error) {
 
 // checkPin checks what a run of a unit at p reads: its package's release signed by a release key, asked
 // though the package is in the cache (another machine fetches it), and each box's installer by a key
-// its roots are given (rootKeys; root names a unit's, nil any). Which key is not compared: a release may carry several signatures.
+// its roots on clouds are given (rootKeys; root names a unit's, on its one cloud; nil any). Which key is not compared: a release may carry several signatures.
 // It returns the release once it is signed, and the package's descriptor.
-func (a *App) checkPin(ctx context.Context, product string, p *model.Pin, root *string) (*stowagecli.Release, *model.Descriptor, error) {
+func (a *App) checkPin(ctx context.Context, product string, p *model.Pin, clouds []string, root *string) (*stowagecli.Release, *model.Descriptor, error) {
 	r, err := a.Releases.Resolve(ctx, stowagecli.Want{Repo: p.From, Version: p.Version, Channel: p.Channel, Revision: p.Revision, AllowYanked: true})
 	if err != nil {
 		return nil, nil, err
@@ -193,7 +322,7 @@ func (a *App) checkPin(ctx context.Context, product string, p *model.Pin, root *
 	if err != nil {
 		return r, nil, err
 	}
-	takes, err := a.takesKeys(dir, d, root)
+	takes, err := takesKeys(dir, d, clouds, root)
 	if err != nil {
 		return r, d, err
 	}
@@ -259,21 +388,18 @@ func (a *App) deployedReleases(ctx context.Context) (string, error) {
 	}
 	type release struct {
 		product string
+		cloud   string
 		pin     *model.Pin
 		root    *string // its units' root; nil: their stack does not say
 		units   []string
 	}
 	at := map[string]*release{}
+	released := map[string]bool{} // at's, whatever the cloud
 	var errs []error
-	var elsewhere []string
 	for _, slug := range slugs {
 		d, err := a.Record(ctx, slug)
 		if err != nil {
 			errs = append(errs, err)
-			continue
-		}
-		if d.Cloud != a.P.Name() {
-			elsewhere = append(elsewhere, slug+" ("+d.Cloud+")") // no run here opens it
 			continue
 		}
 		stack, _ := a.Stack(d.Stack) // one that cannot be read is told by a run: any root stands for its units'
@@ -295,15 +421,17 @@ func (a *App) deployedReleases(ctx context.Context) (string, error) {
 					k += " " + su.Root
 				}
 			}
+			released[k] = true
+			k += " " + inst.Cloud
 			if at[k] == nil {
-				at[k] = &release{product: product, pin: inst.Pin, root: root}
+				at[k] = &release{product: product, cloud: inst.Cloud, pin: inst.Pin, root: root}
 			}
 			at[k].units = append(at[k].units, slug+"/"+ref.String())
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(at)) {
 		r := at[k]
-		_, _, err := a.checkPin(ctx, r.product, r.pin, r.root)
+		_, _, err := a.checkPin(ctx, r.product, r.pin, []string{r.cloud}, r.root)
 		if err == nil {
 			continue
 		}
@@ -316,11 +444,7 @@ func (a *App) deployedReleases(ctx context.Context) (string, error) {
 	if len(errs) > 0 {
 		return "", errors.Join(errs...)
 	}
-	detail := fmt.Sprintf("the %d release(s) deployed units are at are signed by a release key", len(at))
-	if len(elsewhere) > 0 {
-		detail += fmt.Sprintf("; not checked, on another cloud than PROVIDER=%s: %s", a.P.Name(), strings.Join(elsewhere, ", "))
-	}
-	return detail, nil
+	return fmt.Sprintf("the %d release(s) deployed units are at are signed by a release key", len(released)), nil
 }
 
 // keyFingerprints is what each release key is called in a pin's SIGNED_BY (Stowage's signed_by).

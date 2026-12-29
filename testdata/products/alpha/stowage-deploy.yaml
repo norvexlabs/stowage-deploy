@@ -1,10 +1,11 @@
-# A fake product standing in for a real one: one root on the test cloud, one box (hub), made of
+# A fake product standing in for a real one: a root on each test cloud, one box (hub), made of
 # terraform_data. Its token is secret; its join codes are ephemeral, consumed by a local-exec.
 format: 1
 product: alpha
-location_var: { local: zone }
+location_var: { local: zone, far: region }
 roots:
   local: local
+  far: far
 installers:
   hub: alpha-hub-installer
 env:

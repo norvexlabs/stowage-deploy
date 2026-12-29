@@ -113,6 +113,8 @@ func checkDatastore(d string) error {
 	return nil
 }
 
+func (s *VSphere) OnPremise() bool { return true }
+
 func (s *VSphere) DefaultLocation() string { return s.datastore }
 
 // CheckLocation: a datastore's name, by its form alone.

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,7 +53,7 @@ func newWorld(t *testing.T) *world {
 	if err := os.CopyFS(filepath.Join(dir, "testdata"), os.DirFS("../../testdata")); err != nil {
 		t.Fatal(err)
 	}
-	p, err := provider.For(env.Values{"PROVIDER": localtest.Name})
+	p, err := provider.For(env.Values{"PROVIDER": localtest.Name, localtest.Key: "local-key-0123"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,5 +517,16 @@ func TestAnUndeclaredStepsRefusalNamesTheUnitsWayOut(t *testing.T) {
 	}
 	if err := u.explain(errors.New("rule 7")); err.Error() != "acme/relay.r1: rule 7" {
 		t.Fatal(err)
+	}
+}
+
+// A secret of a cloud configured after the unit was opened is kept out of its next run's log.
+func TestASecretKnownLaterIsRedacted(t *testing.T) {
+	t.Parallel()
+	var held []string
+	u := &Unit{secrets: []string{"passphrase"}, redact: func() []string { return held }}
+	held = []string{"FAR_TOKEN=far-secret"}
+	if got := u.runner(nil, []string{"given"}).Secrets; !slices.Equal(got, []string{"passphrase", "given", "far-secret"}) {
+		t.Errorf("redacted: %q", got)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"filippo.io/age"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/norvexlabs/stowage-deploy/internal/identity"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/spool"
@@ -28,8 +29,18 @@ import (
 // TimeFormat is a set's time, its key under backups/.
 const TimeFormat = "20060102-150405"
 
+// setFormat is the format of set.json, and workflowFormat the one of a set a pin of which was
+// signed by a release workflow, which a stowage-deploy before 0.10.0 cannot read: written only then,
+// so such a one reads every other set, and names the upgrade for this one. A deployment's record has
+// formats of its own (model.ParseDeployment).
+const (
+	setFormat      = 2
+	workflowFormat = 3
+)
+
 // Set is set.json.
 type Set struct {
+	// Format is Marshal's to set.
 	Format int              `json:"format"`
 	Time   string           `json:"time"`
 	Units  map[string]*Unit `json:"units"` // by <unit>[.<name>]
@@ -66,18 +77,19 @@ func ValidTime(t string) error {
 
 // Marshal is set.json as stored, its format the one its pins need.
 func (s *Set) Marshal() []byte {
-	var pins []*model.Pin
+	s.Format = setFormat
 	for _, u := range s.Units {
-		pins = append(pins, u.Pin)
+		if u.Pin != nil && identity.IsWorkflow(u.Pin.SignedBy) {
+			s.Format = workflowFormat
+		}
 	}
-	s.Format = model.FormatOf(pins...)
 	b, _ := json.MarshalIndent(s, "", "  ") // strings, numbers and maps of them: always encoded
 	return b
 }
 
 // Parse reads set.json strictly.
 func Parse(name string, data []byte) (*Set, error) {
-	if err := model.CheckFormat(name, data); err != nil {
+	if _, err := model.CheckFormat(name, data, setFormat, workflowFormat); err != nil {
 		return nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))

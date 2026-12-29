@@ -38,11 +38,28 @@ func (a *App) Power(ctx context.Context, slug, want string) error {
 	}
 	r := a.newRun(ctx, dep, stack)
 	defer r.close()
-	if err := r.stackIPv6Kept(); err != nil {
+	if err := r.kept(); err != nil {
 		return err
 	}
 	refs, err := r.refs(want == "off")
 	if err != nil {
+		return err
+	}
+	// The units it changes, each judged before the first is changed.
+	var changed []model.Ref
+	for _, ref := range refs {
+		done, err := r.powered(ref, want)
+		if err != nil {
+			return err
+		}
+		if !done {
+			changed = append(changed, ref)
+		}
+	}
+	if err := r.on(changed...); err != nil {
+		return err
+	}
+	if err := r.givable(changed...); err != nil {
 		return err
 	}
 	for _, ref := range refs {
@@ -54,16 +71,27 @@ func (a *App) Power(ctx context.Context, slug, want string) error {
 	return nil
 }
 
+// powered is whether ref's power is recorded want already; a unit never made whole is refused.
+func (r *run) powered(ref model.Ref, want string) (bool, error) {
+	inst, err := r.dep.Get(ref)
+	if err != nil {
+		return false, err
+	}
+	if !inst.Applied {
+		return false, fmt.Errorf("%s/%s was never made whole: create it again, or remove it", r.dep.Slug, ref)
+	}
+	p, _ := inst.Settings["power"].(string)
+	return p == want || (p == "" && want == "on"), nil
+}
+
 // power changes one unit's power, and waits for its made boxes to be ready when on.
 func (r *run) power(ref model.Ref, want string) error {
-	inst, err := r.dep.Get(ref)
+	done, err := r.powered(ref, want)
 	if err != nil {
 		return err
 	}
-	if !inst.Applied {
-		return fmt.Errorf("%s/%s was never made whole: create it again, or remove it", r.dep.Slug, ref)
-	}
-	if p, _ := inst.Settings["power"].(string); p == want || (p == "" && want == "on") {
+	inst, _ := r.dep.Get(ref)
+	if done {
 		ui.Ok("%s/%s: power %s already", r.dep.Slug, ref, want)
 		if want == "on" {
 			return r.ready(ref) // done when every box is ready, whatever the record says

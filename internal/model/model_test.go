@@ -152,6 +152,8 @@ func TestAnInconsistentDescriptorIsRefusedNamingWhy(t *testing.T) {
 		"not a box of installers":   {"  hub: hubctl check", "  nobox: hubctl check"},
 		"install names its kit_var": {"    kit_var: spoke_kits\n", ""},
 		"mode take has no kit_var":  {"    mode: take\n", "    mode: take\n    kit_var: x\n"},
+		"PUBLIC_ADDRESS_<CLOUD> is": {"  ALPHA_OPTIONAL: {", "  PUBLIC_ADDRESS_APP: {"},
+		"SSH_SOURCES_<CLOUD> is":    {"  ALPHA_OPTIONAL: {", "  SSH_SOURCES_APP: {"},
 		"one of output, option":     {"{ option: size }", "{ option: size, value: x }"},
 		"not boxes.<box>.<field>":   {"{ output: boxes.hub.address }", "{ output: boxes.hub.colour }"},
 		"not a create option":       {"    size: large\n", "    colour: large\n"},
@@ -272,6 +274,23 @@ func TestAStacksStackIPv6IsReadPerUnit(t *testing.T) {
 	}
 }
 
+// A unit's cloud and location are read as written, each alone or both, on any unit, a repeated one
+// included; which clouds there are is not the stack's to know.
+func TestAStacksCloudAndLocationAreReadPerUnit(t *testing.T) {
+	doc := strings.Replace(stackDoc, "extra:   { product: beta,", "extra:   { product: beta, cloud: mars, location: data store 1,", 1)
+	doc = strings.Replace(doc, "ai:      { product: beta,", "ai:      { product: beta, cloud: mars,", 1)
+	doc = strings.Replace(doc, "relay:   { product: alpha,", "relay:   { product: alpha, location: z2,", 1)
+	s, err := ParseStack("pair.yaml", []byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for u, want := range map[string][2]string{"extra": {"mars", "data store 1"}, "ai": {"mars", ""}, "relay": {"", "z2"}, "gateway": {"", ""}} {
+		if got := [2]string{s.Units[u].Cloud, s.Units[u].Location}; got != want {
+			t.Errorf("%s: %q, want %q", u, got, want)
+		}
+	}
+}
+
 func TestACycleIsRefusedNamingItsUnits(t *testing.T) {
 	doc := strings.Replace(stackDoc, "ai:      { product: beta, optional: true }", "ai:      { product: beta, optional: true, after: [extra] }", 1)
 	_, err := ParseStack("pair.yaml", []byte(doc))
@@ -282,15 +301,20 @@ func TestACycleIsRefusedNamingItsUnits(t *testing.T) {
 
 func TestAnInconsistentStackIsRefused(t *testing.T) {
 	for want, edit := range map[string][2]string{
-		"field colour not found":  {"format: 1\n", "format: 1\ncolour: x\n"},
-		"not another unit":        {"after: [gateway] }\n  extra", "after: [nope] }\n  extra"},
-		"which of its instances":  {"{ from: ai, output: endpoint }", "{ from: relay, output: endpoint }"},
-		"gives itself":            {"analyzer_endpoint: { from", "slug: { from"},
-		"not boxes.<box>.<field>": {"output: boxes.hub.address", "output: boxes.hub"},
-		"optional or repeated":    {"optional: true }", "optional: true, repeated: true }"},
-		"wired too":               {"analyzer_key: { option", "analyzer_endpoint: { option"},
-		"stack_ipv6: a variable stowage-deploy gives itself": {"analyzer_endpoint: { from", "stack_ipv6: { from"},
-		"cannot unmarshal !!str `v6` into bool":              {"extra:   { product: beta,", "extra:   { product: beta, stack_ipv6: v6,"},
+		"field colour not found": {"format: 1\n", "format: 1\ncolour: x\n"},
+		"not another unit":       {"after: [gateway] }\n  extra", "after: [nope] }\n  extra"},
+		"which of its instances": {"{ from: ai, output: endpoint }", "{ from: relay, output: endpoint }"},
+		"gives itself":           {"analyzer_endpoint: { from", "slug: { from"},
+		`units.extra.cloud: "Mars" is not a cloud's name`:                      {"extra:   { product: beta,", "extra:   { product: beta, cloud: Mars,"},
+		`units.extra.cloud: "a/b" is not a cloud's name`:                       {"extra:   { product: beta,", "extra:   { product: beta, cloud: a/b,"},
+		`units.extra.location: " z1" begins or ends with a space`:              {"extra:   { product: beta,", `extra:   { product: beta, location: " z1",`},
+		`units.extra.location: "z\n1" begins or ends with a space, or holds a`: {"extra:   { product: beta,", `extra:   { product: beta, location: "z\n1",`},
+		"field locations not found":                                            {"extra:   { product: beta,", "extra:   { product: beta, locations: z1,"},
+		"not boxes.<box>.<field>":                                              {"output: boxes.hub.address", "output: boxes.hub"},
+		"optional or repeated":                                                 {"optional: true }", "optional: true, repeated: true }"},
+		"wired too":                                                            {"analyzer_key: { option", "analyzer_endpoint: { option"},
+		"stack_ipv6: a variable stowage-deploy gives itself":                   {"analyzer_endpoint: { from", "stack_ipv6: { from"},
+		"cannot unmarshal !!str `v6` into bool":                                {"extra:   { product: beta,", "extra:   { product: beta, stack_ipv6: v6,"},
 	} {
 		doc := strings.Replace(stackDoc, edit[0], edit[1], 1)
 		if doc == stackDoc {
@@ -303,7 +327,7 @@ func TestAnInconsistentStackIsRefused(t *testing.T) {
 	}
 }
 
-func TestAStackIsCheckedAgainstItsProducts(t *testing.T) {
+func TestAStacksUnitIsCheckedAgainstItsProduct(t *testing.T) {
 	s, err := ParseStack("pair.yaml", []byte(stackDoc))
 	if err != nil {
 		t.Fatal(err)
@@ -318,11 +342,11 @@ func TestAStackIsCheckedAgainstItsProducts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = s.CheckProducts(map[string]*Descriptor{"alpha": a, "beta": b}, "testcloud", nil)
+	err = s.CheckUnit("gateway", b, "testcloud", nil)
 	if err == nil || !strings.Contains(err.Error(), "no create option analyzer-key") {
 		t.Fatalf("got %v", err)
 	}
-	if err := s.CheckProducts(map[string]*Descriptor{"alpha": a, "beta": b}, "othercloud", nil); err == nil || !strings.Contains(err.Error(), "no root othercloud") {
+	if err := s.CheckUnit("relay", a, "othercloud", nil); err == nil || !strings.Contains(err.Error(), "no root othercloud") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -532,21 +556,13 @@ func TestADeploymentRecordsUnknownKeyOrMixedUnitIsRefused(t *testing.T) {
 func TestARecordOfAnotherFormatIsNamedForWhatItIs(t *testing.T) {
 	for format, want := range map[string]string{
 		`"format": 1`: "format 1, recorded when releases came from a git repository",
-		`"format": 4`: "newer than this stowage-deploy's 3: upgrade stowage-deploy",
-		`"format": 0`: "format 0, this stowage-deploy reads formats 2 and 3",
+		`"format": 5`: "newer than this stowage-deploy's 4: upgrade stowage-deploy",
+		`"format": 0`: "format 0, this stowage-deploy reads formats 2, 3 and 4",
 	} {
 		doc := strings.Replace(depDoc, `"format": 2`, format, 1)
-		for name, err := range map[string]error{
-			"deployment": func() error { _, err := ParseDeployment("d", []byte(doc)); return err }(),
-			"set":        CheckFormat("s", []byte(doc)),
-		} {
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("%s %s: %v", name, format, err)
-			}
+		if _, err := ParseDeployment("d", []byte(doc)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", format, err)
 		}
-	}
-	if err := CheckFormat("s", []byte(depDoc)); err != nil {
-		t.Fatal(err)
 	}
 }
 

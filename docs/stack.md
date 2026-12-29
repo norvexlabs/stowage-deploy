@@ -16,6 +16,8 @@ units:
     optional: false              # true: made by create --with <unit>, or later by add
     repeated: false              # true: never made by create; each instance added by add <slug> <unit> <name>
     after: [<unit>]              # optional: an order no wiring implies
+    cloud: <cloud>               # optional: the cloud the unit is made on (below)
+    location: <location>         # optional: where on that cloud (below)
     stack_ipv6: true             # optional, true or false: the root variable stack_ipv6 (below)
 wiring:                          # a consumer's variable from a producer's output, given before the consumer's plan
   <unit>:
@@ -36,6 +38,82 @@ later:                           # values given once the deployment runs (reconf
   its value is kept there, sealed with the operator's files, and read on every run. The deployment
   record keeps only which `later` variables were given (`given`), never a value.
 - A wired variable may be held back in a `later`'s `with`; a `later` variable itself is never wired.
+
+## `cloud` and `location`
+
+Where a unit is made: `cloud` is a cloud's name as `.env`'s `PROVIDER` gives it
+([Clouds](operations.md#clouds)), `location` a place on it (a zone, a pool, a datastore).
+
+A new unit is made (by `create`, `add` or `create --from-set`: a backup set holds no place):
+
+- **on the stack's `cloud`**, else `PROVIDER`'s;
+- **in the stack's `location`**, else, on `PROVIDER`'s cloud, in `--location`, else in the one location
+  the deployment's units on that cloud are in, else in the cloud's default location.
+
+- Units of the deployment in several locations of that cloud, and none said: refused,
+  `<slug>/<unit>: the deployment has units in several locations of <cloud> (<locations>): say which
+  one with [--location, or ]units.<unit>.location in stacks/<stack>.yaml`.
+- `--location` is for a unit the stack gives no location, on `PROVIDER`'s cloud: one no such unit takes
+  is refused (`--location <location>: no unit made by this run takes it: …`), and so is, when no unit
+  made now takes it, another than the one a unit of the run was made in.
+- A unit a stopped `create` or `add` began takes the location the stack, or `--location`, gives when the
+  same command is run again, while nothing of it is made: a wrong location is corrected there, for every unit begun and
+  not made. Once its
+  state holds a resource it is refused (`<slug>/<unit>: units.<unit> in stacks/<stack>.yaml says location
+  <location>, and a run that stopped began the unit on <cloud> in <location>: …`): its location set back,
+  the same command takes it up, or it is [made again](#to-make-a-unit-again) at the new location. Its `cloud` stays, as below.
+- On a repeated unit the two keys are every instance's: an instance has none of its own in the stack.
+- A `cloud` that is not a lower-case name (letters, digits, dashes), or a `location` that begins or
+  ends with a space or holds a control character, is refused when the stack is read:
+  `stacks/<stack>.yaml: units.<unit>.cloud: …`.
+- Before anything is made or recorded, every cloud, location, root and key the run will use, the
+  products' own `.env` keys among them, is checked. Refused, naming the units: a cloud there is not
+  (`<slug>/<unit>: cloud <cloud>: no such provider (…)`), `.env` keys missing (`<slug>/<unit>: .env
+  lacks <KEY>… (cloud <cloud>)`, one line for each cloud), a location the cloud does not serve and a
+  product with no root there (`<slug>/<unit>, on <cloud>: …`).
+
+**A unit stays where it is made.** The deployment's record holds each unit's cloud and location, and
+every later run takes them from there, whatever `PROVIDER` is by then. `remove`, `backup`, `check`,
+`ssh`, `show` and `rekey` do not read the stack's. A stack that says neither conflicts with nothing;
+one that says another place refuses the run before it plans, backs up or changes anything, every
+instance checked first, in the commands that check [`stack_ipv6`](#stack_ipv6):
+
+`<slug>/<unit>: units.<unit> in stacks/<stack>.yaml says cloud <cloud>, location <location>, and the
+unit is on <cloud> in <location>: a unit stays where it is made; set its cloud back to <cloud> and its
+location back to <location> or take the key out of the stack (to make it again there:
+docs/stack.md, To make a unit again)`
+
+To move a unit is [to make it again](#to-make-a-unit-again), there.
+
+**Between clouds**, a wired value and a handoff's kit go as they do within one: read from the
+producer's state, and carried by the operator's machine over SSH. The boxes must reach the address
+wired: nothing links the clouds' networks ([the guide's
+example](guide.md#one-deployment-on-two-clouds)).
+
+## To make a unit again
+
+A unit's place and its `stack_ipv6` are fixed when it is made. To change one, the unit is removed and
+made again: **its boxes and their data are destroyed**, and the new one is empty, at a new address.
+
+1. **What the boxes hold.** To keep it, the whole deployment goes through a [backup
+   set](operations.md#a-deployment-made-from-a-set), which holds no place: `backup <slug>`, the commands
+   of the last line of step 4, with `create <slug> --stack <stack> --from-set <time>`.
+2. **The stack**, before the remove: the unit's new `cloud`, `location` or `stack_ipv6`; and, for every
+   unit step 4 removes, its `cloud` and `location` as `show <slug>` gives them, where the stack gives none:
+   without them it is made again on `PROVIDER`'s cloud, in the location a new unit takes.
+3. **That it can be made there**, before the remove, as the add or the create checks it only after: `doctor`
+   passes with no `!` line about the new cloud; the cloud serves the location; the product's release now
+   pinned has a root on that cloud (its descriptor's `roots`), and `.env` its keys.
+4. **The commands**, each with its options again:
+   - an instance of a repeated unit: `remove <slug> <unit> <name>`, then `add <slug> <unit> <name>`;
+   - an optional unit: `remove <slug> <unit>`, then `add <slug> <unit>`. The units that need it (wiring or
+     `after`) go first, the last of the stack's order first (`remove` refuses it before them, naming
+     them), and are added again after it, in the stack's order;
+   - any other unit, or one that a unit made by `create` needs: `remove <slug>`, then `create <slug>
+     --stack <stack>`.
+
+A `create` from a set, or a `restore`, under way is finished first: no unit is removed alone before. A
+carried unit is adopted first; its record says where it is.
 
 ## `stack_ipv6`
 
@@ -70,20 +148,12 @@ plan. So the value is fixed with the unit:
   changed, taken away, or given to a unit made without it.
   `<slug>/<unit>[.<name>]: units.<unit>.stack_ipv6 in stacks/<stack>.yaml is <value|left out>, and
   the unit's boxes were made with it <value|left out>: a box reads it once, when it is made; <set
-  it back to <value>|take it out of the stack>, or make the boxes again with it: <commands>`, the
-  commands joined by `, then `, as `remove` and `add` take them:
-  - a repeated unit's instance: `stowage-deploy remove <slug> <unit> <name>`, then
-    `stowage-deploy add <slug> <unit> <name> [options]`;
-  - an optional unit: first `stowage-deploy remove` of each unit of the deployment that needs it
-    (wiring or `after`, at any depth; each instance of a repeated one, `remove <slug> <unit>
-    <name>`), in the order `remove` takes them (the reverse of the stack's), then the unit's own,
-    then `stowage-deploy add … [options]` of the unit and of each of those, in the stack's order;
-  - otherwise, or when a unit made by `create` needs it: `stowage-deploy remove <slug>`, then
-    `stowage-deploy create <slug> --stack <stack> [options]`.
+  it back to <value>|take it out of the stack> (to make the boxes again with it: docs/stack.md, To
+  make a unit again)`.
 - **`remove`** gives each unit the recorded value whatever the stack says, and none when nothing
   is recorded or its root declares no `stack_ipv6`; it records and checks nothing: a unit is
   removed after the key changed or its root dropped the variable.
-- The stack giving it for a unit whose root (on the deployment's cloud) declares no `stack_ipv6`
+- The stack giving it for a unit whose root (on the unit's cloud) declares no `stack_ipv6`
   is refused before it is recorded: `<slug>/<unit>: stacks/<stack>.yaml gives
   units.<unit>.stack_ipv6, and the root of <product> on <cloud> declares no stack_ipv6 (<why>):
   take the key out of the stack, or <fix>`. Every run but a remove refuses a unit recorded with a
@@ -110,6 +180,8 @@ A `later` variable, and every variable in its `with`, is left out (null) until t
 it by `reconfigure`. The root must accept them all null.
 
 ## Example: two products, one wired to the other
+
+On two clouds: [the guide's example](guide.md#one-deployment-on-two-clouds).
 
 ```yaml
 format: 1

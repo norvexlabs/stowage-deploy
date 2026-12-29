@@ -394,6 +394,11 @@ func (d *Descriptor) Validate() error {
 		if !envKeyRe.MatchString(k) {
 			bad("env: %q is not a .env key", k)
 		}
+		for _, p := range []string{"SSH_SOURCES_", "PUBLIC_ADDRESS_"} {
+			if strings.HasPrefix(k, p) {
+				bad("env: %s: %s<CLOUD> is stowage-deploy's key", k, p)
+			}
+		}
 		if !varRe.MatchString(e.Var) {
 			bad("env.%s.var: %q is not a variable name", k, e.Var)
 		}

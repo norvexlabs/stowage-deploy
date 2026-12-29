@@ -18,12 +18,16 @@ import (
 
 // Provider is one cloud.
 type Provider interface {
-	// Name is PROVIDER's value in .env, and the cloud's key under a descriptor's `roots`.
+	// Name is PROVIDER's value in .env, a stack's `cloud`, and the cloud's key under a descriptor's `roots`.
 	Name() string
 	// RequiredEnv is the .env keys it needs beside stowage-deploy's own.
 	RequiredEnv() []string
 	// Configure takes the .env (after RequiredEnv was checked).
 	Configure(v env.Values) error
+
+	// OnPremise is whether its boxes are on the operator's own network: they see this machine at its
+	// address there, not at the site's public one. The same before Configure.
+	OnPremise() bool
 
 	// DefaultLocation is where a new unit is made unless told otherwise.
 	DefaultLocation() string
@@ -89,18 +93,53 @@ func DropEnv() []string {
 	return slices.Compact(out)
 }
 
-// For is the provider PROVIDER names, configured from v.
-func For(v env.Values) (Provider, error) {
-	name := v.Or("PROVIDER", "scaleway")
+// OnPremise is whether the cloud name is on premise (Provider.OnPremise); false for one there is not.
+func OnPremise(name string) bool {
 	mu.Lock()
+	defer mu.Unlock()
 	f, ok := registry[name]
+	return ok && f().OnPremise()
+}
+
+// Default is the cloud v's PROVIDER names.
+func Default(v env.Values) string { return v.Or("PROVIDER", "scaleway") }
+
+// said is the cloud name as a refusal names it: by .env's key when PROVIDER names it.
+func said(name string, v env.Values) string {
+	if name == Default(v) {
+		return "PROVIDER=" + name
+	}
+	return "cloud " + name
+}
+
+// Known refuses a cloud no provider is registered for, naming those there are.
+func Known(name string, v env.Values) error {
+	mu.Lock()
+	_, ok := registry[name]
 	mu.Unlock()
 	if !ok {
-		return nil, fmt.Errorf("PROVIDER=%s: no such provider (%s)", name, strings.Join(Names(), ", "))
+		return fmt.Errorf("%s: no such provider (%s)", said(name, v), strings.Join(Names(), ", "))
 	}
+	return nil
+}
+
+// Open is the cloud name, configured from v: its keys v lacks are refused, all of them named.
+func Open(name string, v env.Values) (Provider, error) {
+	if err := Known(name, v); err != nil {
+		return nil, err
+	}
+	mu.Lock()
+	f := registry[name]
+	mu.Unlock()
 	p := f()
 	if err := v.Require(p.RequiredEnv()...); err != nil {
-		return nil, fmt.Errorf("%w (PROVIDER=%s)", err, name)
+		return nil, fmt.Errorf("%w (%s)", err, said(name, v))
 	}
-	return p, p.Configure(v)
+	if err := p.Configure(v); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
+
+// For is the cloud PROVIDER names, configured from v.
+func For(v env.Values) (Provider, error) { return Open(Default(v), v) }

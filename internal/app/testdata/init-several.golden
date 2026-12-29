@@ -1,0 +1,117 @@
+# Written by stowage-deploy init: each key under its meaning (docs/operations.md, The operator's directory).
+# A commented key holds its default.
+
+# the cloud of a new unit whose stack names none: scaleway, truenas or vsphere
+PROVIDER=vsphere
+# the release public keys, the only trust
+RELEASE_PUBLIC_KEY_FILES=keys/release.pub
+
+# --- stowage-deploy ---
+# required: 16 characters at least: the key OpenTofu encrypts each state and plan with
+STATE_PASSPHRASE=
+# required: the CIDRs the boxes admit SSH from, comma-separated (this machine's among them)
+SSH_SOURCES=
+# required: this machine's address as the boxes see it, the one on their network (`lookup` would give the site's public one), or `none`
+PUBLIC_ADDRESS=
+# the private key the boxes admit, written ~/<path> (its .pub beside it)
+# SSH_KEY_FILE=~/.ssh/id_ed25519
+# the user on the boxes
+# SSH_USER=ops
+# the age recipients the operator's files and the backup identity are sealed for (age-keygen -pq); unset, nothing is sealed
+AGE_RECIPIENTS=
+# the age identity that opens them
+# AGE_IDENTITY_FILE=~/.config/sops/age/keys.txt
+# the registry's pull account (unset: this machine's docker login), given to the boxes too
+REGISTRY_PULL_USER=
+# its password
+REGISTRY_PULL_PASSWORD=
+# a PEM file the registry's certificate is checked against besides the system's (a mirror's)
+REGISTRY_CA_FILE=
+# the stowage binary (a name on PATH, or a path)
+# STOWAGE=stowage
+
+# --- the state store ---
+# s3 (an S3-compatible bucket, the keys below) or local (a directory of this machine, STATE_DIR, default .state: no key of a bucket is needed)
+# STATE_STORE=s3
+# required: the store's URL, https://<host>[:<port>] (Scaleway's Object Storage: https://s3.nl-ams.scw.cloud)
+STATE_S3_ENDPOINT=
+# the store's region (Scaleway's: the endpoint's, nl-ams)
+# STATE_S3_REGION=us-east-1
+# required: the bucket of the states, records, backups and sealed files
+STATE_BUCKET=
+# required: the store's access key (Scaleway's: an API key's; one with the rights on this bucket alone will do)
+STATE_ACCESS_KEY=
+# required: the store's secret key
+STATE_SECRET_KEY=
+# true or false: OpenTofu's lock file in the bucket (conditional writes)
+# STATE_LOCK=true
+# the store's key prefix
+# STATE_PREFIX=stowage-deploy
+
+# --- vsphere ---
+# required: vCenter's host name or address, <host>[:<port>]
+VSPHERE_SERVER=
+# required: vCenter's login (deploy@vsphere.local)
+VSPHERE_USER=
+# required: its password
+VSPHERE_PASSWORD=
+# required: the datacenter (its name or path)
+VSPHERE_DATACENTER=
+# required: the ESXi host the release's OVA is deployed through
+VSPHERE_ESXI_HOST=
+# the compute cluster (unset: the ESXi host's own resource pool)
+VSPHERE_CLUSTER=
+# the VM folder, relative to the datacenter's (unset: its root)
+VSPHERE_FOLDER=
+# required: the default location, a datastore's name
+VSPHERE_DATASTORE=
+# required: the port group the VMs' primary NIC attaches to
+VSPHERE_NETWORK=
+# required: the network's IPv4 gateway
+VSPHERE_GATEWAY=
+# required: its DNS servers, IPv4, comma-separated
+VSPHERE_DNS=
+# true or false: accept vCenter's and the ESXi host's certificates unverified
+# VSPHERE_ALLOW_UNVERIFIED_SSL=false
+
+# --- scaleway ---
+# required: the CIDRs the boxes on scaleway admit SSH from, this machine's as they see it among them (left empty, they admit SSH_SOURCES)
+SSH_SOURCES_SCALEWAY=
+# required: this machine's address as the boxes on scaleway see it, `lookup` to ask it at each apply, or `none` (left empty: PUBLIC_ADDRESS)
+PUBLIC_ADDRESS_SCALEWAY=lookup
+# required: the API key's access key
+SCW_ACCESS_KEY=
+# required: the API key's secret key
+SCW_SECRET_KEY=
+# required: the API key's project
+SCW_DEFAULT_PROJECT_ID=
+# required: the release disks' bucket
+DISK_BUCKET=
+# the default location, a zone
+# SCW_ZONE=nl-ams-1
+
+# --- truenas ---
+# required: the CIDRs the boxes on truenas admit SSH from, this machine's as they see it among them (left empty, they admit SSH_SOURCES)
+SSH_SOURCES_TRUENAS=
+# required: this machine's address as the boxes on truenas see it, the one on their network (`lookup` would give the site's public one), or `none` (left empty: PUBLIC_ADDRESS)
+PUBLIC_ADDRESS_TRUENAS=
+# required: the host's API, wss://<host>[:<port>]/api/current
+TRUENAS_ENDPOINT=
+# required: the host's API key
+TRUENAS_API_KEY=
+# required: the default location, a pool's name
+TRUENAS_POOL=
+# required: the dataset under the pool the VMs' zvols are made in (vms/stowage)
+TRUENAS_PARENT_DATASET=
+# required: the bridge the VMs' primary NIC attaches to (br0)
+TRUENAS_ATTACH=
+# required: the network's IPv4 gateway
+TRUENAS_GATEWAY=
+# required: its DNS servers, IPv4, comma-separated
+TRUENAS_DNS=
+# true or false: accept the host's self-signed certificate
+# TRUENAS_INSECURE=false
+
+# --- alpha ---
+# required: the token alpha's hub joins with (secret)
+ALPHA_TOKEN=

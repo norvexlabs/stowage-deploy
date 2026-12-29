@@ -22,11 +22,18 @@ func TestEveryDocumentedCommandIsRegistered(t *testing.T) {
 	for _, c := range root.Commands() {
 		have[c.Name()] = true
 	}
+	helped := map[string]bool{}
 	for _, g := range groups {
 		for _, name := range g.cmds {
+			helped[name] = true
 			if !have[name] {
 				t.Errorf("%s is in the help, not registered", name)
 			}
+		}
+	}
+	for name := range have {
+		if !helped[name] {
+			t.Errorf("%s is registered, not in the help", name)
 		}
 	}
 	for _, name := range []string{"create", "add", "remove", "reconfigure", "credentials", "init", "doctor", "releases", "changelog", "pin", "upgrade", "stop", "start",
@@ -41,7 +48,7 @@ func TestEveryDocumentedCommandIsRegistered(t *testing.T) {
 // nor the fake provider release is among the binary's packages.
 func TestTheBinaryHasNoTestCloud(t *testing.T) {
 	for _, n := range provider.Names() {
-		if n == "local" {
+		if n == "local" || n == "far" {
 			t.Fatal("the test cloud is registered in the binary")
 		}
 	}
@@ -58,7 +65,7 @@ func TestTheBinaryHasNoTestCloud(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range strings.Fields(string(out)) {
-		if strings.HasSuffix(p, "/internal/provider/localtest") || strings.HasSuffix(p, "/internal/mirror/mirrortest") || strings.HasSuffix(p, "/internal/store/storetest") || p == "testing" {
+		if strings.HasSuffix(p, "/internal/provider/localtest") || strings.HasSuffix(p, "/internal/provider/fartest") || strings.HasSuffix(p, "/internal/mirror/mirrortest") || strings.HasSuffix(p, "/internal/store/storetest") || p == "testing" {
 			t.Errorf("the binary imports %s", p)
 		}
 	}
@@ -237,15 +244,15 @@ func TestTheDirectoriesTheShellNamesTakeATilde(t *testing.T) {
 	}
 }
 
-// rekey and recipients need no cloud's key: with none in .env each gets as far as its own refusal.
-func TestRekeyAndRecipientsNeedNoCloudsKey(t *testing.T) {
+// rekey, recipients and backup need no cloud's key: with none in .env each gets as far as its own refusal.
+func TestNoCloudsKeyIsNeededForTheStoreOrTheBoxes(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("STOWAGE_DEPLOY_HOME", dir)
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("PROVIDER=scaleway\nSTATE_STORE=local\nSTATE_PASSPHRASE=correct-horse-battery-staple-0123\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for args, want := range map[string]string{"rekey --all": "STATE_PASSPHRASE_OLD is not set", "recipients": "AGE_RECIPIENTS names no one", "backup --all": "(PROVIDER=scaleway)"} {
+	for args, want := range map[string]string{"rekey --all": "STATE_PASSPHRASE_OLD is not set", "recipients": "AGE_RECIPIENTS names no one", "backup --all": "no deployment"} {
 		root := newRoot()
 		root.SetArgs(strings.Fields(args))
 		root.SetOut(io.Discard)

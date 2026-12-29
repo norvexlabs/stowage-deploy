@@ -70,8 +70,8 @@ func TestEveryCloudsEnvNamesTheSameStore(t *testing.T) {
 			t.Errorf("%s: %v", cloud, err)
 			continue
 		}
-		if a.P.Name() != cloud || a.Backend.Local() || a.Store != a.Backend.Objects() || a.Store.Describe() != "s3://states (store.example)" {
-			t.Errorf("%s: %s on %s", cloud, a.P.Name(), a.Store.Describe())
+		if a.Provider != cloud || a.Backend.Local() || a.Store != a.Backend.Objects() || a.Store.Describe() != "s3://states (store.example)" {
+			t.Errorf("%s: %s on %s", cloud, a.Provider, a.Store.Describe())
 		}
 		for _, k := range backend.Required {
 			less := maps.Clone(s3)
@@ -83,6 +83,12 @@ func TestEveryCloudsEnvNamesTheSameStore(t *testing.T) {
 		// An .env that names a bucket alone, as one whose store was the cloud's did.
 		if _, err := at(own, env.Values{"STATE_BUCKET": "states"}); err == nil || !strings.Contains(err.Error(), ".env lacks STATE_ACCESS_KEY STATE_S3_ENDPOINT STATE_SECRET_KEY (") {
 			t.Errorf("%s with STATE_BUCKET alone: %v", cloud, err)
+		}
+		// The cloud's alone missing: a command that needs none runs, one that needs them names each.
+		if a, err := at(s3); err != nil {
+			t.Errorf("%s without the cloud's keys: %v", cloud, err)
+		} else if _, err := a.cloud(cloud); err == nil || !strings.HasPrefix(err.Error(), ".env lacks ") || !strings.HasSuffix(err.Error(), " (PROVIDER="+cloud+")") {
+			t.Errorf("%s without its keys, opened: %v", cloud, err)
 		}
 		// The tool's, the cloud's and the store's missing: all of them at once, before any wrong value.
 		first := slices.Sorted(maps.Keys(own))[0]
@@ -100,7 +106,10 @@ func TestEveryCloudsEnvNamesTheSameStore(t *testing.T) {
 			t.Errorf("%s: STATE_STORE=local: %v", cloud, err)
 			continue
 		}
-		if !a.Backend.Local() || a.Store.Describe() != "dir://"+filepath.Join(home, ".state") || strings.Contains(strings.Join(slices.Concat(a.P.TFEnv(), a.Backend.TFEnv()), " "), "AWS_") {
+		if _, err := a.cloud(cloud); err != nil || len(a.cloudSecrets()) == 0 {
+			t.Errorf("%s: its keys: %v", cloud, err)
+		}
+		if !a.Backend.Local() || a.Store.Describe() != "dir://"+filepath.Join(home, ".state") || strings.Contains(strings.Join(slices.Concat(a.cloudSecrets(), a.Backend.TFEnv()), " "), "AWS_") {
 			t.Errorf("%s: local: %s", cloud, a.Store.Describe())
 		}
 	}
@@ -227,7 +236,7 @@ func TestInitsEnvListsEachStoreKeyOnce(t *testing.T) {
 	key := regexp.MustCompile(`(?m)^(?:# )?([A-Z][A-Z0-9_]*)=(.*)$`)
 	need := regexp.MustCompile(`(?m)^# required: .*\n([A-Z0-9_]+)=`)
 	for cloud, own := range clouds {
-		e := initEnv(cloud, env.Values{}, &model.Descriptor{Product: "alpha"})
+		e := initEnv([]string{cloud}, env.Values{}, &model.Descriptor{Product: "alpha"})
 		count := map[string]int{}
 		for _, m := range key.FindAllSubmatch(e, -1) {
 			count[string(m[1])]++
@@ -271,7 +280,7 @@ func TestInitsEnvListsEachStoreKeyOnce(t *testing.T) {
 		})
 		home := t.TempDir()
 		writeFile(t, filepath.Join(home, ".env"), string(filled))
-		if a, err := Load(home, filepath.Join(home, ".cache")); err != nil || a.P.Name() != cloud || a.Backend.Local() {
+		if a, err := Load(home, filepath.Join(home, ".cache")); err != nil || a.Provider != cloud || a.Backend.Local() {
 			t.Errorf("%s: the .env filled: %v", cloud, err)
 		}
 	}

@@ -50,7 +50,7 @@ func operatorDir(t *testing.T) (home string, rel *releases) {
 		writeFile(t, filepath.Join(home, "pins", p+".env"), pin)
 	}
 	writeFile(t, filepath.Join(home, ".env"), "PROVIDER="+localtest.Name+"\nSTATE_STORE=local\nSTATE_DIR="+filepath.Join(dir, "store")+
-		"\nSTATE_PASSPHRASE=correct-horse-battery-staple-0123\nSSH_SOURCES=192.0.2.0/24\nALPHA_TOKEN=tok-app-test-1\n")
+		"\n"+localtest.Key+"=local-key-0123\nSTATE_PASSPHRASE=correct-horse-battery-staple-0123\nSSH_SOURCES=192.0.2.0/24\nALPHA_TOKEN=tok-app-test-1\n")
 	return home, rel
 }
 
@@ -74,9 +74,9 @@ func deployment(t *testing.T, a *App, dev *model.Dev) *model.Deployment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &model.Deployment{Format: model.RecordFormat, Slug: "acme", Stack: "pair", Cloud: localtest.Name, Location: "here", Units: map[string]*model.Unit{
-		"hub": {Product: "alpha", Instance: &model.Instance{Pin: alpha, Settings: map[string]any{"size": "large"}, Dev: dev}},
-		"app": {Product: "beta", Instance: &model.Instance{Pin: beta}},
+	d := &model.Deployment{Slug: "acme", Stack: "pair", Units: map[string]*model.Unit{
+		"hub": {Product: "alpha", Instance: &model.Instance{Cloud: localtest.Name, Location: "here", Pin: alpha, Settings: map[string]any{"size": "large"}, Dev: dev}},
+		"app": {Product: "beta", Instance: &model.Instance{Cloud: localtest.Name, Location: "here", Pin: beta}},
 	}}
 	if err := a.PutDeployment(context.Background(), d); err != nil {
 		t.Fatal(err)
@@ -481,12 +481,12 @@ func TestAUnitIsNamedByItsNameAndARepeatedOneByItsInstance(t *testing.T) {
 func TestSSHSourcesAreMaskedCIDRs(t *testing.T) {
 	t.Parallel()
 	for _, ok := range [][]string{{"203.0.113.4/32"}, {"192.0.2.0/24", "2001:db8::/32"}} {
-		if err := ValidSSHSources(ok); err != nil {
+		if err := ValidSSHSources(sourcesKey, ok); err != nil {
 			t.Fatalf("%v: %v", ok, err)
 		}
 	}
 	for _, bad := range [][]string{nil, {"192.0.2.7/24"}, {"203.0.113.4"}, {"2001:db8::1/32"}, {"10.0.0.0/7"}} {
-		if err := ValidSSHSources(bad); err == nil {
+		if err := ValidSSHSources(sourcesKey, bad); err == nil {
 			t.Fatalf("%v taken", bad)
 		}
 	}
@@ -500,12 +500,6 @@ func TestAnAddressIsAdmittedByAnyOfItsSources(t *testing.T) {
 			t.Errorf("%q", addr)
 		}
 	}
-	if err := SSHPreflight("203.0.113.8", src); err == nil || !strings.Contains(err.Error(), "Add 203.0.113.8/32 to SSH_SOURCES") {
-		t.Fatalf("got %v", err)
-	}
-	if err := SSHPreflight("2001:db8::1", []string{"2001:db8:1::/48"}); err == nil || !strings.Contains(err.Error(), "Add 2001:db8::1/128 to SSH_SOURCES") {
-		t.Fatalf("got %v", err)
-	}
 }
 
 // This machine's address is looked up only when PUBLIC_ADDRESS says lookup; given, it is taken as
@@ -518,7 +512,7 @@ func TestThePublicAddressIsLookedUpOnlyWhenAskedFor(t *testing.T) {
 	a.Here = func(context.Context) string { asked++; return "203.0.113.9" }
 	for v, want := range map[string]string{"": "PUBLIC_ADDRESS is not set in .env", "none": "", "192.0.2.7": "", "203.0.113.9": "does not admit", "lookup": "does not admit"} {
 		a.Env["PUBLIC_ADDRESS"] = v
-		if err := a.preflight(ctx); (want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), want)) {
+		if err := a.newPreflight().check(ctx, localtest.Name); (want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), want)) {
 			t.Errorf("%q: %v", v, err)
 		}
 	}
@@ -527,13 +521,13 @@ func TestThePublicAddressIsLookedUpOnlyWhenAskedFor(t *testing.T) {
 	}
 	for v, want := range map[string][2]string{"none": {"", "PUBLIC_ADDRESS=none"}, "192.0.2.7": {"192.0.2.7", ""}, "lookup": {"203.0.113.9", ""}} {
 		a.Env["PUBLIC_ADDRESS"] = v
-		if h, why, err := a.publicAddress(ctx); err != nil || h != want[0] || why != want[1] {
+		if h, why, err := a.newPreflight().address(ctx, addressKey); err != nil || h != want[0] || why != want[1] {
 			t.Errorf("%q: %q %q %v", v, h, why, err)
 		}
 	}
 	a.Here = func(context.Context) string { return "" }
 	a.Env["PUBLIC_ADDRESS"] = "lookup"
-	if h, why, err := a.publicAddress(ctx); err != nil || h != "" || !strings.Contains(why, "could not be looked up") {
+	if h, why, err := a.newPreflight().address(ctx, addressKey); err != nil || h != "" || !strings.Contains(why, "could not be looked up") {
 		t.Errorf("a failed lookup: %q %q %v", h, why, err)
 	}
 	b, _ := os.ReadFile(filepath.Join(home, ".env"))
@@ -768,59 +762,6 @@ func TestTheStacksStackIPv6IsRecordedAndReachesTheRoot(t *testing.T) {
 	delete(app.Instance.Settings, "stack_ipv6")
 	if _, err = recordStackIPv6(app); err == nil || !strings.Contains(err.Error(), "take the key out of the stack, or declare a stack_ipv6 variable (bool) in the root of its local package (--root-dir /src/beta)") {
 		t.Fatalf("a local package's root without it, given it: %v", err)
-	}
-}
-
-// The commands that make a unit's boxes again are the ones remove and add take: a repeated
-// instance alone; an optional unit with the units that need it (at any depth) removed first and
-// added after; the whole deployment when a unit made by create needs it, or for such a unit.
-func TestTheCommandsThatMakeABoxAgainAreTheOnesRemoveTakes(t *testing.T) {
-	t.Parallel()
-	s, err := model.ParseStack("chain.yaml", []byte(`format: 1
-stack: chain
-units:
-  base: { product: gamma }
-  hub:  { product: alpha, optional: true }
-  mid:  { product: alpha, optional: true, after: [hub] }
-  app:  { product: beta, optional: true }
-  relay: { product: alpha, repeated: true, after: [mid] }
-  tail: { product: beta, optional: true, after: [app] }
-  core: { product: gamma, after: [tail] }
-wiring:
-  app:
-    endpoint: { from: hub, output: endpoint }
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	one := &model.Instance{}
-	d := &model.Deployment{Slug: "acme", Units: map[string]*model.Unit{
-		"base":  {Product: "gamma", Instance: one},
-		"hub":   {Product: "alpha", Instance: one},
-		"mid":   {Product: "alpha", Instance: one},
-		"relay": {Product: "alpha", Instances: map[string]*model.Instance{"r2": one, "r1": one}},
-	}}
-	for ref, want := range map[model.Ref]string{
-		{Unit: "relay", Name: "r1"}: "stowage-deploy remove acme relay r1, then stowage-deploy add acme relay r1 [options]",
-		{Unit: "mid"}:               "stowage-deploy remove acme relay r1, then stowage-deploy remove acme relay r2, then stowage-deploy remove acme mid, then stowage-deploy add acme mid [options], then stowage-deploy add acme relay r1 [options], then stowage-deploy add acme relay r2 [options]",
-		{Unit: "hub"}:               "stowage-deploy remove acme relay r1, then stowage-deploy remove acme relay r2, then stowage-deploy remove acme mid, then stowage-deploy remove acme hub, then stowage-deploy add acme hub [options], then stowage-deploy add acme mid [options], then stowage-deploy add acme relay r1 [options], then stowage-deploy add acme relay r2 [options]",
-		{Unit: "base"}:              "stowage-deploy remove acme, then stowage-deploy create acme --stack chain [options]",
-	} {
-		if got := remakeCommands(d, s, ref); got != want {
-			t.Errorf("%s:\n got %s\nwant %s", ref, got, want)
-		}
-	}
-	// app and tail present: core, made by create, needs tail, which needs app.
-	d.Units["app"] = &model.Unit{Product: "beta", Instance: one}
-	d.Units["tail"] = &model.Unit{Product: "beta", Instance: one}
-	d.Units["core"] = &model.Unit{Product: "gamma", Instance: one}
-	if got, want := remakeCommands(d, s, model.Ref{Unit: "app"}), "stowage-deploy remove acme, then stowage-deploy create acme --stack chain [options]"; got != want {
-		t.Errorf("app: %s", got)
-	}
-	// hub: app (wired from it) now present too, removed before hub, added after.
-	delete(d.Units, "core")
-	if got, want := remakeCommands(d, s, model.Ref{Unit: "hub"}), "stowage-deploy remove acme tail, then stowage-deploy remove acme relay r1, then stowage-deploy remove acme relay r2, then stowage-deploy remove acme mid, then stowage-deploy remove acme app, then stowage-deploy remove acme hub, then stowage-deploy add acme hub [options], then stowage-deploy add acme app [options], then stowage-deploy add acme mid [options], then stowage-deploy add acme relay r1 [options], then stowage-deploy add acme relay r2 [options], then stowage-deploy add acme tail [options]"; got != want {
-		t.Errorf("hub with app and tail:\n got %s\nwant %s", got, want)
 	}
 }
 

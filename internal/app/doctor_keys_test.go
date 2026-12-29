@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/norvexlabs/stowage-deploy/internal/model"
+	"github.com/norvexlabs/stowage-deploy/internal/provider/fartest"
 	"github.com/norvexlabs/stowage-deploy/internal/rootmod"
 	"github.com/norvexlabs/stowage-deploy/internal/stowagecli"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
@@ -56,17 +57,30 @@ func TestDoctorChecksTheReleasesDeployed(t *testing.T) {
 			t.Errorf("%s not asked: %q", want, rel.resolved)
 		}
 	}
-	// One made on another cloud, in the same store, is said, not judged by this cloud's roots.
+	// One with a unit on another cloud: each unit is judged by its own cloud's roots, with no
+	// cloud's key; one release on two clouds is counted once.
 	other, err := a.Record(ctx, "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
-	other.Slug, other.Cloud = "far", "elsewhere"
+	other.Slug = "both"
+	app, _ := other.Get(model.Ref{Unit: "app"})
+	app.Cloud = fartest.Name
 	if err := a.PutDeployment(ctx, other); err != nil {
 		t.Fatal(err)
 	}
-	if detail, err := a.deployedReleases(ctx); err != nil || !strings.Contains(detail, "the 2 release(s)") || !strings.Contains(detail, "far (elsewhere)") {
-		t.Errorf("one on another cloud: %q, %v", detail, err)
+	if detail, err := a.deployedReleases(ctx); err != nil || detail != "the 2 release(s) deployed units are at are signed by a release key" {
+		t.Errorf("one on two clouds: %q, %v", detail, err)
+	}
+	app.Pin.Version = "2026.12.4"
+	if err := a.PutDeployment(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.deployedReleases(ctx); err == nil || !strings.Contains(err.Error(), "both/app, at ") || strings.Contains(err.Error(), "both/hub") {
+		t.Errorf("a release not there, of the unit on the other cloud: %v", err)
+	}
+	if err := a.Store.Delete(ctx, a.Layout.Deployment("both")); err != nil {
+		t.Fatal(err)
 	}
 	rel.refuse = "signed by no key given"
 	if err := a.Store.Put(ctx, a.Layout.Deployment("older"), []byte(`{"format": 1}`)); err != nil {
@@ -178,6 +192,7 @@ func TestDoctorChecksWithTheKeysTheRootsAreGiven(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.Env["PUBLIC_ADDRESS"] = "none"
 	run := a.newRun(ctx, d, s)
 	defer run.close()
 	if _, err := a.prepare(run, []model.Ref{{Unit: "hub"}}, nil, CreateOpts{}, nil); err == nil || !strings.Contains(err.Error(), "workflow_identities: true") {

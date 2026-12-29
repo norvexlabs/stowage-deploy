@@ -140,3 +140,12 @@ func TestEveryCloudsShellVariablesAreDropped(t *testing.T) {
 		t.Errorf("%q", p.TFSettings("/e"))
 	}
 }
+
+// Each cloud says whether its boxes are on the operator's own network; a name that is no cloud is not.
+func TestOnPremise(t *testing.T) {
+	for name, want := range map[string]bool{"scaleway": false, "truenas": true, "vsphere": true, "mars": false} {
+		if got := OnPremise(name); got != want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

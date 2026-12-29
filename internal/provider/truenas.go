@@ -80,6 +80,8 @@ func checkPool(p string) error {
 	return nil
 }
 
+func (t *TrueNAS) OnPremise() bool { return true }
+
 func (t *TrueNAS) DefaultLocation() string { return t.pool }
 
 // CheckLocation: a pool's name. Whether the host has it, OpenTofu's plan says.

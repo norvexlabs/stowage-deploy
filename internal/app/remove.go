@@ -102,6 +102,10 @@ func (a *App) Remove(ctx context.Context, slug, unitName, instance string) error
 			return err
 		}
 	}
+	// Its own clouds' keys alone: the units that stay are read from their states.
+	if err := r.on(gone...); err != nil {
+		return err
+	}
 	var files []string
 	if unitName == "" {
 		if files, err = r.operatorFiles(); err != nil {
@@ -313,6 +317,13 @@ func (r *run) keptByKit(ref model.Ref) error {
 		if err != nil {
 			return fmt.Errorf("%s: the unit that took the kit %s issued (%s): %w", r.dep.Slug, ref, name, err)
 		}
+		if other, err := r.issuer(to, ref, name, h); err != nil {
+			return err
+		} else if other != nil {
+			// That unit's kit keeps the box. A stowage-deploy before 0.11.0 recorded both, whichever gave it.
+			warnf("%s: %s took the kit (%s) of %s or of %s, the record does not say which: from %s, it loses what it was joined to", r.dep.Slug, to, name, other.from, ref, ref)
+			continue
+		}
 		if to != ref {
 			fix := fmt.Sprintf("remove the whole deployment (remove %s)", r.dep.Slug)
 			if su := r.stack.Units[to.Unit]; su.Optional || su.Repeated {
@@ -332,7 +343,7 @@ var errReplan = errors.New("planned again")
 // applied.
 var errNoLift = errors.New("no protection to lift")
 
-// liftOne lifts one state's protection, and returns the inputs it gave, which its destroy gives too
+// liftOne lifts one state's protection for its destroy, and returns the inputs it gave, which its destroy gives too
 // (nil when the state holds nothing), and whether a lift was applied (a root that declares
 // deletion_protection, a plan that lifts one). The lift applies protection changes alone: a plan
 // that does nothing else (plan.Beyond) is applied whole; otherwise only the resources it updates in
@@ -547,7 +558,11 @@ func (r *run) removeOne(ref model.Ref, in unit.Inputs) error {
 			return err
 		}
 	}
-	if msg, err := r.a.P.Cleanup(r.ctx, r.resourceName(ref)); err != nil {
+	c, err := r.a.cloud(o.Instance.Cloud)
+	if err != nil {
+		return err
+	}
+	if msg, err := c.Cleanup(r.ctx, r.resourceName(ref)); err != nil {
 		ui.Warn("%s: leftovers not cleaned: %v", o.Name(), err)
 	} else if msg != "" {
 		ui.Ok("%s: %s", o.Name(), msg)

@@ -248,20 +248,27 @@ func TestRekeyRunsOverDeploymentsOfSeveralClouds(t *testing.T) {
 	}
 	on := func(cloud string) {
 		d := fl.dep("other")
-		d.Cloud = cloud
+		for _, ref := range d.Refs() {
+			inst, _ := d.Get(ref)
+			inst.Cloud = cloud
+		}
 		if err := fl.a.PutDeployment(ctx, d); err != nil {
 			t.Fatal(err)
 		}
 	}
-	was := fl.dep("other").Cloud
+	was := fl.dep("other").Clouds()[0]
 	on("vsphere")
 	envFile, old := filepath.Join(fl.home, ".env"), fl.a.Env.Get("STATE_PASSPHRASE")
 	const next = "a-new-state-passphrase-4567"
 	kept := mustRead(t, envFile)
 	rotating := strings.Replace(kept, "STATE_PASSPHRASE="+old, "STATE_PASSPHRASE="+next+"\nSTATE_PASSPHRASE_OLD="+old, 1)
 	writeFile(t, envFile, strings.Replace(rotating, "PROVIDER="+was, "PROVIDER=scaleway", 1))
-	if _, err := Load(fl.home, fl.a.Cache); err == nil || !strings.Contains(err.Error(), "(PROVIDER=scaleway)") {
-		t.Fatalf("the cloud's keys given: %v", err)
+	b, err := Load(fl.home, fl.a.Cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Reconfigure(ctx, "other", nil); err == nil || !strings.Contains(err.Error(), "other/base: .env lacks VSPHERE_") || !strings.Contains(err.Error(), "(cloud vsphere)") {
+		t.Fatalf("applied with no cloud's key: %v", err)
 	}
 	a, err := LoadStore(fl.home, fl.a.Cache)
 	if err != nil {

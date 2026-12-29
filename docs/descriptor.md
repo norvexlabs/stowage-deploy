@@ -2,7 +2,8 @@
 
 One file per product, at the top of its OpenTofu package (the product's `opentofu.dir` in its
 `stowage.yaml`, which Stowage's `ship` publishes with each release): stowage-deploy reads it in the
-package a unit runs, by its pin ([operations](operations.md#releases-and-pins)). It is data only. What a
+package a unit runs, by its pin ([operations](operations.md#releases-and-pins)). For a product that runs
+on several clouds: [the contract's page](contract.md#a-product-on-several-clouds). It is data only. What a
 release already says is never written here, but read from the release's `describe --json`
 (Stowage's machine interface): its inputs, its secrets, its handoffs' questions and the keys they
 give, its routes.
@@ -22,7 +23,7 @@ workflow_identities: false       # true: the roots' provider (terraform-provider
 installers:                      # box → installer image name under the registry prefix
   <box>: <name>-installer
 
-env:                             # .env key → root variable
+env:                             # .env key → root variable, asked for whatever the unit's cloud
   <KEY>:
     var: <variable>
     secret: false                # true: TF_VAR_*, redacted, never -var
@@ -82,7 +83,8 @@ handoffs:                        # per handoff of an issuing release (describe -
     answers:                     # each question describe --json lists for it
       <KEY>: { output: <boxes.<box>.<field>> } | { option: <option> } | { value: <text> }
 
-stacks:                          # optional: the stacks the product offers, which init writes to stacks/<name>.yaml
+stacks:                          # optional: the stacks the product offers, which init writes to stacks/<name>.yaml;
+                                 # a unit's cloud and location are best left out, the operator's to add
   <name>:                        # a stack file's content (stack.md), its `stack` this name
     format: 1
     stack: <name>
@@ -106,6 +108,7 @@ stacks:                          # optional: the stacks the product offers, whic
   another template's keys, its own winning, and with a list the first mapping holding a key giving
   it; an alias inside what it names, or a template past 10000 values once aliases are expanded, is
   refused.
+- An `env` key does not begin with `SSH_SOURCES_` or `PUBLIC_ADDRESS_`: they are stowage-deploy's, one per cloud.
 - An `env` or `create_options` variable is never a contract variable (contract rule 3).
 - A template holds no secret option.
 - With one root on a cloud, the boxes in `boxes` are exactly the `installers`; with several, a

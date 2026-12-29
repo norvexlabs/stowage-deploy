@@ -153,7 +153,8 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 	return []*cobra.Command{
 		{
 			Use: "create <slug> [--stack S] [-t T] [--with U] [--from-set TIME] [options]", Short: "the deployment's units in order, handoffs between them", DisableFlagParsing: true,
-			Long: "Options: a product's create options (stowage-deploy templates), --location, and for development\n" +
+			Long: "Options: a product's create options (stowage-deploy templates), --location (of the units\n" +
+				"on PROVIDER's cloud that the stack gives none), and for development\n" +
 				"--product P with --root-dir DIR (a package directory). Run again, it takes a stopped create up.\n" +
 				"--from-set TIME makes a deployment that does not exist from its set (backup import makes one):\n" +
 				"the set's boxes made from their exports, then given their backups.",
@@ -185,6 +186,8 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 		},
 		{
 			Use: "add <slug> <unit> [<name>] [options]", Short: "an optional unit, or an instance of a repeated one", DisableFlagParsing: true,
+			Long: "Options: the product's create options (stowage-deploy templates), and --location, where a unit on\n" +
+				"PROVIDER's cloud that the stack gives no location is made.",
 			RunE: func(_ *cobra.Command, in []string) error {
 				p, err := parseArgs(in, nil, short)
 				if err != nil {

@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/norvexlabs/stowage-deploy/internal/backup"
-	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
 	"github.com/norvexlabs/stowage-deploy/internal/remote"
@@ -32,6 +31,11 @@ type run struct {
 	stack *model.Stack
 
 	opened map[string]*Opened
+	// clouds is the clouds this run applies units on (on): a unit on another is opened on its state
+	// alone.
+	clouds map[string]bool
+	// pre is the command's check of this machine's access, one for all its deployments.
+	pre *preflight
 	// sealRaw is .env as written, for a run that seals the operator's files after it (sealing),
 	// and sealWarned the problems it warned of, each once.
 	sealRaw    map[string]string
@@ -61,7 +65,8 @@ type run struct {
 	// again is the command that takes a restore under way up (restore --set, create --from-set).
 	again string
 	// removing is a remove's run: its units are given the stack_ipv6 recorded (none when nothing
-	// is), whatever the stack says now: stackIPv6Kept is not checked, nothing is recorded.
+	// is) and run where they are recorded, whatever the stack says now: kept is not checked, nothing is
+	// recorded.
 	removing bool
 	// typed is a command run as typed (tf): what is wired from a unit whose state holds nothing is
 	// left to its -var.
@@ -85,7 +90,7 @@ type issued struct {
 }
 
 func (a *App) newRun(ctx context.Context, dep *model.Deployment, stack *model.Stack) *run {
-	return &run{a: a, ctx: ctx, dep: dep, stack: stack, opened: map[string]*Opened{}, extra: map[string]unit.Inputs{},
+	return &run{a: a, ctx: ctx, dep: dep, stack: stack, opened: map[string]*Opened{}, clouds: map[string]bool{}, pre: a.newPreflight(), extra: map[string]unit.Inputs{},
 		options: map[string]any{}, kits: map[string][]*issued{}, describes: map[string]*describe{}, state: map[string]map[string]any{}, names: map[string]map[[2]string]string{}}
 }
 
@@ -96,11 +101,18 @@ func (r *run) close() {
 	}
 }
 
+// open is ref opened once: with its cloud's keys when the run applies units on its cloud (on), else on
+// its state alone, and again once the run does.
 func (r *run) open(ref model.Ref) (*Opened, error) {
-	if o, ok := r.opened[ref.String()]; ok {
+	inst, err := r.dep.Get(ref)
+	if err != nil {
+		return nil, err
+	}
+	on := r.clouds[inst.Cloud]
+	if o, ok := r.opened[ref.String()]; ok && (!on || !o.stateOnly) {
 		return o, nil
 	}
-	o, err := r.a.Open(r.ctx, r.dep, r.stack, ref)
+	o, err := r.a.openFor(r.ctx, r.dep, r.stack, ref, opening{stateOnly: !on})
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +195,7 @@ func (r *run) boxes(ref model.Ref) (map[string]plan.Box, map[string]any, error) 
 // named, with no file, so the root keeps the box made).
 func (r *run) inputs(o *Opened) (unit.Inputs, error) {
 	if !r.removing {
-		if err := stackIPv6Kept(r.dep, r.stack, o.Ref, o.Instance); err != nil {
+		if err := r.a.kept(r.dep, r.stack, o.Ref, o.Instance); err != nil {
 			return nil, err
 		}
 		recorded, err := recordStackIPv6(o)
@@ -268,6 +280,45 @@ func (r *run) targets(ref model.Ref) ([]target, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].handoff < out[j].handoff })
 	return out, nil
+}
+
+// issuer is the handoff taken, another unit's than not, whose kit is to's entry for handoff name (h):
+// two units of one product issue it alike, and the first in order gives it. nil: none.
+func (r *run) issuer(to, not model.Ref, name string, h model.Handoff) (*target, error) {
+	ts, err := r.targets(to)
+	if err != nil {
+		return nil, err
+	}
+	refs, err := r.refs(false)
+	if err != nil {
+		return nil, err
+	}
+	for _, from := range refs {
+		for _, t := range ts {
+			if t.from == from && from != not && t.h.KitVar == h.KitVar && t.instance == instanceOf(name, h) && r.dep.IsTaken(from, t.handoff) {
+				return &t, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+// givable refuses what .env lacks for the products of refs (their release keys and .env keys), before
+// the run changes the first of them.
+func (r *run) givable(refs ...model.Ref) error {
+	for _, ref := range refs {
+		o, err := r.open(ref)
+		if err != nil {
+			return err
+		}
+		if _, err := r.a.keysOf(o); err != nil {
+			return err
+		}
+		if _, err := r.a.envInputs(o.Descriptor); err != nil {
+			return fmt.Errorf("%s: %w", o.Name(), err)
+		}
+	}
+	return nil
 }
 
 func instanceOf(name string, h model.Handoff) string {
@@ -361,12 +412,7 @@ func (r *run) applyReplacing(ref model.Ref, label string, replace []string) erro
 	o.Instance.Applied = true
 	delete(r.state, ref.String())
 	delete(r.names, ref.String())
-	if src := env.List(r.a.Env.Get("SSH_SOURCES")); len(src) > 0 {
-		if o.Instance.Settings == nil {
-			o.Instance.Settings = map[string]any{}
-		}
-		o.Instance.Settings["ssh_sources"] = toAny(src)
-	}
+	r.a.recordSources(o)
 	given := r.kits[ref.String()]
 	delete(r.kits, ref.String())
 	for _, k := range given {
@@ -590,9 +636,19 @@ func (r *run) handoff(o *Opened, from model.Ref, name string, h model.Handoff, f
 	switch h.Mode {
 	case "install":
 		if tb.Made {
+			if first, err := r.issuer(to, from, name, h); err != nil || first != nil {
+				return false, err // the kit it took is another's
+			}
 			// Made already: its first install took the kit (a run cut off before it was recorded).
 			r.dep.MarkTaken(from, name)
 			return true, r.put()
+		}
+		// One kit for one entry of its variable: two units of one product issue it alike, and the
+		// first in order gives it.
+		for _, k := range r.kits[to.String()] {
+			if k.h.KitVar == h.KitVar && k.instance == instanceOf(name, h) {
+				return false, nil
+			}
 		}
 	case "take":
 		if !tb.Made {

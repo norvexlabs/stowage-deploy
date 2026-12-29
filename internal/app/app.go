@@ -45,8 +45,11 @@ type App struct {
 	// SSHKeyFile is .env's SSH_KEY_FILE as written (~/…), the default's when it names none.
 	SSHKeyFile string
 	Env        env.Values
-	// P is the cloud PROVIDER names.
-	P provider.Provider
+	// Provider is the cloud PROVIDER names: that of a new unit whose stack names none.
+	Provider string
+	// clouds is each cloud a command needed, configured from .env on its first use (cloud).
+	clouds   map[string]provider.Provider
+	cloudsMu sync.Mutex
 	// Backend is the store as OpenTofu's state backend, apart from every cloud; Store its objects.
 	Backend *backend.Backend
 	Store   store.Store
@@ -86,14 +89,15 @@ type App struct {
 	onOpen func(*Opened)
 }
 
-// Load reads the operator's .env and opens its cloud and its store, each by its own keys.
+// Load reads the operator's .env and opens its store. A cloud is opened by the command that needs it
+// (cloud), so one that needs none asks for no cloud's key.
 func Load(home, cache string) (*App, error) { return loadDir(home, cache, true) }
 
-// LoadStore is Load for a command that needs the store alone (rekey, recipients): PROVIDER and the cloud's keys
-// are neither needed nor read, P is nil, and a unit is opened on its state alone (opening.stateOnly).
+// LoadStore is Load for a command that needs the store alone (rekey, recipients): PROVIDER is neither
+// needed nor read, and a unit is opened on its state alone (opening.stateOnly).
 func LoadStore(home, cache string) (*App, error) { return loadDir(home, cache, false) }
 
-// loadDir is Load, the cloud opened when cloud.
+// loadDir is Load, PROVIDER read when cloud.
 func loadDir(home, cache string, cloud bool) (*App, error) {
 	name := filepath.Join(home, ".env")
 	data, err := os.ReadFile(name) // read once: the values and SSH_KEY_FILE as written are of one file
@@ -112,15 +116,20 @@ func loadDir(home, cache string, cloud bool) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The tool's, the cloud's and the store's, before any other check: every missing key at once.
-	var p provider.Provider
+	// The tool's and the store's keys, before any other check; PROVIDER's cloud's beside them when one
+	// is missing, so every missing key is named at once.
+	var byDefault string
 	var perr error
 	if cloud {
-		p, perr = provider.For(vals)
+		byDefault = provider.Default(vals)
+		perr = provider.Known(byDefault, vals)
 	}
 	b, berr := backend.Open(home, vals)
-	if err := errors.Join(vals.Require("STATE_PASSPHRASE"), perr, berr); err != nil {
-		return nil, err
+	if err := vals.Require("STATE_PASSPHRASE"); err != nil || perr != nil || berr != nil {
+		if cloud && perr == nil {
+			_, perr = provider.For(vals)
+		}
+		return nil, errors.Join(err, perr, berr)
 	}
 	user := userHome()
 	key, err := sshKeyFile(raw["SSH_KEY_FILE"], user, home)
@@ -133,19 +142,14 @@ func loadDir(home, cache string, cloud bool) (*App, error) {
 	if old := vals.Get("STATE_PASSPHRASE_OLD"); old != "" && old == vals.Get("STATE_PASSPHRASE") {
 		return nil, fmt.Errorf("STATE_PASSPHRASE_OLD is STATE_PASSPHRASE: the old passphrase goes in STATE_PASSPHRASE_OLD, the new one in STATE_PASSPHRASE")
 	}
-	if s := vals.Get("SSH_SOURCES"); s != "" {
-		if err := ValidSSHSources(env.List(s)); err != nil {
-			return nil, err
-		}
-	}
-	if err := validPublicAddress(vals.Get("PUBLIC_ADDRESS")); err != nil {
+	if err := validAccess(vals); err != nil {
 		return nil, err
 	}
 	layout, err := layoutOf(vals)
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Home: home, Cache: cache, UserHome: user, SSHKeyFile: key, Env: vals, P: p, Backend: b, Store: b.Objects(), Layout: layout,
+	a := &App{Home: home, Cache: cache, UserHome: user, SSHKeyFile: key, Env: vals, Provider: byDefault, Backend: b, Store: b.Objects(), Layout: layout,
 		Remote: remote.SSH{}, Taker: remote.Ctl{}, Shell: remote.SSH{}, Here: PublicAddress, ReadyTimeout: 10 * time.Minute, ReadyEvery: 10 * time.Second, StreamIdle: StreamIdle, BoxWork: BoxWork,
 		Dial: DialTCP, Mirror: mirror.New(filepath.Join(cache, "mirror"))}
 	if a.Releases, err = a.releases(); err != nil {
@@ -195,19 +199,19 @@ type noPublicKey string
 
 func (e noPublicKey) Error() string { return string(e) }
 
-// takesKeys is whether d's root named root (nil: any on the operator's cloud), in the package dir,
-// declares keysVariable.
-func (a *App) takesKeys(dir string, d *model.Descriptor, root *string) (bool, error) {
+// takesKeys is whether d's root named root (nil: any) on one of clouds, in the package dir, declares
+// keysVariable.
+func takesKeys(dir string, d *model.Descriptor, clouds []string, root *string) (bool, error) {
 	var rels []string
 	if root != nil {
-		rel, err := d.Root(a.P.Name(), *root)
+		rel, err := d.Root(clouds[0], *root)
 		if err != nil {
 			return false, err
 		}
 		rels = []string{rel}
 	} else {
 		for _, k := range slices.Sorted(maps.Keys(d.Roots)) {
-			if c, _, _ := strings.Cut(k, "/"); c == a.P.Name() {
+			if c, _, _ := strings.Cut(k, "/"); slices.Contains(clouds, c) {
 				rels = append(rels, d.Roots[k])
 			}
 		}
@@ -461,6 +465,8 @@ type Opened struct {
 	Instance   *model.Instance
 	// Several is whether the product has several roots on the cloud (its boxes split among them).
 	Several bool
+	// stateOnly is whether it was opened with no cloud's key (opening.stateOnly).
+	stateOnly bool
 
 	// private is the directory holding the run's own working copy (tf), removed by the run: "" for
 	// a shared one.
@@ -468,7 +474,7 @@ type Opened struct {
 }
 
 // Open opens a deployment's unit in its product's package (its pin's, or a local package
-// directory), on its state.
+// directory), on its state, with its cloud's keys.
 func (a *App) Open(ctx context.Context, dep *model.Deployment, stack *model.Stack, ref model.Ref) (*Opened, error) {
 	return a.open(ctx, dep, stack, ref, false)
 }
@@ -481,7 +487,7 @@ func (a *App) open(ctx context.Context, dep *model.Deployment, stack *model.Stac
 type opening struct {
 	// private: in a working copy of the run's own.
 	private bool
-	// stateOnly: with no cloud's key, whatever cloud the deployment is on (unit.Config.Provider nil):
+	// stateOnly: with no cloud's key, whatever cloud the unit is on (unit.Config.Provider nil):
 	// its state is read or written again, nothing planned.
 	stateOnly bool
 	// rekey: prepared and not initialised (rekey initialises it once per encryption). Every opening
@@ -489,13 +495,8 @@ type opening struct {
 	rekey bool
 }
 
+// openFor opens ref as how says: with its own cloud's keys and no other's, or on its state alone.
 func (a *App) openFor(ctx context.Context, dep *model.Deployment, stack *model.Stack, ref model.Ref, how opening) (o *Opened, err error) {
-	p := a.P
-	if how.stateOnly {
-		p = nil
-	} else if dep.Cloud != p.Name() {
-		return nil, fmt.Errorf("%s is on %s; .env's PROVIDER is %s", dep.Slug, dep.Cloud, p.Name())
-	}
 	if !how.rekey {
 		if err := a.notRekeying(); err != nil {
 			return nil, err
@@ -504,6 +505,12 @@ func (a *App) openFor(ctx context.Context, dep *model.Deployment, stack *model.S
 	inst, err := dep.Get(ref)
 	if err != nil {
 		return nil, err
+	}
+	var p provider.Provider
+	if !how.stateOnly {
+		if p, err = a.cloud(inst.Cloud); err != nil {
+			return nil, fmt.Errorf("%s/%s: %w", dep.Slug, ref, err)
+		}
 	}
 	if inst.Pin == nil { // carried: adopt gives it its pin before it opens it
 		return nil, fmt.Errorf("%s/%s: carried from another tool: stowage-deploy adopt %s first", dep.Slug, ref, dep.Slug)
@@ -531,11 +538,11 @@ func (a *App) openFor(ctx context.Context, dep *model.Deployment, stack *model.S
 		return nil, err
 	}
 	if !how.stateOnly { // what a plan would be given: a state alone is given nothing
-		if err := stack.CheckUnit(ref.Unit, d, dep.Cloud, a.accountVars()); err != nil {
+		if err := stack.CheckUnit(ref.Unit, d, inst.Cloud, accountVars(p)); err != nil {
 			return nil, fmt.Errorf("stack %s: %w", stack.Stack, err)
 		}
 	}
-	rel, err := d.Root(dep.Cloud, su.Root)
+	rel, err := d.Root(inst.Cloud, su.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -576,17 +583,17 @@ func (a *App) openFor(ctx context.Context, dep *model.Deployment, stack *model.S
 	}
 	u, err := opener(unit.Config{Slug: dep.Slug, Ref: ref, Root: filepath.Join(work, filepath.FromSlash(rel)),
 		Source: filepath.Join(dir, filepath.FromSlash(rel)), Cache: a.Cache,
-		Provider: p, Backend: a.Backend, Layout: a.Layout, Passphrase: a.Env.Get("STATE_PASSPHRASE"), Yes: a.Yes, CLIConfig: cli, LockReadOnly: inst.Dev == nil})
+		Provider: p, Redact: a.cloudSecrets, Backend: a.Backend, Layout: a.Layout, Passphrase: a.Env.Get("STATE_PASSPHRASE"), Yes: a.Yes, CLIConfig: cli, LockReadOnly: inst.Dev == nil})
 	if err != nil {
 		return nil, err
 	}
 	several := false
 	for k := range d.Roots {
-		if strings.HasPrefix(k, dep.Cloud+"/") {
+		if strings.HasPrefix(k, inst.Cloud+"/") {
 			several = true
 		}
 	}
-	o = &Opened{Unit: u, Deployment: dep, Stack: stack, Descriptor: d, Instance: inst, Several: several}
+	o = &Opened{Unit: u, Deployment: dep, Stack: stack, Descriptor: d, Instance: inst, Several: several, stateOnly: how.stateOnly}
 	if how.private {
 		o.private = filepath.Dir(work)
 	}
@@ -614,14 +621,9 @@ func (a *App) stateKept(ctx context.Context, dep *model.Deployment, ref model.Re
 	return nil
 }
 
-// accountVars is the cloud's account variables' names.
-func (a *App) accountVars() []string {
-	var out []string
-	for k := range a.P.TFVars() {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+// accountVars is a cloud's account variables' names.
+func accountVars(p provider.Provider) []string {
+	return slices.Sorted(maps.Keys(p.TFVars()))
 }
 
 // Expect is what the unit's descriptor says of its plans.
@@ -632,11 +634,15 @@ func (o *Opened) Expect() plan.Expect {
 // ── Variables ───────────────────────────────────────────────────────────────────────────────────
 
 // Inputs is what the unit is given (contract rule 3): its recorded settings, the contract's
-// variables (the recorded stack_ipv6 among them), the cloud's account variables and its location,
+// variables (the recorded stack_ipv6 among them), its own cloud's SSH sources, account variables and location,
 // the descriptor's .env keys, and its wiring; its `later` variables left out until given. Only
 // those the root declares reach it.
 func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs, error) {
 	dep, inst := o.Deployment, o.Instance
+	p, err := a.cloud(inst.Cloud)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", o.Name(), err)
+	}
 	in := unit.Inputs{}
 	for k, v := range inst.Settings {
 		in[k] = unit.Value{V: v}
@@ -649,8 +655,8 @@ func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs,
 	if _, ok := inst.Settings["power"]; !ok {
 		set("power", "on")
 	}
-	// .env's SSH sources, else those last given (a power change gives those back: 2b).
-	if src := env.List(a.Env.Get("SSH_SOURCES")); len(src) > 0 {
+	// .env's SSH sources for its cloud, else those last given (a power change gives those back: 2b).
+	if src := a.sshSources(inst.Cloud); len(src) > 0 {
 		set("ssh_sources", toAny(src))
 	}
 	set("ssh_key_file", a.SSHKeyFile)
@@ -697,16 +703,16 @@ func (a *App) Inputs(o *Opened, wired map[string]model.WiredValue) (unit.Inputs,
 	if v, ok := in["stack_ipv6"]; ok && v.V == nil {
 		delete(in, "stack_ipv6")
 	}
-	for k, v := range a.P.TFVars() {
+	for k, v := range p.TFVars() {
 		set(k, v)
 	}
-	set(o.Descriptor.LocationVar.For(dep.Cloud), dep.Location)
+	set(o.Descriptor.LocationVar.For(inst.Cloud), inst.Location)
 	// What the tool gives is never given again by the product's .env keys or a wiring.
-	ours := map[string]bool{o.Descriptor.LocationVar.For(dep.Cloud): true}
+	ours := map[string]bool{o.Descriptor.LocationVar.For(inst.Cloud): true}
 	for k := range model.ContractVariables {
 		ours[k] = true
 	}
-	for k := range a.P.TFVars() {
+	for k := range p.TFVars() {
 		ours[k] = true
 	}
 	ev, err := a.envInputs(o.Descriptor)
@@ -909,7 +915,8 @@ func toAny(l []string) []any {
 	return out
 }
 
-// Wired is the unit's wired variables, its producers' outputs read from their states. A producer not
+// Wired is the unit's wired variables, its producers' outputs read from their states alone (a
+// producer may be on another cloud: no key of it is asked for). A producer not
 // applied, or whose state holds nothing, is refused (Stack.Wired); a remove leaves its values out,
 // and a command as typed (tf) those of an applied one, said: its `-var` gives them.
 func (a *App) Wired(ctx context.Context, o *Opened, removing, typed bool) (map[string]model.WiredValue, error) {
@@ -931,7 +938,7 @@ func (a *App) Wired(ctx context.Context, o *Opened, removing, typed bool) (map[s
 			present[w.From] = !removing
 			continue
 		}
-		p, err := a.Open(ctx, o.Deployment, o.Stack, model.Ref{Unit: w.From})
+		p, err := a.openFor(ctx, o.Deployment, o.Stack, model.Ref{Unit: w.From}, opening{stateOnly: true})
 		if err != nil {
 			return nil, err
 		}
@@ -1015,5 +1022,6 @@ func (a *App) Tofu(ctx context.Context, slug string, args []string) error {
 	r := a.newRun(ctx, d, s)
 	defer r.close()
 	r.opened[ref.String()], r.typed = o, true
+	r.clouds[o.Instance.Cloud] = true
 	return o.Tofu(func() (unit.Inputs, error) { return r.inputs(o) }, rest...)
 }

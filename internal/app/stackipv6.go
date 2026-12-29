@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 )
@@ -64,7 +63,7 @@ func stackGiven(o *Opened) (any, error) {
 	v := stackSays(o.Stack, o.Ref.Unit)
 	if v != nil && !o.Declares("stack_ipv6") {
 		why, fix := rootLacks(o)
-		return nil, fmt.Errorf("%s: stacks/%s.yaml gives units.%s.stack_ipv6, and the root of %s on %s declares no stack_ipv6 (%s): take the key out of the stack, or %s", o.Name(), o.Stack.Stack, o.Ref.Unit, o.Descriptor.Product, o.Deployment.Cloud, why, fix)
+		return nil, fmt.Errorf("%s: stacks/%s.yaml gives units.%s.stack_ipv6, and the root of %s on %s declares no stack_ipv6 (%s): take the key out of the stack, or %s", o.Name(), o.Stack.Stack, o.Ref.Unit, o.Descriptor.Product, o.Instance.Cloud, why, fix)
 	}
 	return v, nil
 }
@@ -78,12 +77,12 @@ func stackIPv6Root(o *Opened) error {
 		return nil
 	}
 	why, fix := rootLacks(o)
-	return fmt.Errorf("%s: its boxes were made with stack_ipv6 %v (units.%s.stack_ipv6 of stacks/%s.yaml), and the root of %s on %s declares no stack_ipv6 (%s): %s", o.Name(), v, o.Ref.Unit, o.Stack.Stack, o.Descriptor.Product, o.Deployment.Cloud, why, fix)
+	return fmt.Errorf("%s: its boxes were made with stack_ipv6 %v (units.%s.stack_ipv6 of stacks/%s.yaml), and the root of %s on %s declares no stack_ipv6 (%s): %s", o.Name(), v, o.Ref.Unit, o.Stack.Stack, o.Descriptor.Product, o.Instance.Cloud, why, fix)
 }
 
 // stackIPv6Kept refuses an instance whose stack_ipv6 in the stack is not the one its boxes were
-// made with (madeWith), naming the commands that make them again (remakeCommands).
-func stackIPv6Kept(dep *model.Deployment, stack *model.Stack, ref model.Ref, inst *model.Instance) error {
+// made with (madeWith).
+func (a *App) stackIPv6Kept(dep *model.Deployment, stack *model.Stack, ref model.Ref, inst *model.Instance) error {
 	made, known := madeWith(inst)
 	now := stackSays(stack, ref.Unit)
 	if !known || now == made {
@@ -99,94 +98,5 @@ func stackIPv6Kept(dep *model.Deployment, stack *model.Stack, ref model.Ref, ins
 	if made != nil {
 		back = fmt.Sprintf("set it back to %v", made)
 	}
-	return fmt.Errorf("%s/%s: units.%s.stack_ipv6 in stacks/%s.yaml is %s, and the unit's boxes were made with it %s: a box reads it once, when it is made; %s, or make the boxes again with it: %s", dep.Slug, ref, ref.Unit, stack.Stack, show(now), show(made), back, remakeCommands(dep, stack, ref))
-}
-
-// remakeCommands is the commands that make ref's boxes again, as remove and add take them: a
-// repeated unit's instance alone; an optional unit with the units of the deployment that need it
-// (wiring or after, at any depth: remove refuses it before them) removed first, in the order
-// remove takes them, and added again in the stack's order; otherwise, or when one of those is made
-// by create, the whole deployment.
-func remakeCommands(dep *model.Deployment, stack *model.Stack, ref model.Ref) string {
-	slug := dep.Slug
-	whole := fmt.Sprintf("stowage-deploy remove %s, then stowage-deploy create %s --stack %s [options]", slug, slug, stack.Stack)
-	su := stack.Units[ref.Unit]
-	if su.Repeated {
-		return fmt.Sprintf("stowage-deploy remove %s %s %s, then stowage-deploy add %s %s %s [options]", slug, ref.Unit, ref.Name, slug, ref.Unit, ref.Name)
-	}
-	if !su.Optional {
-		return whole
-	}
-	present := func(u string) bool {
-		rec := dep.Units[u]
-		return rec != nil && (rec.Instance != nil || len(rec.Instances) > 0)
-	}
-	set := map[string]bool{ref.Unit: true}
-	for grew := true; grew; {
-		grew = false
-		for _, u := range sortedNames(stack.Units) {
-			if set[u] || !present(u) {
-				continue
-			}
-			for _, n := range stack.Needs(u) {
-				if set[n] {
-					set[u], grew = true, true
-					break
-				}
-			}
-		}
-	}
-	for u := range set {
-		if x := stack.Units[u]; !x.Optional && !x.Repeated {
-			return whole
-		}
-	}
-	rev, err := stack.Reverse(set)
-	if err != nil {
-		return whole
-	}
-	order, err := stack.Order(set)
-	if err != nil {
-		return whole
-	}
-	each := func(verb, u, opts string) []string {
-		if !stack.Units[u].Repeated {
-			return []string{fmt.Sprintf("stowage-deploy %s %s %s%s", verb, slug, u, opts)}
-		}
-		var out []string
-		for _, n := range sortedNames(dep.Units[u].Instances) {
-			out = append(out, fmt.Sprintf("stowage-deploy %s %s %s %s%s", verb, slug, u, n, opts))
-		}
-		return out
-	}
-	var cmds []string
-	for _, u := range rev {
-		cmds = append(cmds, each("remove", u, "")...)
-	}
-	for _, u := range order {
-		cmds = append(cmds, each("add", u, " [options]")...)
-	}
-	return strings.Join(cmds, ", then ")
-}
-
-// stackIPv6Kept is stackIPv6Kept for every instance of the run's deployment, before the run plans
-// or changes anything: a run applying one unit and refusing the next would leave it half done.
-func (r *run) stackIPv6Kept() error {
-	for _, u := range sortedNames(r.dep.Units) {
-		rec := r.dep.Units[u]
-		if _, ok := r.stack.Units[u]; !ok {
-			continue // the stack's own check names a unit it lacks
-		}
-		if rec.Instance != nil {
-			if err := stackIPv6Kept(r.dep, r.stack, model.Ref{Unit: u}, rec.Instance); err != nil {
-				return err
-			}
-		}
-		for _, n := range sortedNames(rec.Instances) {
-			if err := stackIPv6Kept(r.dep, r.stack, model.Ref{Unit: u, Name: n}, rec.Instances[n]); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return fmt.Errorf("%s/%s: units.%s.stack_ipv6 in stacks/%s.yaml is %s, and the unit's boxes were made with it %s: a box reads it once, when it is made; %s (to make the boxes again with it: %s)", dep.Slug, ref, ref.Unit, stack.Stack, show(now), show(made), back, remakeDoc)
 }

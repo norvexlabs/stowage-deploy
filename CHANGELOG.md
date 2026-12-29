@@ -5,63 +5,111 @@ released (a pushed `v*` tag publishes it).
 
 ## [0.11.0]
 
+### Breaking
+
+Before the upgrade: finish any `remove` stopped half-way with the version that began it. Then upgrade
+every operator's machine that shares the store, before one of them changes a deployment.
+
+- **The store has keys of its own**, the same whatever `PROVIDER`. A Scaleway `.env` adds
+  `STATE_S3_ENDPOINT` (`https://s3.nl-ams.scw.cloud`, the bucket's region's), `STATE_S3_REGION`
+  (`nl-ams`: the default, `us-east-1`, is not Scaleway's), `STATE_ACCESS_KEY` and `STATE_SECRET_KEY`
+  (the values of `SCW_ACCESS_KEY` and `SCW_SECRET_KEY`, or a key with rights on the bucket alone);
+  without them every command that reads the store is refused, naming them. No object moves. TrueNAS and
+  vSphere `.env` files have these keys already.
+- **A deployment's record is written in format 4**, by the next command that changes the deployment;
+  formats 2 and 3 are still read. An earlier stowage-deploy then refuses the record with "upgrade
+  stowage-deploy", and with it `list` and every `--all`. Backup sets keep their formats.
+- **The operator's AWS files and `AWS_*` variables are not read** by OpenTofu. A registry reached by a
+  Docker credential helper that reads them needs `REGISTRY_PULL_USER` and `REGISTRY_PULL_PASSWORD`.
+- **A unit recorded as applied whose state is not in the store is refused** by every command but `tf`,
+  naming the state: put it back, or put an empty file there to say it is lost. A `remove` stopped
+  half-way before the upgrade left such units: an empty file at each lets it end.
+- **A relative `STOWAGE_DEPLOY_HOME` with `STATE_STORE=local`** kept the states in the cache, apart from
+  the records. Move each back before any command: from
+  `<cache>/work/<copy>/<root>/<that relative directory>/.state/…` to the same path under
+  `<home>/.state/`.
+- `create --location` is refused when no unit takes it: it is for new units on `PROVIDER`'s cloud that
+  the stack gives no location.
+- A descriptor whose `env` names a key beginning with `SSH_SOURCES_` or `PUBLIC_ADDRESS_` is refused, a
+  release already deployed included: they are one per cloud now. Before the upgrade, move such a
+  deployment to a release that names the key otherwise, or remove it.
+- A `STATE_PREFIX` with an empty component, `.` or `..` (`../x`, `a//b`) is refused.
+
+### Added
+
+- **One deployment on several clouds**: a stack's unit names its `cloud` and `location`, so one component
+  runs on premise and another at a cloud, wired and joined by their kits through the operator's
+  machine, in one deployment and one store. The guide shows one whole. Not proven on two real clouds
+  yet.
+- A stack that says another place than the one a unit was made in is refused, naming both: a unit stays
+  where it is made. "To make a unit again" (docs/stack.md) is how to move one.
+- `init --cloud vsphere,scaleway` writes the keys of each cloud; the first is `PROVIDER`.
+- `SSH_SOURCES_<CLOUD>` and `PUBLIC_ADDRESS_<CLOUD>` (`SSH_SOURCES_SCALEWAY`, …): the SSH sources of one
+  cloud's boxes, and this machine's address as they see it, in place of the plain keys. Without the
+  first, a cloud's boxes admit `SSH_SOURCES`, an on-premise range included, and a `!` line says so.
+- `list` and `show` say which cloud and location each unit is in when they differ.
+- Each archive has a build provenance attestation on GitHub, which names the commit and the workflow
+  run that built it: `gh attestation verify`, as SECURITY.md says.
+
 ### Changed
 
-- **Breaking**: the store of the states, records, backups and sealed files is no cloud's: `.env` names it
-  by the same keys whatever `PROVIDER`. A Scaleway `.env` adds `STATE_S3_ENDPOINT`
-  (`https://s3.nl-ams.scw.cloud`, the bucket's region's), `STATE_S3_REGION` (`nl-ams`: the default,
-  `us-east-1`, is not Scaleway's), `STATE_ACCESS_KEY` and `STATE_SECRET_KEY` (the values of
-  `SCW_ACCESS_KEY` and `SCW_SECRET_KEY`, or a key with rights on the bucket alone); without them every
-  command that reads the store is refused, naming them. The bucket and every object's key stay as they are: no state moves.
-  TrueNAS and vSphere `.env` files already have these keys.
-- `bootstrap` needs the store's keys and the age identity alone: no `PROVIDER`, no cloud's key.
-- `init` writes the store's keys in a section of their own, once, for every cloud.
-- An `.env` lacking keys is refused naming all of them at once: `STATE_PASSPHRASE`, the cloud's and the
-  store's, with `STATE_S3_REGION` beside the store's while it is unset.
-- `rekey` needs the store's keys and the passphrases alone: a rotation takes the deployments of every
-  cloud in one run, with no `PROVIDER` and no cloud's key. `recipients` needs no cloud's key either.
-- A `STATE_PREFIX` with an empty component, `.` or `..` (`../x`, `a//b`) is refused.
+- `PROVIDER` is the cloud of a new unit whose stack names none. A deployment made before runs on the
+  cloud it was made on, whatever `PROVIDER` is now.
+- A command asks for the keys of the clouds it changes something on, and no other: `list`, `show`,
+  `check`, `ssh`, `backup`, `rekey`, `recipients` and `bootstrap` need no cloud's key. One `rekey --all`
+  takes the deployments of every cloud.
+- What a run needs (each cloud, location, root and key, the products' own keys included) is checked
+  before it makes, changes or records anything; it could stop half-way for a later unit's.
+- `stop`, `start` and `credentials` refuse a deployment with a unit never made whole before they change
+  its first unit, no longer after.
+- Every key `.env` lacks for the tool, the cloud and the store is named at once.
+- A unit a stopped `create` or `add` never made whole takes the location the stack or `--location` now
+  gives, while nothing of it is made.
+- `doctor` checks the keys, the SSH sources and the releases on every cloud a deployment uses, warns of
+  what a cloud only a stack names lacks, and says which cloud each check is for, and why. `pin`
+  mirrors the providers of every cloud the product may run on here.
+- `init` writes the store's keys in a section of their own, for every cloud.
+- The refusal of a changed `stack_ipv6` prints no `remove` and `add` commands any more, which destroyed
+  boxes and could then fail: it names the same section.
+- `init` leaves `PUBLIC_ADDRESS` to fill for TrueNAS and vSphere, whose boxes do not see the public
+  address a `lookup` gives.
 
 ### Fixed
 
-- Every `AWS_*` variable of the shell is kept from OpenTofu: `AWS_SSE_CUSTOMER_KEY` still reached its
-  S3 backend, and a shell's AWS key reached OpenTofu with `STATE_STORE=local`. The operator's AWS files
-  (`~/.aws/config`, `~/.aws/credentials`) are not read either: their default profile's settings (a FIPS
-  endpoint, a CA bundle) broke every run. A registry reached by a Docker credential helper that
-  reads them needs `REGISTRY_PULL_USER` and `REGISTRY_PULL_PASSWORD`.
-- A cloud's variable of the shell never reaches OpenTofu, whatever the unit's cloud: every `SCW_*`, `SCALEWAY_*`,
-  `TRUENAS_*` and `VSPHERE_*` one is dropped, and `~/.config/scw/config.yaml` is not read. `SCW_API_URL`
-  sent the `.env`'s Scaleway key to the address it named.
+- `add` ignored `--location`, `--stack`, `--with` and `--from-set`: it takes the first, and refuses the
+  three others, which are `create`'s.
+- A `restore` after `SSH_SOURCES` changed in `.env`, before a `reconfigure`, was refused half-way, at its
+  first unit whose firewall it would change, and could not be taken up.
+- `stop` and `start` after an `adopt` give back the SSH sources it gave: they were not recorded.
+- A box two units of its deployment could issue the same kit was given the last one's: the first in the
+  stack's order gives it. The other one was recorded as having given it, so its `remove` was refused and
+  `check` could fail on it; in such a record, one kit proven now passes `check`, and a `remove` of either
+  unit warns.
+- A shell's cloud and AWS variables never reach OpenTofu (`SCW_*`, `SCALEWAY_*`, `TRUENAS_*`,
+  `VSPHERE_*`, `AWS_*`), nor does `~/.config/scw/config.yaml`: `SCW_API_URL` sent the `.env`'s Scaleway
+  key to the address it named, and `AWS_SSE_CUSTOMER_KEY` or an AWS profile changed how states were
+  read and written.
 - The tool's own secrets a shell holds for `bootstrap` (`STATE_*`, `REGISTRY_PULL_PASSWORD`) reach no
-  program stowage-deploy runs: OpenTofu and its providers, `stowage`, `ssh`, `gpg`.
+  program stowage-deploy runs.
+- `doctor` said this machine admitted when `PUBLIC_ADDRESS` is `none` or its lookup finds nothing: it
+  says it was not checked.
+- The refusal of a looked up address that private `SSH_SOURCES` do not admit said to add it to them: on
+  a cloud on premise it names `PUBLIC_ADDRESS_<CLOUD>`, to set, first.
+- `--help` lists `unlock` and `version`.
 - The operator's OpenTofu CLI configuration (`~/.tofurc`) is never read, whatever the root's providers.
 - A refused `STATE_S3_ENDPOINT` or `TRUENAS_ENDPOINT` written without its scheme
   (`<key>:<secret>@<host>`) was shown whole, its secret in it: it is now `(not a URL)`.
 - An age identity put in `AGE_RECIPIENTS`, or in `AGE_IDENTITY_FILE` in place of its file's path, is
-  refused without being shown. Any other value of
-  `AGE_RECIPIENTS` that is no public key is named by its place.
+  refused without being shown; any other value of `AGE_RECIPIENTS` that is no public key is named by its
+  place.
 - `rekey --all` on a store listing no deployment (a `STATE_PREFIX` or a bucket mistyped) took
   `STATE_PASSPHRASE_OLD` out of `.env` and said the rotation was done: it is refused, naming the store
   read, and the old passphrase is kept.
-- A relative `STOWAGE_DEPLOY_HOME` with `STATE_STORE=local` had OpenTofu keep the states in the cache,
-  apart from the records: it is the working directory's, whatever directory OpenTofu runs in. An
-  operator who ran so moves each state back before any command: from
-  `<cache>/work/<copy>/<root>/<that relative directory>/.state/…` to the same path under
-  `<home>/.state/`; until then the unit is refused (next line).
-- A unit recorded as applied whose state is not in the store was planned again from nothing, beside the
-  machines it runs, and a `remove` dropped it unsaid: every command but `tf` is refused, naming the
-  state, until it is put back or an empty file there says it is lost. A `remove` an earlier version
-  stopped half-way is finished with that version before the upgrade: it deleted the states of the units
-  it destroyed and left them recorded as applied (after the upgrade, an empty file at each lets it end).
+- A unit whose state was missing from the store was planned again from nothing, beside the machines it
+  runs, and a `remove` dropped it unsaid: both are refused (above).
 - `bootstrap` takes a quoted `~/…` in `STATE_DIR` and `AGE_IDENTITY_FILE` as the home directory's, as do
-  `STOWAGE_DEPLOY_HOME` and `STOWAGE_DEPLOY_CACHE`, and names the store it read when it holds no sealed
-  files.
-- `bootstrap` refuses a `STATE_PREFIX` no `.env` may hold, as every other command does.
-
-### Added
-
-- Each archive has a build provenance attestation on GitHub, which names the commit and the workflow
-  run that built it: `gh attestation verify`, as SECURITY.md says.
+  `STOWAGE_DEPLOY_HOME` and `STOWAGE_DEPLOY_CACHE`; it refuses a `STATE_PREFIX` no `.env` may hold; and
+  it names the store it read when that holds no sealed files.
 
 ## [0.10.0] - 2026-12-26
 

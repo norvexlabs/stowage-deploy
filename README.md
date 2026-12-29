@@ -10,7 +10,7 @@ units make a deployment in a stack.
 **Status:** pre-1.0. Tested offline (real OpenTofu against fake boxes and fake signed releases),
 and run live on TrueNAS SCALE: the whole cycle below (states on the operator's machine), and
 deployments made fresh and made again from an imported backup set; not yet run on Scaleway or
-vSphere. What comes next: [TODO.md](TODO.md).
+vSphere, nor one deployment on two real clouds. What comes next: [TODO.md](TODO.md).
 
 ## The stack, end to end
 
@@ -43,7 +43,7 @@ On the operator's machine:
   install (`STOWAGE` in `.env` names another binary);
 - `ssh` (OpenSSH), and `gpg` and `gpgv` (GnuPG) for the OpenTofu providers a root needs from GitHub
   ([The provider mirror](docs/operations.md#the-provider-mirror));
-- a cloud: a Scaleway account, a TrueNAS SCALE host or a vCenter ([Clouds](docs/operations.md#clouds));
+- a cloud, or several: a Scaleway account, a TrueNAS SCALE host, a vCenter ([Clouds](docs/operations.md#clouds));
 - an S3-compatible store for the states, records and backups, whatever the cloud
   ([Store](docs/operations.md#store)); or `STATE_STORE=local` to keep them on this machine;
 - from the product's vendor: the registry prefix, a pull account, the release public key (or its release
@@ -87,6 +87,9 @@ stowage-deploy check acme
 stowage-deploy backup acme
 ```
 
+One component on premise and another at a cloud, in one deployment, shown whole: [One deployment on
+two clouds](docs/guide.md#one-deployment-on-two-clouds).
+
 ## Commands
 
 Each command is described in [operations.md](docs/operations.md#commands).
@@ -115,11 +118,11 @@ Each command is described in [operations.md](docs/operations.md#commands).
 
 | Document | What it holds |
 |---|---|
-| [docs/guide.md](docs/guide.md) | the operator's guide: first steps, daily backups, disaster recovery, upgrades, disconnected sites |
+| [docs/guide.md](docs/guide.md) | the operator's guide: first steps, one deployment on two clouds, daily backups, disaster recovery, upgrades, disconnected sites |
 | [docs/operations.md](docs/operations.md) | the commands, handoffs, the provider mirror, the store, the clouds, the operator's directory, releases and pins |
-| [docs/contract.md](docs/contract.md) | what a product's root module must do to be run as a unit |
+| [docs/contract.md](docs/contract.md) | what a product's root module must do to be run as a unit, on one cloud or several |
 | [docs/descriptor.md](docs/descriptor.md) | a product's `stowage-deploy.yaml` |
-| [docs/stack.md](docs/stack.md) | an operator's stack: units, wiring, order, a unit's stack IPv6 |
+| [docs/stack.md](docs/stack.md) | an operator's stack: units, each one's cloud and location, wiring, order, a unit's stack IPv6 |
 | [docs/DESIGN.md](docs/DESIGN.md) | for contributors: the layers, the decisions and why |
 | [CHANGELOG.md](CHANGELOG.md) | the releases |
 

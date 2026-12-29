@@ -7,8 +7,12 @@ here (CLAUDE.md); a done item is deleted.
 
 - **Proven on a cloud.** Every command runs for real on a test deployment (TrueNAS SCALE, then
   Scaleway for reserved IPv4/IPv6 kept through `-replace`, the security group, the published and
-  registered images), each live step asked first; until then the README says "not yet proven on a
-  cloud". Needs a product whose release ships its OpenTofu package.
+  registered images), each live step asked first; until then the README says what was
+  not run. Needs a product whose release ships its OpenTofu package.
+- **One deployment on two real clouds**: the guide's example (one component on vSphere, one on
+  Scaleway, one store) made, checked, backed up, upgraded, stopped, restored and removed, each live step
+  asked first. Until then the README, the guide and operations.md say it is not proven. Needs a vCenter,
+  a Scaleway account, and two products (or one) with a root on each.
 - **Provider:** `ctl_path` guaranteed to be this machine's after a refresh (or given by a data
   source), as the live run shows.
 
@@ -19,16 +23,6 @@ here (CLAUDE.md); a done item is deleted.
 
 - **The demo GIF** (`docs/img/demo.gif`) shows `release`, now `pin`: `docs/demo/record.sh` records
   it again on a throwaway TrueNAS VM (a live run, asked first).
-
-## Must
-
-- **One deployment on several clouds**: a cloud per unit, not per deployment, so one deployment
-  runs one product on vSphere (ESX) and another on Scaleway, their handoffs wired as today. To
-  settle: the stack names a unit's cloud and location (the deployment's as the default); `.env`
-  holds the keys of every cloud a stack names; the record's `cloud` and `location` moved per unit,
-  with the record's format raised and an older record read; `PROVIDER`'s check per unit; `remove`,
-  `restore`, `backup`, `upgrade`, `credentials` and `adopt` across clouds; a box reaching another
-  cloud's box for a handoff (`SSH_SOURCES`, `PUBLIC_ADDRESS` per cloud).
 
 ## Later
 

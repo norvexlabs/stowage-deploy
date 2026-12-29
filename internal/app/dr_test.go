@@ -458,7 +458,7 @@ func TestReleaseAndUpgrade(t *testing.T) {
 	}
 	pinNow := mustRead(t, model.PinPath(fl.home, "alpha"))
 	writeFile(t, model.PinPath(fl.home, "alpha"), strings.Replace(pinNow, "VERSION=2026.12.4", "VERSION=2026.12.2", 1))
-	if err := fl.a.upgradeOne(ctx, "acme", UpgradeOpts{Product: "alpha"}); err == nil || !strings.Contains(err.Error(), "2026.12.2 on stable is no upgrade of 2026.12.4 revision 1, the release it runs") {
+	if err := fl.a.upgradeOne(ctx, "acme", UpgradeOpts{Product: "alpha"}, fl.a.newPreflight()); err == nil || !strings.Contains(err.Error(), "2026.12.2 on stable is no upgrade of 2026.12.4 revision 1, the release it runs") {
 		t.Fatalf("got %v", err)
 	}
 	if after, _ := fl.a.Store.List(ctx, fl.a.Layout.Backups("acme")); len(after) != len(sets) || mustMarshal(t, fl.dep("acme")) != before {
@@ -791,7 +791,7 @@ func TestAnUpgradeNeedsTheNewReleaseAlone(t *testing.T) {
 	fl.rel.mu.Lock()
 	delete(fl.rel.published, "alpha 2026.12.3") // the registry no longer gives it
 	fl.rel.mu.Unlock()
-	if err := fl.a.upgradeOne(ctx, "acme", UpgradeOpts{Product: "alpha", NoBackup: true}); err != nil {
+	if err := fl.a.upgradeOne(ctx, "acme", UpgradeOpts{Product: "alpha", NoBackup: true}, fl.a.newPreflight()); err != nil {
 		t.Fatal(err)
 	}
 	if v := fl.dep("acme").Units["hub"].Pin.Version; v != "2026.12.4" {
@@ -881,7 +881,7 @@ func TestAStackIPv6ChangedOnceMadeIsRefusedAndARemoveGivesTheRecordedOne(t *test
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ stack, want string }{
-		{"false", "is false, and the unit's boxes were made with it true: a box reads it once, when it is made; set it back to true, or make the boxes again with it: stowage-deploy remove acme, then stowage-deploy create acme --stack staged [options]"},
+		{"false", "is false, and the unit's boxes were made with it true: a box reads it once, when it is made; set it back to true (to make the boxes again with it: docs/stack.md, To make a unit again)"},
 		{"", "is left out, and the unit's boxes were made with it true"},
 	} {
 		fl.stackIPv6(c.stack, "")
@@ -929,7 +929,7 @@ func TestAStackIPv6AddedToAUnitMadeWithoutIsRefused(t *testing.T) {
 		t.Fatalf("stack_ipv6 not recorded left out: %v %v", v, ok)
 	}
 	fl.stackIPv6("true", "")
-	want := "acme/base: units.base.stack_ipv6 in stacks/staged.yaml is true, and the unit's boxes were made with it left out: a box reads it once, when it is made; take it out of the stack, or make the boxes again"
+	want := "acme/base: units.base.stack_ipv6 in stacks/staged.yaml is true, and the unit's boxes were made with it left out: a box reads it once, when it is made; take it out of the stack (to make the boxes again with it: docs/stack.md, To make a unit again)"
 	if err := fl.a.Power(ctx, "acme", "off"); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("stop: %v", err)
 	}
@@ -979,14 +979,14 @@ func TestAStackIPv6ChangeRefusesTheRunBeforeAnyUnitIsApplied(t *testing.T) {
 		l, _ := filepath.Glob(filepath.Join(fl.a.Cache, "logs", "*-acme-base-*.log"))
 		return len(l)
 	}
-	want := "acme/relay.r1: units.relay.stack_ipv6 in stacks/staged.yaml is false, and the unit's boxes were made with it true: a box reads it once, when it is made; set it back to true, or make the boxes again with it: stowage-deploy remove acme relay r1, then stowage-deploy add acme relay r1 [options]"
+	want := "acme/relay.r1: units.relay.stack_ipv6 in stacks/staged.yaml is false, and the unit's boxes were made with it true: a box reads it once, when it is made; set it back to true (to make the boxes again with it: docs/stack.md, To make a unit again)"
 	commands := []struct {
 		name string
 		run  func() error
 	}{
 		{"reconfigure", func() error { return fl.a.Reconfigure(ctx, "acme", Given{"labels": {"zone=l-q"}}) }},
 		{"credentials", func() error { return fl.a.Credentials(ctx, []string{"acme"}, false) }},
-		{"upgrade", func() error { return fl.a.upgradeOne(ctx, "acme", UpgradeOpts{NoBackup: true}) }},
+		{"upgrade", func() error { return fl.a.upgradeOne(ctx, "acme", UpgradeOpts{NoBackup: true}, fl.a.newPreflight()) }},
 		{"restore", func() error { return fl.a.Restore(ctx, "acme", RestoreOpts{}) }},
 		{"create taken up", func() error { return fl.createStaged("acme", nil) }},
 		{"add", func() error { return fl.a.Add(ctx, "acme", "relay", "r2", CreateOpts{}) }},
@@ -1068,7 +1068,7 @@ func TestAnUpgradeToARootWithoutStackIPv6IsRefusedBeforeAnything(t *testing.T) {
 	writeFile(t, root, strings.Replace(tf, decl, "", 1))
 	before := mustMarshal(t, fl.dep("acme"))
 	sets, _ := fl.a.Store.List(ctx, fl.a.Layout.Backups("acme"))
-	err = fl.a.upgradeOne(ctx, "acme", UpgradeOpts{})
+	err = fl.a.upgradeOne(ctx, "acme", UpgradeOpts{}, fl.a.newPreflight())
 	if err == nil || !strings.Contains(err.Error(), "acme/relay.r1: its boxes were made with stack_ipv6 true (units.relay.stack_ipv6 of stacks/staged.yaml), and the root of alpha on "+localtest.Name+" declares no stack_ipv6 (its release cannot take it): pin a release whose root declares it") {
 		t.Fatalf("got %v", err)
 	}
@@ -1223,7 +1223,7 @@ func TestAnOptionalUnitsStackIPv6HintIsTheRemovesThatWork(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(fl.home, "stacks", "chain.yaml"), strings.Replace(mustRead(t, filepath.Join(fl.home, "stacks", "chain.yaml")), "stack_ipv6: true", "stack_ipv6: false", 1))
 	err := fl.a.Reconfigure(ctx, "acme", nil)
-	if err == nil || !strings.Contains(err.Error(), "or make the boxes again with it: stowage-deploy remove acme relay r1, then stowage-deploy remove acme hub, then stowage-deploy add acme hub [options], then stowage-deploy add acme relay r1 [options]") {
+	if err == nil || !strings.Contains(err.Error(), "(to make the boxes again with it: docs/stack.md, To make a unit again)") {
 		t.Fatalf("got %v", err)
 	}
 	if err := fl.a.Remove(ctx, "acme", "hub", ""); err == nil || !strings.Contains(err.Error(), "acme: relay is wired to hub (or after it): remove acme relay r1 first") {

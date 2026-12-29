@@ -72,6 +72,7 @@ func (a *App) Check(ctx context.Context, slug string) ([]CheckLine, error) {
 		return nil, err
 	}
 	var lines []CheckLine
+	proven, alike := map[string]bool{}, map[int]string{} // of the kits recorded from two units, by the box's entry, by line
 	add := func(v, f string, args ...any) { lines = append(lines, CheckLine{v, fmt.Sprintf(f, args...)}) }
 	dial := a.Dial
 	if dial == nil {
@@ -156,6 +157,15 @@ func (a *App) Check(ctx context.Context, slug string) ([]CheckLine, error) {
 			if !dep.IsTaken(ref, hname) {
 				continue
 			}
+			// Recorded with another unit's for one entry (before 0.11.0), whichever gave it: that one
+			// may be the kit the box took.
+			shared := ""
+			if to, err := r.targetOf(o, h); err == nil && h.Mode == "install" {
+				other, err := r.issuer(to, ref, hname, h)
+				if err == nil && other != nil {
+					shared = to.String() + " " + h.KitVar + " " + instanceOf(hname, h)
+				}
+			}
 			fb := boxes[h.From]
 			d, err := r.describeOf(fb)
 			if err != nil {
@@ -178,11 +188,21 @@ func (a *App) Check(ctx context.Context, slug string) ([]CheckLine, error) {
 				add("SKIPPED", "%s: kit %s %s: unknown (%v)", ref, hname, inst, err)
 			case res.Code == 0:
 				add("ok", "%s: kit %s %s: proven", ref, hname, inst)
+				proven[shared] = true
+			case res.Code == 1 && shared != "":
+				add("FAIL", "%s: kit %s %s: not proven", ref, hname, inst)
+				alike[len(lines)-1] = shared
 			case res.Code == 1:
 				add("FAIL", "%s: kit %s %s: not proven", ref, hname, inst)
 			default:
 				add("SKIPPED", "%s: kit %s %s: unknown (exit %d)", ref, hname, inst, res.Code)
 			}
+		}
+	}
+	for i, entry := range alike {
+		if proven[entry] {
+			lines[i].Verdict = "SKIPPED"
+			lines[i].What += ", and another unit's is: the record gives both, whichever the box took"
 		}
 	}
 	for _, l := range lines {

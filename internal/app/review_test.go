@@ -226,7 +226,7 @@ func TestRemoveCleansByResourceNameAndTakesItsOperatorFiles(t *testing.T) {
 	if err := fl.a.Remove(ctx, "acme", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(fl.a.P.(*localtest.Local).Cleaned, ","); got != "acme-r1,acme" {
+	if got := strings.Join(fl.a.clouds[localtest.Name].(*localtest.Local).Cleaned, ","); got != "acme-r1,acme" {
 		t.Fatalf("cleaned %s", got)
 	}
 	join := filepath.Join(fl.home, "secrets", "acme.join")

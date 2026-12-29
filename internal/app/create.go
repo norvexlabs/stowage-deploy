@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/norvexlabs/stowage-deploy/internal/backup"
-	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
@@ -27,7 +27,8 @@ type CreateOpts struct {
 	Template string
 	// With is the optional units made too.
 	With []string
-	// Location is where the units are made (none: the cloud's default).
+	// Location is where the new units on PROVIDER's cloud are made that the stack gives no location
+	// (none: newPlaces).
 	Location string
 	// Options is the create options given.
 	Options Given
@@ -100,16 +101,7 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 		return err
 	}
 	if !resume {
-		loc := o.Location
-		if loc == "" {
-			loc = a.P.DefaultLocation()
-		}
-		if err := a.P.CheckLocation(loc); err != nil {
-			return err
-		}
-		dep = &model.Deployment{Format: model.RecordFormat, Slug: slug, Stack: stackName, Cloud: a.P.Name(), Location: loc, Units: map[string]*model.Unit{}}
-	} else if o.Location != "" && o.Location != dep.Location {
-		return fmt.Errorf("%s was begun in %s: remove it to make it elsewhere", slug, dep.Location)
+		dep = &model.Deployment{Slug: slug, Stack: stackName, Units: map[string]*model.Unit{}}
 	}
 	with := map[string]bool{}
 	for _, u := range o.With {
@@ -139,7 +131,10 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 	sort.Slice(refs, func(i, j int) bool { return refs[i].String() < refs[j].String() })
 	r := a.newRun(ctx, dep, stack)
 	r.resume = resume
-	if err := r.stackIPv6Kept(); err != nil {
+	if err := r.follow(); err != nil {
+		return err
+	}
+	if err := r.kept(); err != nil {
 		return err
 	}
 	var check func(*Opened) error
@@ -173,7 +168,7 @@ func (a *App) Create(ctx context.Context, slug string, o CreateOpts) error {
 			return err
 		}
 	}
-	if err := a.preflight(ctx); err != nil {
+	if err := r.onConverge(); err != nil {
 		return err
 	}
 	// The operator files after every check: a create its checks refuse leaves none.
@@ -262,7 +257,11 @@ func (a *App) fromSet(r *run, set *backup.Set, refs []model.Ref, boxes map[strin
 		}
 		r.extra[k]["secrets_export"] = unit.Value{V: exportsOf(boxes[k]), Secret: true, Required: true}
 	}
-	for _, from := range refs {
+	order, err := r.refs(false) // the first in order gives a kit two would (issuer)
+	if err != nil {
+		return err
+	}
+	for _, from := range order {
 		o, err := r.open(from)
 		if err != nil {
 			return err
@@ -282,7 +281,13 @@ func (a *App) fromSet(r *run, set *backup.Set, refs []model.Ref, boxes map[strin
 			}
 			switch {
 			case inSet(to, h.To) && inSet(from, h.From):
-				dep.MarkTaken(from, name)
+				first, err := r.issuer(to, from, name, h)
+				if err != nil {
+					return err
+				}
+				if first == nil {
+					dep.MarkTaken(from, name)
+				}
 			case inSet(to, h.To):
 				return fmt.Errorf("%s: set %s holds box %s of %s, and not box %s of %s, whose kit it took (handoff %s): a box made from its export takes no new kit (contract rule 8); a set holds both", dep.Slug, set.Time, h.To, to, h.From, from, name)
 			}
@@ -334,6 +339,9 @@ func (r *run) madeAsTheSet(ref model.Ref) func(*unit.Planned) error {
 // Add adds an optional unit, or an instance of a repeated one, to a deployment that exists; the
 // units wired from it are applied again.
 func (a *App) Add(ctx context.Context, slug, unitName, instance string, o CreateOpts) error {
+	if o.Stack != "" || len(o.With) > 0 || o.FromSet != "" {
+		return fmt.Errorf("add makes the one unit it names, of the deployment's own stack: --stack, --with and --from-set are create's")
+	}
 	release, err := a.lock(ctx, slug, "add")
 	if err != nil {
 		return err
@@ -374,7 +382,10 @@ func (a *App) Add(ctx context.Context, slug, unitName, instance string, o Create
 	}
 	r := a.newRun(ctx, dep, stack)
 	r.resume = true // the deployment's own operator files are its
-	if err := r.stackIPv6Kept(); err != nil {
+	if err := r.follow(); err != nil {
+		return err
+	}
+	if err := r.kept(); err != nil {
 		return err
 	}
 	defer r.close()
@@ -383,7 +394,14 @@ func (a *App) Add(ctx context.Context, slug, unitName, instance string, o Create
 	if err != nil {
 		return err
 	}
-	if err := a.preflight(ctx); err != nil {
+	// Its consumers take what it gives.
+	var wired []model.Ref
+	for _, ref := range dep.Refs() {
+		if ref.Unit != unitName && slices.Contains(stack.Needs(ref.Unit), unitName) {
+			wired = append(wired, ref)
+		}
+	}
+	if err := r.onConverge(wired...); err != nil {
 		return err
 	}
 	// The operator files after every check: an add its checks refuse leaves none.
@@ -396,17 +414,14 @@ func (a *App) Add(ctx context.Context, slug, unitName, instance string, o Create
 	if err := r.converge(); err != nil {
 		return fmt.Errorf("%w — not added whole: run the same add again, or remove it", err)
 	}
-	// Its consumers take what it gives.
 	refs, err := r.refs(false)
 	if err != nil {
 		return err
 	}
 	for _, ref := range refs {
-		for _, n := range stack.Needs(ref.Unit) {
-			if n == unitName && ref.Unit != unitName {
-				if err := r.apply(ref, "wired from "+unitName); err != nil {
-					return err
-				}
+		if slices.Contains(wired, ref) {
+			if err := r.apply(ref, "wired from "+unitName); err != nil {
+				return err
 			}
 		}
 	}
@@ -415,11 +430,91 @@ func (a *App) Add(ctx context.Context, slug, unitName, instance string, o Create
 	return nil
 }
 
-// prepare puts units' states (refs) in the record if they are not, each at its product's pin (or
-// the one pins gives it), opens each (check, when given, refuses one before its options are asked),
-// resolves the options given for each, and keeps this run's secret values.
+// onConverge has the run apply what converge does (converges) and also, once its units are prepared,
+// and checks every cloud they are on: what the run needs is refused before it records anything.
+func (r *run) onConverge(also ...model.Ref) error {
+	refs, err := r.converges()
+	if err != nil {
+		return err
+	}
+	refs = append(refs, also...)
+	if err := r.on(refs...); err != nil {
+		return err
+	}
+	if err := r.preflight(); err != nil {
+		return err
+	}
+	return r.givable(refs...)
+}
+
+// place puts each of refs the record does not hold in it, where newPlaces says, at its product's pin
+// (or the one pins gives it), and one begun and never made whole where newPlaces says now: every
+// cloud, location and root checked before the record is written.
+func (r *run) place(refs []model.Ref, pins map[string]*model.Pin, o CreateOpts) error {
+	a, dep, stack := r.a, r.dep, r.stack
+	for _, ref := range refs {
+		if rec, su := dep.Units[ref.Unit], stack.Units[ref.Unit]; rec != nil && rec.Product != su.Product {
+			return fmt.Errorf("%s: unit %s is of %s; stack %s says %s", dep.Slug, ref.Unit, rec.Product, stack.Stack, su.Product)
+		}
+	}
+	places, err := r.newPlaces(refs, o.Location)
+	if err != nil {
+		return err
+	}
+	insts := map[model.Ref]*model.Instance{}
+	var errs []error
+	for _, ref := range refs {
+		at, ok := places[ref]
+		if !ok {
+			continue
+		}
+		su := stack.Units[ref.Unit]
+		inst, _ := dep.Get(ref)
+		if inst == nil {
+			pin := pins[ref.String()]
+			if pin == nil {
+				if pin, err = model.ReadPin(a.Home, su.Product); err != nil {
+					return err
+				}
+			}
+			inst = &model.Instance{Pin: pin, Settings: map[string]any{"power": "on"}, Dev: o.Dev[su.Product]}
+		}
+		inst.Cloud, inst.Location = at.cloud, at.location
+		_, d, err := a.productAt(r.ctx, su.Product, inst)
+		if err != nil {
+			return err
+		}
+		if _, err := d.Root(at.cloud, su.Root); err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s, on %s: %w", dep.Slug, ref, at.cloud, err))
+		}
+		insts[ref] = inst
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	for ref, inst := range insts {
+		rec := dep.Units[ref.Unit]
+		if rec == nil {
+			rec = &model.Unit{Product: stack.Units[ref.Unit].Product}
+			dep.Units[ref.Unit] = rec
+		}
+		if !stack.Units[ref.Unit].Repeated {
+			rec.Instance = inst
+			continue
+		}
+		if rec.Instances == nil {
+			rec.Instances = map[string]*model.Instance{}
+		}
+		rec.Instances[ref.Name] = inst
+	}
+	return nil
+}
+
+// prepare puts units' states (refs) in the record if they are not (place), checks this machine's
+// access to the clouds the run applies on, opens each (check, when given, refuses one), then
+// resolves the options given for each and keeps this run's secret values.
 func (a *App) prepare(r *run, refs []model.Ref, pins map[string]*model.Pin, o CreateOpts, check func(*Opened) error) ([]*resolved, error) {
-	dep, stack := r.dep, r.stack
+	dep := r.dep
 	given, inArgs, err := splitInputs(o.Options)
 	if err != nil {
 		return nil, err
@@ -430,36 +525,13 @@ func (a *App) prepare(r *run, refs []model.Ref, pins map[string]*model.Pin, o Cr
 	made := map[string]bool{}
 	tpls := map[*Opened]model.Template{}
 	tplFound := o.Template == ""
+	if err := r.place(refs, pins, o); err != nil {
+		return nil, err
+	}
+	if err := r.preflight(); err != nil {
+		return nil, err
+	}
 	for _, ref := range refs {
-		u := ref.Unit
-		su := stack.Units[u]
-		rec := dep.Units[u]
-		if rec != nil && rec.Product != su.Product {
-			return nil, fmt.Errorf("%s: unit %s is of %s; stack %s says %s", dep.Slug, u, rec.Product, stack.Stack, su.Product)
-		}
-		inst, _ := dep.Get(ref)
-		if inst == nil {
-			pin := pins[ref.String()]
-			if pin == nil {
-				var err error
-				if pin, err = model.ReadPin(a.Home, su.Product); err != nil {
-					return nil, err
-				}
-			}
-			inst = &model.Instance{Pin: pin, Settings: map[string]any{"power": "on"}, Dev: o.Dev[su.Product]}
-			if rec == nil {
-				rec = &model.Unit{Product: su.Product}
-				dep.Units[u] = rec
-			}
-			if su.Repeated {
-				if rec.Instances == nil {
-					rec.Instances = map[string]*model.Instance{}
-				}
-				rec.Instances[ref.Name] = inst
-			} else {
-				rec.Instance = inst
-			}
-		}
 		un, err := r.open(ref)
 		if err != nil {
 			return nil, err
@@ -469,10 +541,14 @@ func (a *App) prepare(r *run, refs []model.Ref, pins map[string]*model.Pin, o Cr
 				return nil, err
 			}
 		}
-		if _, err := a.keysOf(un); err != nil {
-			return nil, err
-		}
 		units = append(units, un)
+	}
+	making := slices.DeleteFunc(slices.Clone(refs), func(ref model.Ref) bool { i, _ := dep.Get(ref); return i.Applied })
+	if err := r.givable(making...); err != nil { // before an option is asked
+		return nil, err
+	}
+	for i, ref := range refs {
+		un, inst := units[i], units[i].Instance
 		var tpl model.Template
 		if o.Template != "" {
 			if t, ok := un.Descriptor.Templates[o.Template]; ok {
@@ -613,46 +689,6 @@ func (a *App) onlyStack() (string, error) {
 		return "", fmt.Errorf("--stack: %d stacks in %s", len(files), filepath.Join(a.Home, "stacks"))
 	}
 	return strings.TrimSuffix(filepath.Base(files[0]), ".yaml"), nil
-}
-
-// preflight refuses an apply from an address SSH_SOURCES does not admit: this machine's, as .env's
-// PUBLIC_ADDRESS gives it. Unset, it is refused (an apply could shut this machine out unseen); none
-// checks nothing; a lookup that finds nothing is warned of.
-func (a *App) preflight(ctx context.Context) error {
-	src := env.List(a.Env.Get("SSH_SOURCES"))
-	if err := ValidSSHSources(src); err != nil {
-		return err
-	}
-	here, why, err := a.publicAddress(ctx)
-	if err != nil {
-		return err
-	}
-	if here == "" {
-		ui.Warn("%s: SSH_SOURCES not checked against this machine's address", why)
-		return nil
-	}
-	return SSHPreflight(here, src)
-}
-
-// publicAddress is this machine's address as .env's PUBLIC_ADDRESS gives it: the address written,
-// or with lookup the one asked of the Internet; "" and why when it is not checked (none, or a
-// lookup that found nothing). Unset is refused, naming the three.
-func (a *App) publicAddress(ctx context.Context) (string, string, error) {
-	switch v := a.Env.Get("PUBLIC_ADDRESS"); v {
-	case "":
-		return "", "", fmt.Errorf("PUBLIC_ADDRESS is not set in .env: an apply gives SSH_SOURCES to the boxes and could shut this machine out of them. Set it to this machine's address as the boxes see it (203.0.113.4), to lookup (asked of https://1.1.1.1/cdn-cgi/trace at each apply), or to none (not checked)")
-	case "none":
-		return "", "PUBLIC_ADDRESS=none", nil
-	case "lookup":
-		if a.Here != nil {
-			if h := a.Here(ctx); h != "" {
-				return h, "", nil
-			}
-		}
-		return "", "this machine's address could not be looked up (PUBLIC_ADDRESS=lookup)", nil
-	default:
-		return v, "", nil
-	}
 }
 
 // keys is the operator's keys in the store.

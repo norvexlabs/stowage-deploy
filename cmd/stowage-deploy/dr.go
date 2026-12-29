@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -145,17 +146,27 @@ func drCmds(ctx context.Context) []*cobra.Command {
 			},
 		},
 		{
-			Use: "init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C]", Short: "a new operator's directory: the release keys, the first pin, .env with every key explained, the product's stacks", DisableFlagParsing: true,
+			Use: "init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C[,C]…]", Short: "a new operator's directory: the release keys, the first pin, .env with every key explained, the product's stacks", DisableFlagParsing: true,
+			Long: "--cloud: the clouds .env gets the keys of, separated by commas, of scaleway (the default), truenas\n" +
+				"and vsphere. The first is PROVIDER, the cloud of a unit whose stack names none; each other one has\n" +
+				"its own SSH_SOURCES_<CLOUD> and PUBLIC_ADDRESS_<CLOUD> beside its keys.",
 			RunE: func(_ *cobra.Command, in []string) error {
 				p, err := parseArgs(in, nil, nil)
 				if err != nil {
 					return err
 				}
 				var o app.InitOpts
+				if len(p.flags["cloud"]) > 0 {
+					v, err := p.take("cloud")
+					if err != nil {
+						return err
+					}
+					o.Clouds = strings.Split(v, ",") // an empty name is Init's to refuse
+				}
 				for _, f := range []struct {
 					name string
 					to   *string
-				}{{"from", &o.From}, {"channel", &o.Channel}, {"version", &o.Version}, {"cloud", &o.Cloud}} {
+				}{{"from", &o.From}, {"channel", &o.Channel}, {"version", &o.Version}} {
 					if *f.to, err = p.take(f.name); err != nil {
 						return err
 					}
@@ -163,7 +174,7 @@ func drCmds(ctx context.Context) []*cobra.Command {
 				o.Keys = p.flags["key"]
 				delete(p.flags, "key")
 				if len(p.pos) != 1 || len(p.flags) > 0 || o.From == "" {
-					return fmt.Errorf("usage: stowage-deploy init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C]")
+					return fmt.Errorf("usage: stowage-deploy init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C[,C]…]")
 				}
 				h := home()
 				user, _ := os.UserHomeDir()
@@ -173,7 +184,7 @@ func drCmds(ctx context.Context) []*cobra.Command {
 		{
 			Use: "doctor", Short: "checks the operator's directory before anything is made: each failure with its fix", Args: cobra.NoArgs,
 			RunE: func(*cobra.Command, []string) error {
-				return doctor(ctx, app.DoctorOpts{Releases: true, Pins: true}, false)
+				return doctor(ctx, app.DoctorOpts{Releases: true, Pins: true, Clouds: true}, false)
 			},
 		},
 		{

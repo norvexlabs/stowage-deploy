@@ -10,10 +10,11 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
-
-	"github.com/norvexlabs/stowage-deploy/internal/identity"
 )
 
 var (
@@ -105,47 +106,33 @@ func decodeYAML(name string, data []byte, v any) error {
 	return nil
 }
 
-// RecordFormat is the format of deployment.json and of a backup set's set.json. Format 1 recorded
-// releases by a git repository and tag.
-const RecordFormat = 2
-
-// workflowFormat is RecordFormat's, a pin of it signed by a release workflow, which a
-// stowage-deploy before 0.10.0 cannot read: written only then, so such a one reads every other
-// record, and names the upgrade for this one.
-const workflowFormat = 3
-
-// FormatOf is the format a record holding pins is written in.
-func FormatOf(pins ...*Pin) int {
-	for _, p := range pins {
-		if p != nil && identity.IsWorkflow(p.SignedBy) {
-			return workflowFormat
-		}
-	}
-	return RecordFormat
-}
-
-// checkFormat refuses a record (deployment.json, set.json) of another format, before its fields
-// are read strictly: an older one is named for what it is.
-func checkFormat(name string, data []byte) error {
+// CheckFormat is the format of a record (deployment.json, set.json), refused when it is none of
+// reads (ascending), before its fields are read strictly: an older or a newer one is named for what
+// it is. Each kind of record has its own formats: the reader gives them.
+func CheckFormat(name string, data []byte, reads ...int) (int, error) {
 	var f struct {
 		Format int `json:"format"`
 	}
 	if err := json.Unmarshal(data, &f); err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+		return 0, fmt.Errorf("%s: %w", name, err)
 	}
-	switch {
-	case f.Format == RecordFormat || f.Format == workflowFormat:
-		return nil
-	case f.Format == 1:
-		return fmt.Errorf("%s: format 1, recorded when releases came from a git repository: this stowage-deploy reads formats %d and %d (a deployment: made again; a backup set: restore it with the stowage-deploy that wrote it, upgrade, then back up)", name, RecordFormat, workflowFormat)
-	case f.Format > workflowFormat:
-		return fmt.Errorf("%s: format %d, newer than this stowage-deploy's %d: upgrade stowage-deploy", name, f.Format, workflowFormat)
+	if slices.Contains(reads, f.Format) {
+		return f.Format, nil
 	}
-	return fmt.Errorf("%s: format %d, this stowage-deploy reads formats %d and %d", name, f.Format, RecordFormat, workflowFormat)
+	last := reads[len(reads)-1]
+	if f.Format > last {
+		return 0, fmt.Errorf("%s: format %d, newer than this stowage-deploy's %d: upgrade stowage-deploy", name, f.Format, last)
+	}
+	var words []string
+	for _, r := range reads[:len(reads)-1] {
+		words = append(words, strconv.Itoa(r))
+	}
+	formats := fmt.Sprintf("%s and %d", strings.Join(words, ", "), last)
+	if f.Format == 1 {
+		return 0, fmt.Errorf("%s: format 1, recorded when releases came from a git repository: this stowage-deploy reads formats %s (a deployment: made again; a backup set: restore it with the stowage-deploy that wrote it, upgrade, then back up)", name, formats)
+	}
+	return 0, fmt.Errorf("%s: format %d, this stowage-deploy reads formats %s", name, f.Format, formats)
 }
-
-// CheckFormat is checkFormat for the records another package reads (set.json).
-func CheckFormat(name string, data []byte) error { return checkFormat(name, data) }
 
 // decodeJSON reads one JSON value into v, refusing an unknown key or anything after it.
 func decodeJSON(name string, data []byte, v any) error {

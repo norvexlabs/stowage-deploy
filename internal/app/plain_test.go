@@ -27,9 +27,15 @@ func TestThePlainCheckAndChangelogAreTheGolden(t *testing.T) {
 	os.Stdout = stdout
 	w.Close()
 	b.Write(<-done)
-	path := filepath.Join("testdata", "plain.golden")
+	golden(t, "plain.golden", b.String())
+}
+
+// golden compares got with testdata/name, rewritten under -update.
+func golden(t *testing.T, name, got string) {
+	t.Helper()
+	path := filepath.Join("testdata", name)
 	if *updateGolden {
-		if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -37,7 +43,7 @@ func TestThePlainCheckAndChangelogAreTheGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.String() != string(want) {
-		t.Fatalf("plain output differs from %s (-update only for a deliberate change):\n%s", path, b.String())
+	if got != string(want) {
+		t.Fatalf("plain output differs from %s (-update only for a deliberate change):\n%s", path, got)
 	}
 }

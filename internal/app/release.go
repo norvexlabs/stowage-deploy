@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/norvexlabs/stowage-deploy/internal/remote"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -91,9 +92,14 @@ func (a *App) Pin(ctx context.Context, product, version string, o PinOpts) error
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	// The providers of every cloud the product may run on here; in a directory init makes, the first
+	// run mirrors its root's.
+	clouds, err := a.cloudsOf(ctx, product)
+	if err != nil {
+		ui.Warn("not read for the clouds %s may run on, whose providers the first run there mirrors: %v", product, err)
+	}
 	for _, k := range keys {
-		// No cloud opened (init): the first run mirrors its root's providers.
-		if c, _, _ := strings.Cut(k, "/"); a.P != nil && c == a.P.Name() {
+		if c, _, _ := strings.Cut(k, "/"); slices.Contains(clouds, c) {
 			if err := a.ensureProviders(ctx, dir, d.Roots[k]); err != nil {
 				return err
 			}
@@ -122,14 +128,12 @@ func (a *App) Upgrade(ctx context.Context, slugs []string, o UpgradeOpts) error 
 	if err != nil {
 		return err
 	}
-	if err := a.preflight(ctx); err != nil {
-		return err
-	}
-	return each(slugs, "upgraded", func(slug string) error { return a.upgradeOne(ctx, slug, o) })
+	pre := a.newPreflight()
+	return each(slugs, "upgraded", func(slug string) error { return a.upgradeOne(ctx, slug, o, pre) })
 }
 
 // upgradeOne is Upgrade of one deployment.
-func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error {
+func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts, pre *preflight) error {
 	release, err := a.lock(ctx, slug, "upgrade")
 	if err != nil {
 		return err
@@ -148,7 +152,8 @@ func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error 
 	}
 	r := a.newRun(ctx, dep, stack)
 	defer r.close()
-	if err := r.stackIPv6Kept(); err != nil {
+	r.pre = pre
+	if err := r.kept(); err != nil {
 		return err
 	}
 	refs, err := r.refs(false)
@@ -175,6 +180,12 @@ func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error 
 		ui.Ok("%s: at its pins already", slug)
 		return nil
 	}
+	if err := r.on(moving...); err != nil {
+		return err
+	}
+	if err := r.preflight(); err != nil {
+		return err
+	}
 	// Each made box's installer says whether its pin comes after the release it runs (the
 	// release scheme's order is Stowage's): never back, before anything is backed up or planned.
 	// Each unit is opened at its new pin to read its state, in a copy of the record: the record
@@ -193,6 +204,7 @@ func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error 
 	}
 	cr := a.newRun(ctx, cp, stack)
 	defer cr.close()
+	cr.clouds = r.clouds
 	// What the new pins' descriptors refuse, before any box is asked.
 	for _, ref := range moving {
 		un, err := cr.open(ref)
@@ -205,9 +217,9 @@ func (a *App) upgradeOne(ctx context.Context, slug string, o UpgradeOpts) error 
 		if err := stackIPv6Root(un); err != nil {
 			return err
 		}
-		if _, err := a.keysOf(un); err != nil {
-			return err
-		}
+	}
+	if err := cr.givable(moving...); err != nil {
+		return err
 	}
 	for _, ref := range moving {
 		if _, err := a.orderChecked(cr, slug, ref, pins[dep.Units[ref.Unit].Product]); err != nil {
@@ -394,7 +406,15 @@ func (a *App) Adopt(ctx context.Context, slug string, drop []string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.preflight(ctx); err != nil {
+	r := a.newRun(ctx, dep, stack)
+	defer r.close()
+	if err := r.kept(); err != nil {
+		return err
+	}
+	if err := r.on(dep.Carried()...); err != nil {
+		return err
+	}
+	if err := r.preflight(); err != nil {
 		return err
 	}
 	// Every carried unit opens at its product's pin from the start, so a unit's wiring and the
@@ -406,9 +426,7 @@ func (a *App) Adopt(ctx context.Context, slug string, drop []string) error {
 			return err
 		}
 	}
-	r := a.newRun(ctx, dep, stack)
-	defer r.close()
-	if err := r.stackIPv6Kept(); err != nil {
+	if err := r.givable(dep.Carried()...); err != nil {
 		return err
 	}
 	put := func() error {
@@ -474,6 +492,7 @@ func (a *App) Adopt(ctx context.Context, slug string, drop []string) error {
 		// The record is written only now (its stack_ipv6 among it, recorded by inputs): a carried
 		// unit's boxes were made by another tool, and an adopt they refuse records nothing.
 		inst.Applied, inst.Carried = true, false
+		a.recordSources(o)
 		if err := put(); err != nil {
 			return err
 		}

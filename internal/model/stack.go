@@ -5,6 +5,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // Stack is an operator's stacks/<name>.yaml (docs/stack.md).
@@ -23,6 +24,11 @@ type StackUnit struct {
 	Optional bool     `yaml:"optional"`
 	Repeated bool     `yaml:"repeated"`
 	After    []string `yaml:"after"`
+	// Cloud is the cloud the unit is made on ("": .env's PROVIDER), and Location where on it ("": that
+	// cloud's default); every instance of a repeated unit is made there. Validate checks their form
+	// alone: which clouds there are, and a location's grammar, are the clouds'.
+	Cloud    string `yaml:"cloud"`
+	Location string `yaml:"location"`
 	// StackIPv6 is the root variable stack_ipv6 its root is given on every run: IPv6 on its boxes'
 	// stacks apart from their links. nil: not given (the root's default).
 	StackIPv6 *bool `yaml:"stack_ipv6"`
@@ -85,6 +91,12 @@ func (s *Stack) Validate() error {
 		}
 		if u.Root != "" && ValidName("root", u.Root) != nil {
 			bad("units.%s.root: %q is not a root name", name, u.Root)
+		}
+		if u.Cloud != "" && !productRe.MatchString(u.Cloud) {
+			bad("units.%s.cloud: %q is not a cloud's name", name, u.Cloud)
+		}
+		if strings.TrimSpace(u.Location) != u.Location || strings.ContainsFunc(u.Location, unicode.IsControl) {
+			bad("units.%s.location: %q begins or ends with a space, or holds a control character", name, u.Location)
 		}
 		if u.Optional && u.Repeated {
 			bad("units.%s: optional or repeated, not both (a repeated unit is never made by create)", name)
@@ -259,37 +271,6 @@ func (s *Stack) Reverse(present map[string]bool) ([]string, error) {
 		o[i], o[j] = o[j], o[i]
 	}
 	return o, nil
-}
-
-// CheckProducts checks the stack against its products' descriptors on a cloud (accountVars: its
-// account variables): each unit (CheckUnit), and each wired box of its producer.
-func (s *Stack) CheckProducts(descs map[string]*Descriptor, cloud string, accountVars []string) error {
-	var errs []string
-	for name, u := range s.Units {
-		d, ok := descs[u.Product]
-		if !ok {
-			errs = append(errs, fmt.Sprintf("units.%s: no descriptor of product %s", name, u.Product))
-			continue
-		}
-		if err := s.CheckUnit(name, d, cloud, accountVars); err != nil {
-			errs = append(errs, err.Error())
-		}
-	}
-	for c, vars := range s.Wiring {
-		for v, w := range vars {
-			p := strings.Split(w.Output, ".")
-			if d := descs[s.Units[w.From].Product]; d != nil && p[0] == "boxes" {
-				if _, ok := d.Installers[p[1]]; !ok {
-					errs = append(errs, fmt.Sprintf("wiring.%s.%s: %s has no box %s", c, v, d.Product, p[1]))
-				}
-			}
-		}
-	}
-	if len(errs) > 0 {
-		sort.Strings(errs)
-		return fmt.Errorf("stack %s: %s", s.Stack, strings.Join(errs, "; "))
-	}
-	return nil
 }
 
 // CheckUnit checks unit u of the stack against its product's descriptor d on a cloud: its root;

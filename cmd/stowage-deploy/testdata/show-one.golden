@@ -1,0 +1,4 @@
+acme  stack pair, near here
+UNIT  RELEASE      POWER  BOX  STATE  ADDRESS     NAMES
+app   alpha 1.2.0  on     app  made   192.0.2.10  app.acme.example
+hub   alpha 1.2.0  on     hub  made   192.0.2.10  hub.acme.example

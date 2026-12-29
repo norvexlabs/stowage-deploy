@@ -1,0 +1,4 @@
+SLUG  STACK  POWER  LOCATION                            UNITS
+acme  pair   on     nl-ams-1                            app alpha (carried), hub alpha (carried) ⇢
+beta  pair   on     store-1                             hub alpha (carried) ⇢
+both  pair   on     scaleway nl-ams-1, vsphere store-1  app alpha (carried), hub alpha (carried) ⇢

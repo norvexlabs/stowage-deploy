@@ -49,6 +49,10 @@ type Config struct {
 	// on its state alone, with no cloud's key: its state is read and rekeyed, and nothing is planned,
 	// applied or run as typed.
 	Provider provider.Provider
+	// Redact is the secrets of the other clouds the run holds (KEY=VALUE, a cloud's TFEnv): kept out
+	// of the unit's logs, and never given to its OpenTofu.
+	// Read at each run: a cloud configured after the unit was opened is among them.
+	Redact func() []string
 	// Backend is the store its state is kept in, whatever its cloud: its key reaches OpenTofu's
 	// backend. A store on this machine (Local) replaces the root's own backend block by OpenTofu's
 	// local backend (backend_override.tf), its file the state's key under the store's directory.
@@ -77,6 +81,7 @@ type Unit struct {
 	dir       string // <cache>/tofu/<slug>
 	base      []string
 	secrets   []string
+	redact    func() []string // Config.Redact
 	drop      []string
 	runners   []*tofu.Runner
 	// initArgs is the unit's init: its backend configuration, its lock file's mode.
@@ -199,7 +204,7 @@ func Prepare(c Config) (*Unit, error) {
 		}
 	}
 	u.base = append(u.base, "TF_CLI_CONFIG_FILE="+cli)
-	u.secrets = []string{c.Passphrase}
+	u.secrets, u.redact = []string{c.Passphrase}, c.Redact
 	for _, kv := range secret {
 		if _, v, ok := strings.Cut(kv, "="); ok {
 			u.secrets = append(u.secrets, v)
@@ -244,6 +249,14 @@ func (u *Unit) Name() string { return u.Slug + "/" + u.Ref.String() }
 func (u *Unit) file(ext string) string { return filepath.Join(u.dir, u.Ref.String()+"."+ext) }
 
 func (u *Unit) runner(env, secrets []string) *tofu.Runner {
+	secrets = slices.Clone(secrets)
+	if u.redact != nil {
+		for _, kv := range u.redact() {
+			if _, v, ok := strings.Cut(kv, "="); ok {
+				secrets = append(secrets, v)
+			}
+		}
+	}
 	r := &tofu.Runner{Root: u.Root, Env: append(append([]string{}, u.base...), env...), Drop: u.drop,
 		Secrets: append(append([]string{}, u.secrets...), secrets...)}
 	u.runners = append(u.runners, r)

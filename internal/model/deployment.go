@@ -4,20 +4,27 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
 
+// deploymentFormat is the format a deployment's record is written in: every instance holds its own
+// cloud and location. Formats 2 and 3 (topFormats) hold one of each, at the record's top, for all of
+// its instances.
+const deploymentFormat = 4
+
+var topFormats = []int{2, 3}
+
 // Deployment is a deployment's record, <prefix>/<slug>/deployment.json: its stack, its units
-// (a repeated unit's instances by name), each one's product, pin and settings. Nothing secret is
-// ever in it.
+// (a repeated unit's instances by name), each one's product, cloud, location, pin and settings.
+// Nothing secret is ever in it.
 type Deployment struct {
-	Format   int              `json:"format"`
-	Slug     string           `json:"slug"`
-	Stack    string           `json:"stack"`
-	Cloud    string           `json:"cloud"`
-	Location string           `json:"location"`
-	Units    map[string]*Unit `json:"units"`
+	// Format is Marshal's to set; a record read is of the format written, whatever it was stored in.
+	Format int              `json:"format"`
+	Slug   string           `json:"slug"`
+	Stack  string           `json:"stack"`
+	Units  map[string]*Unit `json:"units"`
 	// Taken is the handoffs whose kit was taken, each <unit>[.<name>]:<handoff> of the issuing
 	// box's unit: a resumed create issues the others again (contract rule 9). Never a kit or code.
 	Taken []string `json:"taken,omitempty"`
@@ -137,10 +144,13 @@ type Unit struct {
 	Instances map[string]*Instance `json:"instances"`
 }
 
-// Instance is one state of a unit: the pin it runs, its settings (the root variables it was given
-// that are kept: never a secret), the later variables given it, whether it was applied whole, and
-// the development override it was made with.
+// Instance is one state of a unit: the cloud and location it is made in, the pin it runs, its
+// settings (the root variables it was given that are kept: never a secret), the later variables
+// given it, whether it was applied whole, and the development override it was made with.
 type Instance struct {
+	// Cloud and Location are always written, a carried unit's too.
+	Cloud    string         `json:"cloud"`
+	Location string         `json:"location"`
 	Pin      *Pin           `json:"pin"`
 	Settings map[string]any `json:"settings,omitempty"`
 	// Given is the stack's later variables given by reconfigure: a marker alone. A non-secret
@@ -162,30 +172,119 @@ type Dev struct {
 	RootDir string `json:"root_dir"`
 }
 
-// ParseDeployment reads and checks a deployment's record.
+// ParseDeployment reads and checks a deployment's record, one of an earlier format given each
+// instance's cloud and location (placed).
 func ParseDeployment(name string, data []byte) (*Deployment, error) {
-	if err := checkFormat(name, data); err != nil {
+	format, err := CheckFormat(name, data, append(slices.Clone(topFormats), deploymentFormat)...)
+	if err != nil {
 		return nil, err
 	}
-	var d Deployment
-	if err := decodeJSON(name, data, &d); err != nil {
+	var d *Deployment
+	if format == deploymentFormat {
+		d = &Deployment{}
+		err = decodeJSON(name, data, d)
+	} else {
+		d, err = placed(name, data)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err := d.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	return &d, nil
+	return d, nil
+}
+
+// placed reads a record of topFormats: its one cloud and location, required, are every instance's,
+// none of which gives its own.
+func placed(name string, data []byte) (*Deployment, error) {
+	var top struct {
+		Deployment
+		Cloud    string `json:"cloud"`
+		Location string `json:"location"`
+	}
+	if err := decodeJSON(name, data, &top); err != nil {
+		return nil, err
+	}
+	d := &top.Deployment
+	var errs []string
+	if !productRe.MatchString(top.Cloud) {
+		errs = append(errs, fmt.Sprintf("cloud: %q", top.Cloud))
+	}
+	if top.Location == "" {
+		errs = append(errs, "location: none")
+	}
+	d.each(func(where string, i *Instance) {
+		if i.Cloud != "" || i.Location != "" {
+			errs = append(errs, fmt.Sprintf("%s: a cloud or a location of its own, in a record of format %d, which gives them once, at its top", where, d.Format))
+		}
+		i.Cloud, i.Location = top.Cloud, top.Location
+	})
+	if len(errs) > 0 {
+		sort.Strings(errs)
+		return nil, fmt.Errorf("%s: %s", name, strings.Join(errs, "; "))
+	}
+	d.Format = deploymentFormat
+	return d, nil
+}
+
+// each gives f every instance there is, with where the record holds it (units.<unit>, or
+// units.<unit>.instances.<name>); a record not validated yet may hold null ones, passed over.
+func (d *Deployment) each(f func(where string, i *Instance)) {
+	for name, u := range d.Units {
+		if u == nil {
+			continue
+		}
+		if u.Instance != nil {
+			f("units."+name, u.Instance)
+		}
+		for n, i := range u.Instances {
+			if i != nil {
+				f("units."+name+".instances."+n, i)
+			}
+		}
+	}
+}
+
+// Clouds is the clouds the deployment's instances are on, each once, sorted: none for a deployment
+// with no instance.
+func (d *Deployment) Clouds() []string {
+	return d.distinct(func(i *Instance) string { return i.Cloud })
+}
+
+// Locations is the locations of the deployment's instances, as Clouds gives their clouds.
+func (d *Deployment) Locations() []string {
+	return d.distinct(func(i *Instance) string { return i.Location })
+}
+
+// Places is where the deployment's instances are, each "<cloud> <location>", as Clouds gives their
+// clouds.
+func (d *Deployment) Places() []string {
+	return d.distinct(func(i *Instance) string { return i.Cloud + " " + i.Location })
+}
+
+// LocationsOn is the locations of the deployment's instances on a cloud, each once, sorted.
+func (d *Deployment) LocationsOn(cloud string) []string {
+	var out []string
+	d.each(func(_ string, i *Instance) {
+		if i.Cloud == cloud {
+			out = append(out, i.Location)
+		}
+	})
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func (d *Deployment) distinct(of func(*Instance) string) []string {
+	var out []string
+	d.each(func(_ string, i *Instance) { out = append(out, of(i)) })
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // Marshal is the record as stored.
 func (d *Deployment) Marshal() ([]byte, error) {
-	var pins []*Pin
-	for _, ref := range d.Refs() {
-		if i, _ := d.Get(ref); i != nil {
-			pins = append(pins, i.Pin)
-		}
-	}
-	d.Format = FormatOf(pins...)
+	d.Format = deploymentFormat
 	if err := d.Validate(); err != nil {
 		return nil, err
 	}
@@ -196,20 +295,14 @@ func (d *Deployment) Marshal() ([]byte, error) {
 func (d *Deployment) Validate() error {
 	var errs []string
 	bad := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
-	if d.Format != RecordFormat && d.Format != workflowFormat {
-		bad("format: %d, this stowage-deploy writes format %d or %d", d.Format, RecordFormat, workflowFormat)
+	if d.Format != deploymentFormat {
+		bad("format: %d, this stowage-deploy writes format %d", d.Format, deploymentFormat)
 	}
 	if err := ValidSlug(d.Slug); err != nil {
 		bad("%v", err)
 	}
 	if !productRe.MatchString(d.Stack) {
 		bad("stack: %q", d.Stack)
-	}
-	if !productRe.MatchString(d.Cloud) {
-		bad("cloud: %q", d.Cloud)
-	}
-	if d.Location == "" {
-		bad("location: none")
 	}
 	for name, u := range d.Units {
 		if err := ValidName("unit", name); err != nil {
@@ -226,6 +319,12 @@ func (d *Deployment) Validate() error {
 			if i == nil {
 				bad("%s: none", where)
 				return
+			}
+			if !productRe.MatchString(i.Cloud) {
+				bad("%s.cloud: %q", where, i.Cloud)
+			}
+			if i.Location == "" {
+				bad("%s.location: none", where)
 			}
 			if i.Settings == nil {
 				i.Settings = map[string]any{} // a record carried by hand may hold none

@@ -16,6 +16,7 @@ import (
 
 	"github.com/norvexlabs/stowage-deploy/internal/app"
 	"github.com/norvexlabs/stowage-deploy/internal/env"
+	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/tofu"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 	"github.com/norvexlabs/stowage-deploy/internal/unit"
@@ -152,30 +153,8 @@ func listCmd(ctx context.Context) *cobra.Command {
 				ui.Say("no deployment")
 				return nil
 			}
-			var out [][]string
-			offPin, carried := false, false
-			for _, r := range rows {
-				power := ui.Out.Dim(r.Power)
-				if r.Power == "on" {
-					power = ui.Out.Green(r.Power)
-				}
-				units := strings.Join(r.Units, ", ")
-				if r.Carried {
-					units, carried = units+" ⇢", true
-				}
-				if r.OffPin {
-					units, offPin = units+" ↑", true
-				}
-				if r.Carried || r.OffPin {
-					units = ui.Out.Yellow(units)
-				}
-				slug := r.Slug
-				if r.Dev {
-					slug += ui.Out.Dim(" (dev)")
-				}
-				out = append(out, []string{slug, r.Stack, power, r.Location, units})
-			}
-			fmt.Println(ui.Out.Table([]string{"SLUG", "STACK", "POWER", "LOCATION", "UNITS"}, out))
+			table, offPin, carried := listTable(rows)
+			fmt.Println(table)
 			if offPin {
 				fmt.Fprintln(os.Stderr, ui.Err.Dim("↑ a unit at another release than its product's pin: upgrade it"))
 			}
@@ -185,6 +164,33 @@ func listCmd(ctx context.Context) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// listTable is list's table, and whether a row is marked at another release than its pin, or carried.
+func listTable(rows []app.Row) (table string, offPin, carried bool) {
+	var out [][]string
+	for _, r := range rows {
+		power := ui.Out.Dim(r.Power)
+		if r.Power == "on" {
+			power = ui.Out.Green(r.Power)
+		}
+		units := strings.Join(r.Units, ", ")
+		if r.Carried {
+			units, carried = units+" ⇢", true
+		}
+		if r.OffPin {
+			units, offPin = units+" ↑", true
+		}
+		if r.Carried || r.OffPin {
+			units = ui.Out.Yellow(units)
+		}
+		slug := r.Slug
+		if r.Dev {
+			slug += ui.Out.Dim(" (dev)")
+		}
+		out = append(out, []string{slug, r.Stack, power, r.Location, units})
+	}
+	return ui.Out.Table([]string{"SLUG", "STACK", "POWER", "LOCATION", "UNITS"}, out), offPin, carried
 }
 
 func showCmd(ctx context.Context) *cobra.Command {
@@ -199,23 +205,37 @@ func showCmd(ctx context.Context) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dev := ""
-			if d.IsDev() {
-				dev = ui.Out.Yellow(" (made from a local package directory: no upgrade, restore or adopt)")
-			}
-			fmt.Printf("%s  stack %s, %s %s%s\n", ui.Out.Bold(d.Slug), d.Stack, d.Cloud, d.Location, dev)
-			var out [][]string
-			for _, r := range rows {
-				power := ui.Out.Dim(r.Power)
-				if r.Power == "on" {
-					power = ui.Out.Green(r.Power)
-				}
-				out = append(out, []string{r.Ref, r.Product + " " + r.Version, power, r.Box, r.Made, r.Address, strings.Join(r.Names, ", ")})
-			}
-			fmt.Println(ui.Out.Table([]string{"UNIT", "RELEASE", "POWER", "BOX", "STATE", "ADDRESS", "NAMES"}, out))
+			fmt.Println(showText(d, rows))
 			return nil
 		},
 	}
+}
+
+// showText is show's text: the deployment, where it is, and its boxes, each with its unit's cloud and
+// location when the units are not all in one place.
+func showText(d *model.Deployment, rows []app.BoxRow) string {
+	dev := ""
+	if d.IsDev() {
+		dev = ui.Out.Yellow(" (made from a local package directory: no upgrade, restore or adopt)")
+	}
+	places := d.Places()
+	headers := []string{"UNIT", "RELEASE", "POWER", "BOX", "STATE", "ADDRESS", "NAMES"}
+	if len(places) > 1 {
+		headers = slices.Insert(headers, 1, "CLOUD", "LOCATION")
+	}
+	var out [][]string
+	for _, r := range rows {
+		power := ui.Out.Dim(r.Power)
+		if r.Power == "on" {
+			power = ui.Out.Green(r.Power)
+		}
+		row := []string{r.Ref, r.Product + " " + r.Version, power, r.Box, r.Made, r.Address, strings.Join(r.Names, ", ")}
+		if len(places) > 1 {
+			row = slices.Insert(row, 1, r.Cloud, r.Location)
+		}
+		out = append(out, row)
+	}
+	return fmt.Sprintf("%s  %s%s\n", ui.Out.Bold(d.Slug), strings.Join(append([]string{"stack " + d.Stack}, places...), ", "), dev) + ui.Out.Table(headers, out)
 }
 
 func templatesCmd() *cobra.Command {

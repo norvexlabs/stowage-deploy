@@ -30,12 +30,21 @@ func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
 	}
 	r := a.newRun(ctx, dep, stack)
 	defer r.close()
-	if err := r.stackIPv6Kept(); err != nil {
+	if err := r.kept(); err != nil {
 		return err
 	}
 	r.sealing()
 	refs, err := r.refs(false)
 	if err != nil {
+		return err
+	}
+	if err := r.on(refs...); err != nil {
+		return err
+	}
+	if err := r.preflight(); err != nil {
+		return err
+	}
+	if err := r.givable(refs...); err != nil {
 		return err
 	}
 	given, inArgs, err := splitInputs(given)
@@ -90,9 +99,6 @@ func (a *App) Reconfigure(ctx context.Context, slug string, given Given) error {
 		return err
 	}
 	if err := writeFiles(all); err != nil {
-		return err
-	}
-	if err := a.preflight(ctx); err != nil {
 		return err
 	}
 	if err := r.put(); err != nil {
@@ -205,9 +211,7 @@ func (a *App) Credentials(ctx context.Context, slugs []string, all bool) error {
 	if err != nil {
 		return err
 	}
-	if err := a.preflight(ctx); err != nil {
-		return err
-	}
+	pre := a.newPreflight()
 	return each(slugs, "credentials given again", func(slug string) error {
 		release, err := a.lock(ctx, slug, "credentials")
 		if err != nil {
@@ -224,11 +228,35 @@ func (a *App) Credentials(ctx context.Context, slugs []string, all bool) error {
 		}
 		r := a.newRun(ctx, dep, stack)
 		defer r.close()
-		if err := r.stackIPv6Kept(); err != nil {
+		r.pre = pre
+		if err := r.kept(); err != nil {
 			return err
 		}
 		refs, err := r.refs(false)
 		if err != nil {
+			return err
+		}
+		// The units given them, each judged before the first is changed.
+		var given []model.Ref
+		for _, ref := range refs {
+			if inst, _ := dep.Get(ref); !inst.Applied {
+				return fmt.Errorf("%s/%s was never made whole: create it again, or remove it", slug, ref)
+			}
+			o, err := r.open(ref)
+			if err != nil {
+				return err
+			}
+			if o.Declares("secret_inputs_version") {
+				given = append(given, ref)
+			}
+		}
+		if err := r.on(given...); err != nil {
+			return err
+		}
+		if err := r.preflight(); err != nil {
+			return err
+		}
+		if err := r.givable(given...); err != nil {
 			return err
 		}
 		for _, ref := range refs {
@@ -240,11 +268,9 @@ func (a *App) Credentials(ctx context.Context, slugs []string, all bool) error {
 	})
 }
 
+// credentials gives one applied unit its credentials again; one whose root takes none is left.
 func (r *run) credentials(ref model.Ref) error {
 	inst, _ := r.dep.Get(ref)
-	if !inst.Applied {
-		return fmt.Errorf("%s/%s was never made whole: create it again, or remove it", r.dep.Slug, ref)
-	}
 	o, err := r.open(ref)
 	if err != nil {
 		return err

@@ -1,0 +1,8 @@
+acme  stack pair, apart yonder, near here
+UNIT  CLOUD  LOCATION  RELEASE      POWER  BOX  STATE  ADDRESS     NAMES
+app   apart  yonder    alpha 1.2.0  on     app  made   192.0.2.10  app.acme.example
+hub   near   here      alpha 1.2.0  on     hub  made   192.0.2.10  hub.acme.example
+acme  stack pair, near here, near there
+UNIT  CLOUD  LOCATION  RELEASE      POWER  BOX  STATE  ADDRESS     NAMES
+app   near   there     alpha 1.2.0  on     app  made   192.0.2.10  app.acme.example
+hub   near   here      alpha 1.2.0  on     hub  made   192.0.2.10  hub.acme.example

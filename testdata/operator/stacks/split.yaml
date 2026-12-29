@@ -1,0 +1,10 @@
+# One component on PROVIDER's cloud, one on another, wired; more of the first's product added there.
+format: 1
+stack: split
+units:
+  hub:   { product: alpha }
+  app:   { product: beta, optional: true, cloud: far }
+  relay: { product: alpha, repeated: true, cloud: far, location: beyond, after: [hub] }
+wiring:
+  app:
+    endpoint: { from: hub, output: endpoint }

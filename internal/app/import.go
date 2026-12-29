@@ -106,7 +106,7 @@ func (a *App) Import(ctx context.Context, slug string, o ImportOpts) (_ string, 
 		archive *spool.File
 		export  []byte
 	}
-	set := &backup.Set{Format: model.RecordFormat, Units: map[string]*backup.Unit{}}
+	set := &backup.Set{Units: map[string]*backup.Unit{}}
 	data := map[string]map[string]*imported{}
 	defer func() {
 		for _, u := range data {
