@@ -3,7 +3,7 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
-## [0.11.0]
+## [0.11.0] - 2026-12-29
 
 ### Breaking
 
@@ -70,7 +70,7 @@ every operator's machine that shares the store, before one of them changes a dep
   mirrors the providers of every cloud the product may run on here.
 - `init` writes the store's keys in a section of their own, for every cloud.
 - The refusal of a changed `stack_ipv6` prints no `remove` and `add` commands any more, which destroyed
-  boxes and could then fail: it names the same section.
+  boxes and could then fail: it names "To make a unit again" (docs/stack.md).
 - `init` leaves `PUBLIC_ADDRESS` to fill for TrueNAS and vSphere, whose boxes do not see the public
   address a `lookup` gives.
 
