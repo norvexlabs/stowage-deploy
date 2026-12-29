@@ -305,7 +305,8 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 				".env, then every state is read and written again with the new one, in two passes, each deployment\n" +
 				"under its lock. A run stopped is taken up by the next. --all, once every state is, takes\n" +
 				"STATE_PASSPHRASE_OLD out of .env and seals the operator's files again; until then, every other\n" +
-				"command that opens a unit's state is refused.",
+				"command that opens a unit's state is refused. It needs the store's keys alone, whatever clouds the\n" +
+				"deployments are on.",
 			RunE: func(_ *cobra.Command, in []string) error {
 				p, err := parseArgs(in, map[string]bool{"all": true}, nil)
 				if err != nil {
@@ -314,7 +315,8 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 				if len(p.flags) > 0 {
 					return fmt.Errorf("usage: stowage-deploy rekey <slug>… | --all")
 				}
-				a, err := loadFlows()
+				h := home()
+				a, err := app.LoadStore(h, cache(h))
 				if err != nil {
 					return err
 				}
@@ -329,9 +331,10 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 				"one it replaces is kept, sealed with the others, for the sets encrypted to it. A key added alone\n" +
 				"keeps the identity. The operator's files are sealed again last. Each deployment whose boxes\n" +
 				"keep their own backups for other keys is named: stowage-deploy reconfigure <slug> gives them the\n" +
-				"new ones. A run stopped is taken up by the next.",
+				"new ones. A run stopped is taken up by the next. It needs the store's keys alone, no cloud's.",
 			RunE: func(*cobra.Command, []string) error {
-				a, err := load()
+				h := home()
+				a, err := app.LoadStore(h, cache(h))
 				if err != nil {
 					return err
 				}
@@ -343,9 +346,12 @@ func flowCmds(ctx context.Context) []*cobra.Command {
 		{
 			Use: "bootstrap", Short: "this machine an operator's again, from the sealed operator files", Args: cobra.NoArgs,
 			Long: "The operator's files sealed in the store — .env, the stacks, the pins, the files .env names, the\n" +
-				"options' operator files — opened with your age identity and written where they were. Needs no .env:\n" +
-				"the cloud's keys in the environment (PROVIDER and its own), STATE_PREFIX if not stowage-deploy,\n" +
-				"AGE_IDENTITY_FILE if not sops's keys.txt. A file already here and different refuses it, nothing written.",
+				"options' operator files — opened with your age identity and written where they were. Needs no .env,\n" +
+				"no PROVIDER and no cloud's key: the store's keys in the environment (STATE_S3_ENDPOINT,\n" +
+				"STATE_BUCKET, STATE_ACCESS_KEY, STATE_SECRET_KEY, and STATE_S3_REGION, the endpoint's region, if\n" +
+				"not us-east-1; or STATE_STORE=local and STATE_DIR), STATE_PREFIX if not stowage-deploy,\n" +
+				"AGE_IDENTITY_FILE if not sops's keys.txt. A file already here and different refuses it, nothing\n" +
+				"written.",
 			RunE: func(*cobra.Command, []string) error {
 				v := env.Values{}
 				for _, kv := range os.Environ() {

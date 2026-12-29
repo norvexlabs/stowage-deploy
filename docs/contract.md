@@ -8,18 +8,25 @@ them only composes boxes and outputs `boxes`.
 
 ## 1. Backend
 
-The root declares one empty backend block of its cloud's kind:
+The root declares one empty backend block, of the kind of the operator's store, whatever cloud the
+root is for:
 
 ```hcl
 terraform {
-  backend "s3" {}   # or "gcs", "azurerm": the kind of the cloud the root is for
+  backend "s3" {}   # the store is S3-compatible, and no cloud's: another kind is refused
 }
 ```
 
 stowage-deploy gives the rest by partial configuration: `tofu init -reconfigure
 -backend-config=<file>`, with the bucket, the key `<prefix>/<slug>/<unit>[.<name>].tfstate`, the
-region and the lock. The root holds no override file and names no bucket or key. With the states
-kept on the operator's machine (`STATE_STORE=local`, [operations](operations.md#store)),
+region, the endpoint and the lock; the store's credentials are in OpenTofu's environment alone, as
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Those two are the store's in every root, and the
+operator's AWS files and other `AWS_*` variables never reach it: a root with an `aws` provider is given
+that provider's credentials, region and endpoint by variables (a secret `.env` key of the
+[descriptor](descriptor.md)), never by the environment, where the provider would sign with the
+store's key. The
+root holds no override file and names no bucket or key. With the states kept on the
+operator's machine (`STATE_STORE=local`, [operations](operations.md#store)),
 stowage-deploy writes its own `backend_override.tf` (`backend "local" {}`) into the unit's working
 copy of the package, and `-backend-config` gives the state's file.
 

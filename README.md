@@ -43,8 +43,9 @@ On the operator's machine:
   install (`STOWAGE` in `.env` names another binary);
 - `ssh` (OpenSSH), and `gpg` and `gpgv` (GnuPG) for the OpenTofu providers a root needs from GitHub
   ([The provider mirror](docs/operations.md#the-provider-mirror));
-- a cloud account: Scaleway, or a TrueNAS SCALE host or a vCenter with an S3-compatible store
-  ([Clouds](docs/operations.md#clouds)); or `STATE_STORE=local` to keep states on this machine;
+- a cloud: a Scaleway account, a TrueNAS SCALE host or a vCenter ([Clouds](docs/operations.md#clouds));
+- an S3-compatible store for the states, records and backups, whatever the cloud
+  ([Store](docs/operations.md#store)); or `STATE_STORE=local` to keep them on this machine;
 - from the product's vendor: the registry prefix, a pull account, the release public key (or its release
   workflow's identity).
 
@@ -65,7 +66,7 @@ tar -xzf stowage-deploy_${v}_${os}_${arch}.tar.gz stowage-deploy && install -m 0
 stowage-deploy version
 ```
 
-From 0.10.1 on, each archive also has a build provenance attestation, checked with
+From 0.11.0 on, each archive also has a build provenance attestation, checked with
 `gh attestation verify` ([SECURITY.md](SECURITY.md)).
 
 From a checkout: `make build` (Docker alone) writes `./bin/stowage-deploy`.
@@ -107,7 +108,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 | `ssh` | a shell on a deployment's box, or one command there, trusting its pinned host key alone |
 | `recipients` | the backup identity and the operator's files sealed again once `AGE_RECIPIENTS` changed: a key removed makes a new backup identity, the one before kept for older sets ([Changing AGE_RECIPIENTS](docs/operations.md#changing-age_recipients)) |
 | `unlock` | a deployment's lock (or the operator's: `unlock operator`), left by a run gone, taken away |
-| `bootstrap` | this machine an operator's again, from the sealed operator files (`.env` included), given the cloud's keys in the environment and the age identity ([Bootstrap](docs/operations.md#bootstrap)) |
+| `bootstrap` | this machine an operator's again, from the sealed operator files (`.env` included), given the store's keys in the environment and the age identity, no cloud's ([Bootstrap](docs/operations.md#bootstrap)) |
 | `version` | this stowage-deploy's version |
 
 ## Documentation
@@ -131,7 +132,7 @@ Each command is described in [operations.md](docs/operations.md#commands).
 | `internal/model` | the descriptor, the stack, pins, records (strict decoding) |
 | `internal/unit`, `internal/tofu`, `internal/plan`, `internal/rootmod` | one unit's OpenTofu runs, the plan checks, a root's variables |
 | `internal/stowagecli`, `internal/roots`, `internal/mirror` | releases through `stowage`, the package cache, the provider mirror |
-| `internal/remote`, `internal/backup`, `internal/operator`, `internal/store`, `internal/provider` | SSH, backup sets, the sealed operator files, the store, the clouds |
+| `internal/remote`, `internal/backup`, `internal/operator`, `internal/store`, `internal/backend`, `internal/provider` | SSH, backup sets, the sealed operator files, the objects' store, the store as `.env` names it and OpenTofu's backend, the clouds |
 | `internal/ui` | the terminal: every output, table, wait and question, styled or plain ([Plain and styled output](docs/operations.md#plain-and-styled-output)) |
 | `testdata/` | fictional products, roots and stacks; Stowage's machine objects (`testdata/machine`) |
 | `test/` | the hooks' test, `stack-sync.sh` |

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -48,7 +49,7 @@ func operatorDir(t *testing.T) (home string, rel *releases) {
 		}
 		writeFile(t, filepath.Join(home, "pins", p+".env"), pin)
 	}
-	writeFile(t, filepath.Join(home, ".env"), "PROVIDER="+localtest.Name+"\nLOCAL_STORE_DIR="+filepath.Join(dir, "store")+
+	writeFile(t, filepath.Join(home, ".env"), "PROVIDER="+localtest.Name+"\nSTATE_STORE=local\nSTATE_DIR="+filepath.Join(dir, "store")+
 		"\nSTATE_PASSPHRASE=correct-horse-battery-staple-0123\nSSH_SOURCES=192.0.2.0/24\nALPHA_TOKEN=tok-app-test-1\n")
 	return home, rel
 }
@@ -153,6 +154,7 @@ func TestAUnitTakesAMirroredProviderFromTheMirror(t *testing.T) {
 func TestADeploymentsUnitsAreOpenedAtTheirPinsAndGivenTheirVariables(t *testing.T) {
 	t.Parallel()
 	home, rel := operatorDir(t)
+	onS3(t, home) // the working copy as made, no backend override in it
 	a := load(t, home, rel)
 	a.Yes = true
 	ctx := context.Background()
@@ -227,10 +229,21 @@ func TestADeploymentsUnitsAreOpenedAtTheirPinsAndGivenTheirVariables(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	wired, err := a.Wired(context.Background(), app)
+	wired, err := a.Wired(context.Background(), app, false, false)
 	if err != nil || wired["endpoint"].V != "https://hub.acme.example/analyze" {
 		t.Fatalf("%v %v", wired, err)
 	}
+	// Its producer not applied: refused, a command as typed too; a remove leaves it out.
+	d.Units["hub"].Applied = false
+	for _, typed := range []bool{false, true} {
+		if _, err := a.Wired(context.Background(), app, false, typed); err == nil || !strings.Contains(err.Error(), "not applied yet") {
+			t.Errorf("typed %v: %v", typed, err)
+		}
+	}
+	if w, err := a.Wired(context.Background(), app, true, false); err != nil || len(w) != 0 {
+		t.Errorf("a remove: %v %v", w, err)
+	}
+	d.Units["hub"].Applied = true
 	// The endpoint is wired and held back by the later analyzer key: left out until it is given.
 	in, err = a.Inputs(app, wired)
 	if err != nil {
@@ -293,6 +306,7 @@ func mustRead(t *testing.T, p string) string {
 func TestADevelopmentUnitRunsInACopyOfItsLocalDirectory(t *testing.T) {
 	t.Parallel()
 	home, rel := operatorDir(t)
+	onS3(t, home) // the working copy as made, no backend override in it
 	a := load(t, home, rel)
 	dir := filepath.Join(rel.products, "alpha")
 	writeFile(t, filepath.Join(dir, "local", ".terraform", "x"), "an operator's")
@@ -563,7 +577,7 @@ func TestARecordIsTheSlugsOwn(t *testing.T) {
 	if _, err := a.Deployment(ctx, "other"); err == nil || !strings.Contains(err.Error(), "its slug is acme") {
 		t.Fatalf("got %v", err)
 	}
-	writeFile(t, filepath.Join(home, ".env"), "PROVIDER=local\nLOCAL_STORE_DIR=/dev/null/x\nSTATE_PASSPHRASE=short\n")
+	writeFile(t, filepath.Join(home, ".env"), "PROVIDER=local\nSTATE_STORE=local\nSTATE_PASSPHRASE=short\n")
 	if _, err := Load(home, ""); err == nil || !strings.Contains(err.Error(), "STATE_PASSPHRASE") {
 		t.Fatalf("got %v", err)
 	}
@@ -611,11 +625,11 @@ func TestASecretLaterValueIsReadFromItsOperatorFileAlone(t *testing.T) {
 }
 
 // With STATE_STORE=local, the records and the states are kept under STATE_DIR (default
-// <home>/.state), not in the cloud's store; STATE_DIR without it, or another STATE_STORE, is refused.
+// <home>/.state); STATE_DIR without it, or another STATE_STORE, is refused.
 func TestALocalStateKeepsEverythingUnderStateDir(t *testing.T) {
 	t.Parallel()
 	home, rel := operatorDir(t)
-	dotenv := mustRead(t, filepath.Join(home, ".env"))
+	dotenv := regexp.MustCompile(`(?m)^STATE_(STORE|DIR)=.*\n`).ReplaceAllString(mustRead(t, filepath.Join(home, ".env")), "")
 	writeFile(t, filepath.Join(home, ".env"), dotenv+"STATE_STORE=local\n")
 	a := load(t, home, rel)
 	a.Yes = true
@@ -639,6 +653,10 @@ func TestALocalStateKeepsEverythingUnderStateDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(hub.Root, unit.OverrideFile)); err != nil {
 		t.Fatalf("no override: %v", err)
+	}
+	// Its working copy, holding the override, is never the one a run on a bucket takes.
+	if want := filepath.Join(a.Cache, "work", hub.Instance.Pin.Digest()+"-local", "local"); hub.Root != want {
+		t.Errorf("opened at %s, want %s", hub.Root, want)
 	}
 	for extra, want := range map[string]string{
 		"STATE_DIR=/x\n":     "STATE_DIR is STATE_STORE=local's",
@@ -1039,6 +1057,9 @@ func TestTheOrderIsAskedOfMadeBoxesAlone(t *testing.T) {
 		t.Fatalf("asked: %v", f.Calls)
 	}
 	delete(d.Units["hub"].Settings, "power") // applied, yet its state holds no boxes output: the contract broken
+	if err := a.Store.Put(context.Background(), a.Layout.State("acme", "hub"), nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := a.orderChecked(r, "acme", model.Ref{Unit: "hub"}, d.Units["hub"].Pin); err == nil || !strings.Contains(err.Error(), "contract rule 4") {
 		t.Fatalf("got %v", err)
 	}

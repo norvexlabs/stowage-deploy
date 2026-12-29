@@ -3,7 +3,60 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
-## [0.10.1]
+## [0.11.0]
+
+### Changed
+
+- **Breaking**: the store of the states, records, backups and sealed files is no cloud's: `.env` names it
+  by the same keys whatever `PROVIDER`. A Scaleway `.env` adds `STATE_S3_ENDPOINT`
+  (`https://s3.nl-ams.scw.cloud`, the bucket's region's), `STATE_S3_REGION` (`nl-ams`: the default,
+  `us-east-1`, is not Scaleway's), `STATE_ACCESS_KEY` and `STATE_SECRET_KEY` (the values of
+  `SCW_ACCESS_KEY` and `SCW_SECRET_KEY`, or a key with rights on the bucket alone); without them every
+  command that reads the store is refused, naming them. The bucket and every object's key stay as they are: no state moves.
+  TrueNAS and vSphere `.env` files already have these keys.
+- `bootstrap` needs the store's keys and the age identity alone: no `PROVIDER`, no cloud's key.
+- `init` writes the store's keys in a section of their own, once, for every cloud.
+- An `.env` lacking keys is refused naming all of them at once: `STATE_PASSPHRASE`, the cloud's and the
+  store's, with `STATE_S3_REGION` beside the store's while it is unset.
+- `rekey` needs the store's keys and the passphrases alone: a rotation takes the deployments of every
+  cloud in one run, with no `PROVIDER` and no cloud's key. `recipients` needs no cloud's key either.
+- A `STATE_PREFIX` with an empty component, `.` or `..` (`../x`, `a//b`) is refused.
+
+### Fixed
+
+- Every `AWS_*` variable of the shell is kept from OpenTofu: `AWS_SSE_CUSTOMER_KEY` still reached its
+  S3 backend, and a shell's AWS key reached OpenTofu with `STATE_STORE=local`. The operator's AWS files
+  (`~/.aws/config`, `~/.aws/credentials`) are not read either: their default profile's settings (a FIPS
+  endpoint, a CA bundle) broke every run. A registry reached by a Docker credential helper that
+  reads them needs `REGISTRY_PULL_USER` and `REGISTRY_PULL_PASSWORD`.
+- A cloud's variable of the shell never reaches OpenTofu, whatever the unit's cloud: every `SCW_*`, `SCALEWAY_*`,
+  `TRUENAS_*` and `VSPHERE_*` one is dropped, and `~/.config/scw/config.yaml` is not read. `SCW_API_URL`
+  sent the `.env`'s Scaleway key to the address it named.
+- The tool's own secrets a shell holds for `bootstrap` (`STATE_*`, `REGISTRY_PULL_PASSWORD`) reach no
+  program stowage-deploy runs: OpenTofu and its providers, `stowage`, `ssh`, `gpg`.
+- The operator's OpenTofu CLI configuration (`~/.tofurc`) is never read, whatever the root's providers.
+- A refused `STATE_S3_ENDPOINT` or `TRUENAS_ENDPOINT` written without its scheme
+  (`<key>:<secret>@<host>`) was shown whole, its secret in it: it is now `(not a URL)`.
+- An age identity put in `AGE_RECIPIENTS`, or in `AGE_IDENTITY_FILE` in place of its file's path, is
+  refused without being shown. Any other value of
+  `AGE_RECIPIENTS` that is no public key is named by its place.
+- `rekey --all` on a store listing no deployment (a `STATE_PREFIX` or a bucket mistyped) took
+  `STATE_PASSPHRASE_OLD` out of `.env` and said the rotation was done: it is refused, naming the store
+  read, and the old passphrase is kept.
+- A relative `STOWAGE_DEPLOY_HOME` with `STATE_STORE=local` had OpenTofu keep the states in the cache,
+  apart from the records: it is the working directory's, whatever directory OpenTofu runs in. An
+  operator who ran so moves each state back before any command: from
+  `<cache>/work/<copy>/<root>/<that relative directory>/.state/…` to the same path under
+  `<home>/.state/`; until then the unit is refused (next line).
+- A unit recorded as applied whose state is not in the store was planned again from nothing, beside the
+  machines it runs, and a `remove` dropped it unsaid: every command but `tf` is refused, naming the
+  state, until it is put back or an empty file there says it is lost. A `remove` an earlier version
+  stopped half-way is finished with that version before the upgrade: it deleted the states of the units
+  it destroyed and left them recorded as applied (after the upgrade, an empty file at each lets it end).
+- `bootstrap` takes a quoted `~/…` in `STATE_DIR` and `AGE_IDENTITY_FILE` as the home directory's, as do
+  `STOWAGE_DEPLOY_HOME` and `STOWAGE_DEPLOY_CACHE`, and names the store it read when it holds no sealed
+  files.
+- `bootstrap` refuses a `STATE_PREFIX` no `.env` may hold, as every other command does.
 
 ### Added
 

@@ -2,7 +2,7 @@
 # edge_kits: a path at the apply that takes it, then "" on every later apply). Each install
 # refuses destroy and replace while deletion_protection is true (a destroy-time provisioner).
 terraform {
-  backend "local" {}
+  backend "s3" {}
 }
 
 variable "slug" { type = string }

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/norvexlabs/stowage-deploy/internal/app"
+	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/tofu"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 	"github.com/norvexlabs/stowage-deploy/internal/unit"
@@ -27,11 +28,12 @@ var (
 	version = "dev"
 )
 
-// home is the operator's directory: STOWAGE_DEPLOY_HOME, else the first directory from here up
-// holding .env or .env.example.
+// home is the operator's directory: STOWAGE_DEPLOY_HOME (a leading ~/ the home directory's, as in
+// .env), else the first directory from here up holding .env or .env.example. Absolute, as cache is:
+// OpenTofu runs in another directory, and would take a relative path of a state from there.
 func home() string {
 	if h := os.Getenv("STOWAGE_DEPLOY_HOME"); h != "" {
-		return h
+		return absolute(env.Home(h))
 	}
 	d, err := os.Getwd()
 	if err != nil {
@@ -47,12 +49,20 @@ func home() string {
 	return d
 }
 
-// cache is the operator's cache: STOWAGE_DEPLOY_CACHE, else .cache in the operator's directory.
+// cache is the operator's cache: STOWAGE_DEPLOY_CACHE (~/ as home's), else .cache in the operator's directory.
 func cache(h string) string {
 	if c := os.Getenv("STOWAGE_DEPLOY_CACHE"); c != "" {
-		return c
+		return absolute(env.Home(c))
 	}
 	return filepath.Join(h, ".cache")
+}
+
+// absolute is p from the working directory (as it is, should that not be known).
+func absolute(p string) string {
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return p
 }
 
 func load() (*app.App, error) {

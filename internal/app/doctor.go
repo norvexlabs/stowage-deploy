@@ -47,7 +47,7 @@ type Check struct {
 }
 
 // Doctor checks the operator's directory home before anything is made, each check on its own:
-// the stowage and OpenTofu found, .env complete (the tool's keys, the cloud's, each pinned
+// the stowage and OpenTofu found, .env complete (the tool's keys, the store's, the cloud's, each pinned
 // product's), each pin's release still signed by a release key, the store reachable and honouring
 // conditional writes, this machine within SSH_SOURCES, the age identity opening what is sealed
 // for AGE_RECIPIENTS (unset: nothing is sealed, said), and AGE_RECIPIENTS the keys the store
@@ -74,7 +74,9 @@ func Doctor(ctx context.Context, home, cache string, load func(home, cache strin
 	} else {
 		add("stowage", fmt.Sprintf("%s names %s", cli.Bin, stowagecli.Capability), nil)
 	}
-	if v, err := exec.CommandContext(ctx, tofu.Binary, "version").Output(); err != nil {
+	version := exec.CommandContext(ctx, tofu.Binary, "version")
+	version.Env = env.Child("TF_*")
+	if v, err := version.Output(); err != nil {
 		add("opentofu", "", fmt.Errorf("%s version: %v: install OpenTofu", tofu.Binary, err))
 	} else {
 		add("opentofu", strings.SplitN(strings.TrimSpace(string(v)), "\n", 2)[0], nil)
@@ -84,7 +86,7 @@ func Doctor(ctx context.Context, home, cache string, load func(home, cache strin
 		add(".env", "", err)
 		return out
 	}
-	add(".env", "the tool's and "+a.P.Name()+"'s keys", nil)
+	add(".env", "the tool's, the store's and "+a.P.Name()+"'s keys", nil)
 	if o.Releases {
 		judged := true
 		fps, err := keyFingerprints(a)

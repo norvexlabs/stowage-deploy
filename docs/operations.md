@@ -23,15 +23,15 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 
 | Command | What it does |
 |---|---|
-| `init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C]` | a new operator's directory, the working directory (or `STOWAGE_DEPLOY_HOME`): refused when it holds `.env` (`.env exists: init makes a new operator's directory`), before anything is written. Each `--key` (required: a PEM public key, its first block a `PUBLIC KEY` or `RSA PUBLIC KEY` as Stowage reads it, or a release workflow's identity, a JSON object; a file name with a comma, a line break or a quote refused) checked, then copied into `keys/` (an identical file there kept, another refused); the product's first release pinned as `pin` pins it (`--version`, else the channel's latest: `stowage resolve … latest`; `--channel` default `stable`), its providers mirrored by the first run; what reaches the registry before `.env` exists is read from the environment alone, never an argument (`STOWAGE`, `REGISTRY_CA_FILE` — relative to the operator's directory —, `REGISTRY_PULL_USER`, `REGISTRY_PULL_PASSWORD`; unset: `stowage` on `PATH` and this machine's `docker login`; a value with a line break, or within quotes, refused before anything is written), and written into `.env` as given; then the stacks, then `.env` (0600): `PROVIDER` (`--cloud`: `scaleway`, the default, `truenas` or `vsphere`), `RELEASE_PUBLIC_KEY_FILES` (`keys/…`), then every key of the tool, of the cloud and of the product's descriptor (`env`), each under a comment of its meaning (a descriptor key's `description`, else its root variable; `(secret)`, `(a file's path)`; `required:` unless optional), a key with a default written commented out holding it, every other left empty — secrets included. Each stack the descriptor offers (`stacks:`) is written to `stacks/<name>.yaml` before `.env`, one already there kept (warned): a run that fails is run again as is |
-| `doctor` | each check on the operator's directory, before anything is made, a failure with its fix, exit 1 when one fails: `stowage` (it names `release-discovery`: Stowage 0.62.0 or later), `opentofu` (`tofu version`), `.env` (it loads as every command loads it: the tool's keys and the cloud's), `release keys` (each `RELEASE_PUBLIC_KEY_FILES` key's fingerprint, `sha256:` of its DER public key as Stowage's `signed_by` names it; the file's first PEM block, a `PUBLIC KEY` or `RSA PUBLIC KEY`, as Stowage reads it: another first block refused; for a release workflow's identity, the workflow's name), `release <product>` per pin (its release still signed, read by `stowage resolve`, a yank since it was pinned said; each box's installer alike, at the revision pinned, by a key its roots are given: the public keys alone unless its descriptor says `workflow_identities: true`; its `.env` keys as every run checks them: required ones, `with` pairs, file keys), `deployed releases` (each release a deployment's units are at, checked as a pin's is: one refused is named with its units, a key taken out too early to be put back; a deployment made on another cloud than `PROVIDER` is named, not checked; left out when a key file failed its own check), `store` (a probe object, `<STATE_PREFIX>/operator/doctor-<hex>`, written twice with a conditional create, the second refused as the state lock and the backup identity need, then purged, every version; a probe that could not be removed fails the check, naming it; a second write that fails otherwise is said as it failed), `SSH_SOURCES` (this machine admitted, as an apply checks it), `age` (with `AGE_RECIPIENTS` set, a probe sealed for them opened by `AGE_IDENTITY_FILE`, and classic keys alone warned of on a `!` line after it, never failed; unset, said: nothing is sealed), `recipients` (with `AGE_RECIPIENTS` set, compared with the keys the store records its sealed objects sealed for, `<STATE_PREFIX>/operator/recipients`, read in clear, no identity needed: the same keys pass; others fail with the refusal every backup and seal would give, naming the keys it adds and lacks and the fix, `stowage-deploy recipients` or another operator's `AGE_RECIPIENTS` ([Changing AGE_RECIPIENTS](#changing-age_recipients)); no keys recorded passes, said: no backup identity yet, the first `create`, `reconfigure`, `backup` or `backup import` makes it and records them, or a backup identity whose keys are not recorded, a store made before stowage-deploy 0.9.0, with a `!` note that `recipients` would make a new backup identity on its first run; a store that cannot be read fails it). `create` runs it first, the pins' checks left out (it checks the products it opens), and with `--root-dir` (a development run) a failure of `stowage` or the release keys is warned of, not refused; it is refused when another check fails |
+| `init <product> --from <prefix>/<name>-installer --key FILE [--key FILE]… [--channel C] [--version V] [--cloud C]` | a new operator's directory, the working directory (or `STOWAGE_DEPLOY_HOME`): refused when it holds `.env` (`.env exists: init makes a new operator's directory`), before anything is written. Each `--key` (required: a PEM public key, its first block a `PUBLIC KEY` or `RSA PUBLIC KEY` as Stowage reads it, or a release workflow's identity, a JSON object; a file name with a comma, a line break or a quote refused) checked, then copied into `keys/` (an identical file there kept, another refused); the product's first release pinned as `pin` pins it (`--version`, else the channel's latest: `stowage resolve … latest`; `--channel` default `stable`), its providers mirrored by the first run; what reaches the registry before `.env` exists is read from the environment alone, never an argument (`STOWAGE`, `REGISTRY_CA_FILE` — relative to the operator's directory —, `REGISTRY_PULL_USER`, `REGISTRY_PULL_PASSWORD`; unset: `stowage` on `PATH` and this machine's `docker login`; a value with a line break, or within quotes, refused before anything is written), and written into `.env` as given; then the stacks, then `.env` (0600): `PROVIDER` (`--cloud`: `scaleway`, the default, `truenas` or `vsphere`), `RELEASE_PUBLIC_KEY_FILES` (`keys/…`), then every key of the tool, of the store ([Store](#store): one section, the same for every cloud), of the cloud and of the product's descriptor (`env`), each under a comment of its meaning (a descriptor key's `description`, else its root variable; `(secret)`, `(a file's path)`; `required:` unless optional), a key with a default written commented out holding it, every other left empty — secrets included. Each stack the descriptor offers (`stacks:`) is written to `stacks/<name>.yaml` before `.env`, one already there kept (warned): a run that fails is run again as is |
+| `doctor` | each check on the operator's directory, before anything is made, a failure with its fix, exit 1 when one fails: `stowage` (it names `release-discovery`: Stowage 0.62.0 or later), `opentofu` (`tofu version`), `.env` (it loads as every command loads it: the tool's keys, the store's and the cloud's, every one missing named), `release keys` (each `RELEASE_PUBLIC_KEY_FILES` key's fingerprint, `sha256:` of its DER public key as Stowage's `signed_by` names it; the file's first PEM block, a `PUBLIC KEY` or `RSA PUBLIC KEY`, as Stowage reads it: another first block refused; for a release workflow's identity, the workflow's name), `release <product>` per pin (its release still signed, read by `stowage resolve`, a yank since it was pinned said; each box's installer alike, at the revision pinned, by a key its roots are given: the public keys alone unless its descriptor says `workflow_identities: true`; its `.env` keys as every run checks them: required ones, `with` pairs, file keys), `deployed releases` (each release a deployment's units are at, checked as a pin's is: one refused is named with its units, a key taken out too early to be put back; a deployment made on another cloud than `PROVIDER` is named, not checked; left out when a key file failed its own check), `store` (a probe object, `<STATE_PREFIX>/operator/doctor-<hex>`, written twice with a conditional create, the second refused as the state lock and the backup identity need, then purged, every version; a probe that could not be removed fails the check, naming it; a second write that fails otherwise is said as it failed), `SSH_SOURCES` (this machine admitted, as an apply checks it), `age` (with `AGE_RECIPIENTS` set, a probe sealed for them opened by `AGE_IDENTITY_FILE`, and classic keys alone warned of on a `!` line after it, never failed; unset, said: nothing is sealed), `recipients` (with `AGE_RECIPIENTS` set, compared with the keys the store records its sealed objects sealed for, `<STATE_PREFIX>/operator/recipients`, read in clear, no identity needed: the same keys pass; others fail with the refusal every backup and seal would give, naming the keys it adds and lacks and the fix, `stowage-deploy recipients` or another operator's `AGE_RECIPIENTS` ([Changing AGE_RECIPIENTS](#changing-age_recipients)); no keys recorded passes, said: no backup identity yet, the first `create`, `reconfigure`, `backup` or `backup import` makes it and records them, or a backup identity whose keys are not recorded, a store made before stowage-deploy 0.9.0, with a `!` note that `recipients` would make a new backup identity on its first run; a store that cannot be read fails it). `create` runs it first, the pins' checks left out (it checks the products it opens), and with `--root-dir` (a development run) a failure of `stowage` or the release keys is warned of, not refused; it is refused when another check fails |
 | `create <slug> [--stack S] [--location L] [-t\|--template T] [--with <unit>] [--from-set <time>] [--product P --root-dir D] [--input [<unit>:]KEY=VALUE]… [options]` | units in order; `repeated` units and optional units not named are left out. Handoffs run between applies (below). `later` values are left out. A unit takes the options its root on the cloud declares the variable of, and those a handoff of its product answers with: an option given that no unit takes is refused, and an `ask: true` option is asked only of a unit that takes it. `--input`: [Release inputs](#release-inputs). `--from-set` ([A deployment made from a set](#a-deployment-made-from-a-set)) |
 | `add <slug> <unit> [<name>] [--input [<unit>:]KEY=VALUE]… [options]` | an optional unit, or one instance of a repeated unit |
 | `remove <slug> [<unit> [<name>]]` | the deployment, a unit or an instance: every unit's destroy planned (unrefreshed) and checked first — refused, nothing more applied or recorded, when it would destroy a destroy-time step its root no longer declares (`tf … apply` first, or `tf … state rm` with the machines gone: [What stowage-deploy checks](contract.md#what-stowage-deploy-checks)) —, then recorded as under way, then every unit's protection lifted (an apply each, in reverse order, of protection changes alone: the whole plan when it does nothing else, else `-target` of what it lifts, nothing when that is none; the targeted plan's updates in place applied with it; refused before anything of that unit is applied (the units lifted before it stay lifted, the error naming them), naming its fix, when the plan destroys or replaces an object the state holds protected — tainted: `stowage-deploy tf <slug> <unit> [<name>] untaint '<address>'`; else `tf … state rm '<address>'` — a deposed object held protected included — or when the targeted plan creates, replaces, destroys or forgets anything — `tf … apply -target='<address>'` of what it needs first (allowed while the remove is under way), else `tf … state rm` of each target the state records as needing it; what `state rm` takes out is forgotten, not destroyed, a deposed object with its current one: what they made is deleted by hand: contract rule 6), then each destroyed in reverse order, then the record drops them; asks for the slug typed back. While a remove is under way (one stopped, its error naming the units whose protection is lifted already), every command that applies or backs the deployment up is refused (`a remove is under way …: remove <slug> [<unit> [<name>]] takes it up`), as is another unit's remove. A unit is not removed alone while a unit of the deployment needs it (wiring or `after`): `<slug>: <other> is wired to <unit> (or after it): remove <slug> <other> first` (for a repeated one, each of its instances: `remove <slug> <other> <name>, then …`); a repeated unit whose instances are all removed needs nothing. A unit is not removed alone while a unit that stays took a kit it issued (`<unit> took the kit <it> issued (<handoff>), which keeps its box <box> made`): remove that unit first when it is optional, or the whole deployment |
 | `reconfigure <slug> [--input [<unit>:]KEY=VALUE]… [options]` | `later` values (a secret one into its option's operator file, sealed; the variable added to `given`), changed options (a map's or a list's given whole) and release inputs; SSH sources from `.env`; every unit applied, powered-off units left off |
 | `credentials <slug>… \| --all` | the `.env` credentials given again: `secret_inputs_version` raised (a root replaces what depends on it), per unit whose root declares it |
-| `rekey <slug>… \| --all` | every state written again with `STATE_PASSPHRASE`, those written with `STATE_PASSPHRASE_OLD` read with it; with `--all`, once every one is, `STATE_PASSPHRASE_OLD` taken out of `.env`; the operator's files sealed again ([Rotating the state passphrase](#rotating-the-state-passphrase)); refused when `STATE_PASSPHRASE_OLD` is not set |
-| `recipients` | the store's sealed objects sealed again for `AGE_RECIPIENTS` once it changed, under the operator's lock: a key removed makes a new backup identity, the one before kept for the sets encrypted to it; a key added alone keeps it; then the operator's files; each deployment whose boxes keep their own backups for other keys named, with its `reconfigure` ([Changing AGE_RECIPIENTS](#changing-age_recipients)) |
+| `rekey <slug>… \| --all` | every state written again with `STATE_PASSPHRASE`, those written with `STATE_PASSPHRASE_OLD` read with it; with `--all`, once every one is, `STATE_PASSPHRASE_OLD` taken out of `.env`; the operator's files sealed again ([Rotating the state passphrase](#rotating-the-state-passphrase)); refused when `STATE_PASSPHRASE_OLD` is not set, and, with `--all`, when the store read lists no deployment (`no deployment in the store read, …`: the line is kept, as another store's or prefix's states may still need it) |
+| `recipients` | the store's sealed objects sealed again for `AGE_RECIPIENTS` once it changed, under the operator's lock: a key removed makes a new backup identity, the one before kept for the sets encrypted to it; a key added alone keeps it; then the operator's files; each deployment whose boxes keep their own backups for other keys named, with its `reconfigure` ([Changing AGE_RECIPIENTS](#changing-age_recipients)). It needs the store's keys alone, no cloud's |
 | `unlock <slug> \| operator` | the deployment's lock (`operator`: the operator's, which `recipients` and each seal of the operator's files hold) taken away once the run that held it is gone: its holder said, then asked (`--yes` without a terminal), the lock deleted when it is still the one shown ([One run at a time](#one-run-at-a-time)) |
 | `releases <product>` | the product's pin, then the releases of its channel after the pinned version, from the registry alone (`stowage resolve --after`), each its version's latest revision signed by a release key, in the release scheme's order (Stowage's), a yanked one marked; the pinned version's latest revision when it is not the pin's (`pin` it again). It needs `.env`'s release keys, not the cloud's |
 | `changelog <product> [<version>] [--to V]` | the changelog from the product's signed releases: each release after the pin on its channel up to the latest (`--to V`: up to V, refused when V is not after the pin: `V is not after the pin …`), or one version's section alone (a yanked one taken too); each section headed `## <version> (revision N)`, a yanked one marked, a release recording none said so. A version and `--to` together are refused |
@@ -49,7 +49,7 @@ The slug `operator` is reserved: the store keeps the operator's files under it.
 | `tf <slug> <unit> [<name>] …` | OpenTofu itself on the unit's state, in a working copy of its own removed after the run (whatever it writes to the root, `init -upgrade` or `providers lock` say, never reaches the copy deployments share); `plan`, `apply`, `destroy`, `import`, `refresh` and `console` are given the variables an ordinary run gives the unit (its options, its upstream units' outputs, `deletion_protection = true`, and each kit its record names taken by its boxes, as the instance's empty path), so they plan what an ordinary run would; allowed while a remove is under way |
 | `ssh <slug> [<unit>[.<name>]/<box>] [-- <command>…]` | a login shell on one of the deployment's boxes, or the command after `--` run there (its flags pass untouched; ssh joins its words with spaces and the box's shell reads them), with this process's standard input, output and error; a terminal is allocated on the box (`-t`) when standard input and output are both one here, none (`-T`) otherwise. The box is named as `check` names it, and only its unit's state is read; left out, the deployment's one box made and powered on. The trust is every command's on a box (below: SSH trusts the box's pinned key alone): `SSH_KEY_FILE` alone, the box's address, user and host key read from its unit's state, the host key written to a known_hosts file of the session's own (0600, removed when it ends). The remote command's exit status is stowage-deploy's; ssh's own failure (`255`) is "unreachable" (exit 1). An interrupt, hang-up, quit or termination stowage-deploy receives is passed to ssh, and a session it ends (or a signal that ends ssh) exits 128 + the signal's number (`130` for an interrupt), one received while ssh reads its options included. ssh's own `255` cannot be told from a remote command that itself exits `255`: both are reported as "the box did not answer, or the command itself exited 255". Refused: several boxes made and none named, or a box the deployment does not have (each naming the boxes, a reserved or powered-off one marked); no box made and powered on; a reserved box (`reserved, not made`); a unit powered off (`start <slug>` first) or never made whole; a made box its unit's root gives no address, user or host key (contract rule 4: the product's root is to fix; `tf <slug> <unit> [<name>] output boxes` shows what it gives); a flag before `--` but `-y` and `-v` (taken as `tf` takes them), and `--` with nothing after it. It reads the states and takes no lock ([One run at a time](#one-run-at-a-time)) |
 | `templates` | the descriptors' templates, each read in its pin's package (fetched when the cache lost it); it needs `.env`'s release keys, not the cloud's |
-| `bootstrap` | this machine an operator's again, from the sealed operator files |
+| `bootstrap` | this machine an operator's again, from the sealed operator files: the store's keys and the age identity, no cloud's key ([Bootstrap](#bootstrap)) |
 
 ## Plain and styled output
 
@@ -231,6 +231,26 @@ of the operator's files (after every command that changes a deployment, `rekey`,
 … stowage-deploy unlock operator`), warned of after a command, a failure of `backup`; `recipients`
 is refused at once. `unlock operator` takes it away once that run is gone.
 
+## A state not in the store
+
+A unit the record says is applied has its state in the store. One whose state is not there (moved,
+deleted, or this `.env` names another store) is refused by every command that opens it, `remove` and
+`rekey` too, `tf` alone excepted: `<slug>/<unit>: applied, but its state is not in the store read, …`,
+naming the store and the state's key. Planned from nothing, everything it made would be made again
+beside what runs.
+
+- **Put it back** at that key as it was, still encrypted: an earlier version of the object, or a copy
+  (`tf <slug> <unit> state push <file>` takes a state in clear alone).
+- **Lost for good**: put an empty file (0 bytes) at that key. It says that nothing is known of what the
+  unit made. `rekey` passes over it, and a remove of the unit (`remove <slug> <unit> [<name>]` when it
+  can be removed alone, else `remove <slug>`, which destroys the deployment's other units too) warns
+  that nothing of it is destroyed and drops it: delete its machines on the cloud by hand. Any other run
+  would make the unit again. What another unit is wired from it is left out of that unit's own remove;
+  where its root requires the value (a variable with no default), OpenTofu refuses (`No value for
+  required variable`): give it by hand, `tf <slug> <that unit> apply -var <variable>=<value>` (with `-var
+  deletion_protection=false` where its root declares it), then the same with `destroy`, then the remove
+  again.
+
 ## Rotating the state passphrase
 
 `STATE_PASSPHRASE` encrypts every state and plan. To change it (one that leaked, an operator gone):
@@ -254,7 +274,11 @@ is refused at once. `unlock operator` takes it away once that run is gone.
    with the old passphrase, which a pull and push never replaces. Each unit says `no state`,
    `already written with STATE_PASSPHRASE` or `written again`.
 3. `rekey --all` lists the deployments again once those listed are done, until none is new (one
-   recorded meanwhile is rekeyed too; with none in the store, nothing is). Then it takes the
+   recorded meanwhile is rekeyed too). A store that lists none at all is refused, the store read
+   named and the `STATE_PASSPHRASE_OLD` line kept: another bucket or `STATE_PREFIX` looks the same. If
+   the store is the right one, it holds no state: take the line out by hand, then `stowage-deploy
+   recipients` seals the operator's files without it. A unit recorded as applied whose state is not in
+   the store is refused too, the line kept. Then `rekey --all` takes the
    `STATE_PASSPHRASE_OLD` line out of `.env` (every other line kept as written, the file replaced
    at once, written as this user with its mode kept, a link followed), then seals the operator's
    files again ([Bootstrap](#bootstrap)): the sealed `.env` holds the new passphrase and not the
@@ -274,7 +298,8 @@ passphrases: a state written by the first pass alone is read by the next run's f
 `state_next`, with the `STATE_PASSPHRASE` that run had. A state that opens with neither passphrase
 stops the run, named, and is left as it was; the refusal says that a state a stopped run wrote
 once opens only with that run's `STATE_PASSPHRASE`. `rekey <slug>…` rekeys those
-deployments alone. A bucket that keeps object versions keeps each state's earlier versions,
+deployments alone. `rekey` needs the store's keys and the passphrases alone: `PROVIDER` and the
+clouds' keys are not read, and one run takes the deployments of every cloud. A bucket that keeps object versions keeps each state's earlier versions,
 written with the old passphrase: delete them where a leaked passphrase is the reason.
 
 ## Changing AGE_RECIPIENTS
@@ -319,7 +344,8 @@ sealed for are recorded beside them (`<prefix>/operator/recipients`). To add or 
 
 What a removed operator keeps: every set made before the removal (each backup and export is
 encrypted to `AGE_RECIPIENTS` too, and they could open the identity it was encrypted to), any key
-or file they copied (the backup identities, `.env` with the cloud's keys and `STATE_PASSPHRASE`),
+or file they copied (the backup identities, `.env` with the cloud's and the store's keys and
+`STATE_PASSPHRASE`),
 and, in a bucket that keeps object versions, the earlier versions of the sealed objects. Removing
 them stops the sets made from here on and the sealed objects' current versions alone: where they
 are no longer trusted, also rotate what `.env` holds (the cloud's and the store's keys,
@@ -332,7 +358,8 @@ must be pinned to one exact version. It is installed into `.cache/mirror`, check
 README says: the key from `keys/norvexlabs-gpg-public.asc` at the release tag, read by `gpg` (in
 a keyring of its own, removed after) and its fingerprint compared with the one pinned in the tool,
 `gpgv` against that key alone, then the zip against `SHA256SUMS`. Every unit
-runs with `TF_CLI_CONFIG_FILE=.cache/tofu/cli.tfrc`, which serves the mirror.
+runs with `TF_CLI_CONFIG_FILE=.cache/tofu/cli.tfrc`, which serves the mirror: the operator's own CLI
+configuration (`~/.tofurc`) is never read.
 
 ## Bootstrap
 
@@ -349,17 +376,21 @@ ones`). It restores a `~/` file only when the sealed `.env` names it, names the 
 it is, or it is the tool's default SSH key (`SSH_KEY_FILE` unset).
 
 There is no `.env` yet, so bootstrap reads its keys from the environment alone, never from a
-file: `PROVIDER` (default `scaleway`) and that cloud's keys ([Clouds](#clouds)) — the ones every
-command requires, and its state bucket's or S3 store's unless `STATE_STORE=local` —,
-`STATE_PREFIX` when it is not `stowage-deploy`, `STATE_STORE` and `STATE_DIR` for a local store,
-and `AGE_IDENTITY_FILE` when the identity is not `~/.config/sops/age/keys.txt`. It writes into the
-operator's directory (`STOWAGE_DEPLOY_HOME`, else found as every command finds it: run it in a new,
-empty directory). On Scaleway:
+file: the store's (`STATE_S3_ENDPOINT`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY`, and
+`STATE_S3_REGION`, the endpoint's region, when it is not `us-east-1`: [Store](#store)), or
+`STATE_STORE=local` and `STATE_DIR` for a local one; `STATE_PREFIX` when it is not `stowage-deploy`;
+and `AGE_IDENTITY_FILE` when the identity is not `~/.config/sops/age/keys.txt`. A path given as `~/…`,
+quoted in the shell, is the home directory's, as in `.env`. It reads no `PROVIDER`
+and no cloud's key: they come back in the sealed `.env`. A store's key missing is refused, every one
+named (`the environment lacks …`) and `STATE_S3_REGION` beside them when it is unset, nothing
+written; a store that holds no sealed files is named (`not in the store read, …`). It writes into the operator's directory
+(`STOWAGE_DEPLOY_HOME`, else found as every command finds it: run it in a new, empty directory).
+With the store in Scaleway's Object Storage:
 
 ```sh
 mkdir ~/ops && cd ~/ops
-PROVIDER=scaleway SCW_ACCESS_KEY=… SCW_SECRET_KEY=… SCW_DEFAULT_PROJECT_ID=… \
-  STATE_BUCKET=… DISK_BUCKET=… stowage-deploy bootstrap
+STATE_S3_ENDPOINT=https://s3.nl-ams.scw.cloud STATE_S3_REGION=nl-ams \
+  STATE_BUCKET=… STATE_ACCESS_KEY=… STATE_SECRET_KEY=… stowage-deploy bootstrap
 stowage-deploy list
 ```
 
@@ -371,8 +402,39 @@ never the only copy once `AGE_RECIPIENTS` is set.
 
 ## Store
 
-Everything is under `STATE_PREFIX` in the cloud's state bucket (`STATE_BUCKET`, [Clouds](#clouds)),
-or, with `STATE_STORE=local`, in a directory of this machine (below):
+One store holds every deployment's states, records, backups and sealed files, whatever cloud its
+boxes are on: an S3-compatible bucket `.env` names by keys of its own, never by `PROVIDER`. It may be
+a cloud's object storage, that cloud's or another's, or a service of the operator's. Changing
+`PROVIDER` moves nothing.
+
+| Key | |
+|---|---|
+| `STATE_S3_ENDPOINT` | required: the store's URL, `https://<host>[:<port>]`, its certificate trusted by this machine (a cloud's own setting, `TRUENAS_INSECURE` or `VSPHERE_ALLOW_UNVERIFIED_SSL`, does not cover the store); `http://` on a trusted network alone; no path, user, query or fragment |
+| `STATE_S3_REGION` | the region the endpoint is of, which every request is signed for (default `us-east-1`, wrong for a cloud's store elsewhere) |
+| `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY` | required: the bucket, and the store's key: one of its own, with rights on that bucket alone, or a cloud's |
+| `STATE_LOCK` | `true` (default) or `false`, exactly: OpenTofu's lock file in the bucket (conditional writes) |
+
+Each required one missing is refused, every one named at once (`.env lacks STATE_ACCESS_KEY …`), with
+`STATE_PASSPHRASE` and the cloud's missing keys beside them, and `STATE_S3_REGION` when it is unset.
+In Scaleway's Object Storage the endpoint is its region's and
+the region must be the same: `STATE_S3_ENDPOINT=https://s3.nl-ams.scw.cloud`,
+`STATE_S3_REGION=nl-ams`; the key is an API key's, `SCW_ACCESS_KEY` and `SCW_SECRET_KEY`'s values or
+another's (its default project the bucket's).
+
+OpenTofu gets the store's key in its environment alone (`AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`), redacted from the logs, never in its backend configuration or an argument;
+no cloud's key is given under those names, and the store's under no other. Every `AWS_*` variable of
+the operator's shell (a session token, a profile, another endpoint, a customer encryption key) is
+taken out of OpenTofu's environment, and the operator's AWS files (`~/.aws/config`,
+`~/.aws/credentials`) are read as empty (`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` name
+`/dev/null`), with `STATE_STORE=local` too: the backend takes the `.env`'s settings and key alone. A
+product's root with an AWS provider takes its credentials by variables ([contract](contract.md#1-backend)). The backend addresses the bucket by path. The store must honour conditional
+writes (`If-None-Match`): stowage-deploy writes the locks and the backup identity with them (two
+operators never make two), and OpenTofu's lock file needs them.
+
+Everything is under `STATE_PREFIX` (default `stowage-deploy`; no space, no leading, trailing or double
+slash, no `.` or `..` between slashes) in the bucket, or, with `STATE_STORE=local`, in a directory of this
+machine (below):
 
 ```
 <prefix>/<slug>/deployment.json                         {format, slug, stack, cloud, location, units: {<unit>: {product, pin, settings, given, kept, applied, dev, carried} | {product, instances: {<name>: {…}}}}, taken, unproven, restore}; never a secret
@@ -416,10 +478,10 @@ directory's), 0600 in 0700 directories, backups included (on this machine alone:
 elsewhere is the operator's to make), written whole (a temporary file renamed); a removed key's
 directory stays, empty when it held nothing else (a failed backup's set directory: no key, never
 read as a set); a state is
-OpenTofu's local backend's, still encrypted. The cloud's state keys (Scaleway's `STATE_BUCKET`,
-TrueNAS's and vSphere's `STATE_S3_*`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY`,
-the three clouds' `STATE_LOCK`) are then neither needed nor read. Each unit runs on OpenTofu's local backend: the
-root still declares its cloud's empty backend block (contract rule 1), and stowage-deploy writes
+OpenTofu's local backend's, still encrypted. The bucket's keys (`STATE_S3_ENDPOINT`,
+`STATE_S3_REGION`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY`, `STATE_LOCK`) are then
+neither needed nor read. Each unit runs on OpenTofu's local backend: the
+root still declares its empty `s3` backend block (contract rule 1), and stowage-deploy writes
 `backend_override.tf` (`terraform { backend "local" {} }`) into the unit's working copy, the
 state's file given by `-backend-config`. Nothing kept there survives this machine: no other
 operator sees the deployments, and `bootstrap` has nothing to read elsewhere.
@@ -510,32 +572,35 @@ carried), plans each in order, and records a unit's pin once it is applied (the 
 
 `.env`'s `PROVIDER` names the cloud (default `scaleway`); an unknown one is refused naming those
 there are, and a missing key of the cloud's is refused naming it. A deployment is on the cloud it
-was created on: opening one with another `PROVIDER` is refused. Each cloud gives a root its
+was created on: opening one with another `PROVIDER` is refused, but by `rekey`, which needs no cloud. Each cloud gives a root its
 account variables (contract rule 3) and passes its keys to OpenTofu in the environment, never on a
 command line; logs redact every value it passes of 4 characters or more (TrueNAS's endpoint and
 vSphere's server too) but a setting that is no secret: vSphere's user (a name such as `root` would
-blank every match) and `VSPHERE_ALLOW_UNVERIFIED_SSL` (`true` or `false`). The AWS settings of the
-operator's shell (`AWS_SESSION_TOKEN`, `AWS_PROFILE`, `AWS_SHARED_CREDENTIALS_FILE`,
-`AWS_CONFIG_FILE`, the role and container credential variables, `AWS_ENDPOINT_URL[_S3]`,
-`AWS_CA_BUNDLE`) are taken out of OpenTofu's environment: the backend signs with the `.env`'s key
-alone.
+blank every match) and `VSPHERE_ALLOW_UNVERIFIED_SSL` (`true` or `false`). No unit's OpenTofu sees a cloud's variables of
+the operator's shell, its own cloud's or another's: every `SCW_*`, `SCALEWAY_*`, `TRUENAS_*` and `VSPHERE_*` one is
+taken out of its environment before the `.env`'s are given (a provider's other settings, its API's
+address among them, would send the `.env`'s key elsewhere). Neither it nor any other program
+stowage-deploy runs (`stowage`, `ssh`, a release's installer, `gpg`) sees the tool's own secrets the
+shell may hold for `bootstrap`: `STATE_*` and `REGISTRY_PULL_PASSWORD`. Every other variable, a
+product's own among them, reaches it, but `TF_*`. Where the states and
+records are kept is not the cloud's: the same keys name the store whatever the cloud
+([Store](#store)).
 
-**`scaleway`**: a zone of one region, the states and disks in that region's Object Storage.
+**`scaleway`**: a zone of one region, the release disks in that region's Object Storage.
 
 | Key | |
 |---|---|
 | `SCW_ACCESS_KEY`, `SCW_SECRET_KEY`, `SCW_DEFAULT_PROJECT_ID` | required: the API key and its project |
-| `STATE_BUCKET`, `DISK_BUCKET` | required: the buckets of the states and of the release disks |
+| `DISK_BUCKET` | required: the bucket of the release disks, in the region of `SCW_ZONE` |
 | `SCW_ZONE` | the default location (default `nl-ams-1`); a location must be a zone of its region |
-| `STATE_LOCK` | `true` (default) or `false`: OpenTofu's lock file in the bucket (conditional writes) |
 
-Account variables: `project`, `bucket` (the disk bucket). OpenTofu gets the key as both
-`SCW_*` and `AWS_*` (the backend's); `SCW_ZONE`, `SCW_DEFAULT_ZONE`, `SCW_DEFAULT_PROJECT_ID` and
-`SCW_DEFAULT_REGION` are taken out of its environment too (the root's variables give them). A stopped
+Account variables: `project`, `bucket` (the disk bucket). OpenTofu gets the key as
+`SCW_ACCESS_KEY` and `SCW_SECRET_KEY`, and no other `SCW_*` setting (the root's variables give the zone
+and the project) but `SCW_CONFIG_PATH`, an empty file: the operator's own Scaleway configuration
+(`~/.config/scw/config.yaml`) is never read. A stopped
 run's incomplete uploads of the unit's own disks are aborted at `remove`.
 
-**`truenas`**: one TrueNAS SCALE host, a unit's VM made in one of its pools (the location); the
-states in any S3-compatible store.
+**`truenas`**: one TrueNAS SCALE host, a unit's VM made in one of its pools (the location).
 
 | Key | |
 |---|---|
@@ -546,24 +611,17 @@ states in any S3-compatible store.
 | `TRUENAS_ATTACH` | required: the bridge the VMs' primary NIC attaches to (`br0`) |
 | `TRUENAS_GATEWAY`, `TRUENAS_DNS` | required: the network's IPv4 gateway; its DNS servers, IPv4, comma-separated |
 | `TRUENAS_INSECURE` | `true` or `false` (default), exactly: accept the host's self-signed certificate (the host's API alone); otherwise the host's certificate is checked against this machine's trusted CAs |
-| `STATE_S3_ENDPOINT` | required: the store's URL, `https://<host>[:<port>]`, its certificate trusted by this machine (`TRUENAS_INSECURE` does not cover the store); `http://` on a trusted network alone; no path, user, query or fragment |
-| `STATE_S3_REGION` | the store's region (default `us-east-1`) |
-| `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY` | required: the states' bucket and the store's key |
-| `STATE_LOCK` | as Scaleway's |
 
 Account variables: `parent_dataset`, `attach`, `gateway`, `dns` (a list), `insecure` (a bool).
 OpenTofu gets `TRUENAS_ENDPOINT` and `TRUENAS_API_KEY` (the truenas provider, the VM module's
 steps and its stop before a destroy read them), `TRUENAS_INSECURE_SKIP_VERIFY=1` with
 `TRUENAS_INSECURE=true` (the stop before a destroy reads the certificate's check from the
-environment alone, not from `insecure`), and the store's key as `AWS_*`; `TRUENAS_USERNAME`,
-`TRUENAS_PASSWORD`, `TRUENAS_URL`, `TRUENAS_INSECURE_SKIP_VERIFY` and `TRUENAS_CA_CERT` are taken out
-of its environment too, so the `.env`'s key, host and certificate check are the only ones. The backend addresses the bucket by
-path. The store must honour conditional writes (`If-None-Match`): stowage-deploy writes the backup
-identity with them (two operators never make two), and the lock file needs them. A stopped run leaves
-nothing on the host that no state records, so `remove` has nothing to clean.
+environment alone, not from `insecure`), and no other `TRUENAS_*` of the shell (`TRUENAS_USERNAME`,
+`TRUENAS_URL`, `TRUENAS_CA_CERT`), so the `.env`'s key, host and certificate check are the only ones. A
+stopped run leaves nothing on the host that no state records, so `remove` has nothing to clean.
 
 **`vsphere`**: one vCenter, a unit's VM deployed through one of its ESXi hosts onto one of its
-datastores (the location); the states in any S3-compatible store, as TrueNAS's. A lone ESXi host
+datastores (the location). A lone ESXi host
 without vCenter is not enough (the VM module deploys an OVA). This machine reaches vCenter and the
 ESXi host, each on 443: the OVA's disk is uploaded to the ESXi host itself (the vsphere provider
 writes it to the URL the import's lease names, the host's), its certificate checked as vCenter's.
@@ -580,19 +638,15 @@ writes it to the URL the import's lease names, the host's), its certificate chec
 | `VSPHERE_NETWORK` | required: the network (port group) the VMs' primary NIC attaches to, by name or path |
 | `VSPHERE_GATEWAY`, `VSPHERE_DNS` | required: the network's IPv4 gateway; its DNS servers, IPv4, comma-separated |
 | `VSPHERE_ALLOW_UNVERIFIED_SSL` | `true` or `false` (default), exactly: accept vCenter's and the ESXi host's certificates unverified (never the store's) |
-| `STATE_S3_ENDPOINT`, `STATE_S3_REGION`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY`, `STATE_LOCK` | as TrueNAS's: the same store, the same refusals, the same backend (the bucket addressed by path) |
 
 Account variables: `datacenter`, `cluster` and `folder` (null when unset), `esxi_host`, `network`,
 `gateway`, `dns` (a list); a product's `.env` or wiring giving a variable of one of these names
 (`cluster` and `folder` included, null when unset) is refused on vSphere, as every variable the tool
 gives (contract rule 3). OpenTofu gets `VSPHERE_SERVER`, `VSPHERE_USER`, `VSPHERE_PASSWORD` and
-`VSPHERE_ALLOW_UNVERIFIED_SSL` (the vsphere provider reads them) and the store's key as `AWS_*`;
-the vsphere provider's other settings are taken out of its environment, so the `.env`'s login is
-the one used: `VSPHERE_VCENTER`, `VSPHERE_PERSIST_SESSION`, `VSPHERE_VIM_SESSION_PATH`,
-`VSPHERE_REST_SESSION_PATH` (a session kept on disk would outlive the `.env`'s login),
-`VSPHERE_VIM_KEEP_ALIVE`, `VSPHERE_API_TIMEOUT`, `VSPHERE_CLIENT_DEBUG`,
-`VSPHERE_CLIENT_DEBUG_PATH` and `VSPHERE_CLIENT_DEBUG_PATH_RUN` (the client's debug log writes the
-login).
+`VSPHERE_ALLOW_UNVERIFIED_SSL` (the vsphere provider reads them), and no other `VSPHERE_*` of the
+shell, so the `.env`'s login is the one used: no other address (`VSPHERE_VCENTER`), no session kept on
+disk past that login (`VSPHERE_PERSIST_SESSION`), no debug log, which writes it
+(`VSPHERE_CLIENT_DEBUG`).
 
 `stop` and `start` power a vSphere box as any other: its root's power resource
 (terraform-stowage-vm 0.3.0 or later, `norvexlabs/stowage`'s `stowage_vm_power`) asks the guest to
@@ -628,7 +682,7 @@ connection) leaves that no state records stays until it is deleted by hand:
 
 | File | Holds |
 |---|---|
-| `.env` | the tool's keys (below), the cloud's ([Clouds](#clouds)), and the products' keys their descriptors' `env` names. `KEY=value` lines; `#` begins a comment |
+| `.env` | the tool's keys (below), the store's ([Store](#store)), the cloud's ([Clouds](#clouds)), and the products' keys their descriptors' `env` names. `KEY=value` lines; `#` begins a comment |
 | `stacks/<name>.yaml` | the stacks ([stack.md](stack.md)) |
 | `pins/<product>.env` | one per product: `PRODUCT`, `FROM`, `VERSION`, `REVISION`, `CHANNEL`, `OPENTOFU`, `SIGNED_BY`, `INSTALLER_<box>` (box names `[a-z][a-z0-9_]*`): [Releases and pins](#releases-and-pins). A pin with `REPO` or `REF` (written when releases came from git) is refused: `pin` the product again |
 | `.state/` | `STATE_STORE=local`'s records and states (`STATE_DIR`) |
@@ -640,15 +694,15 @@ The tool's `.env` keys:
 | `PROVIDER` | the cloud: `scaleway` (default), `truenas` or `vsphere` ([Clouds](#clouds)) |
 | `STATE_PASSPHRASE` | required, 16 characters at least: the key OpenTofu encrypts each state and plan with (`TF_ENCRYPTION`) |
 | `STATE_PASSPHRASE_OLD` | only while the passphrase is rotated: the one the states were written with, read by `rekey` alone, which takes it out of `.env` once every state is written again (`--all`); set, every other command that opens a unit is refused, naming `rekey --all`; equal to `STATE_PASSPHRASE`, refused at load ([Rotating the state passphrase](#rotating-the-state-passphrase)) |
-| `STATE_PREFIX` | the store's key prefix (default `stowage-deploy`; no space, no leading or trailing `/`) |
-| `STATE_STORE` | `s3` (default: the cloud's state bucket) or `local` ([Store](#store)) |
+| `STATE_PREFIX` | the store's key prefix (default `stowage-deploy`; no space, no leading, trailing or double `/`, no `.` or `..` between them) |
+| `STATE_STORE` | `s3` (default: the S3-compatible bucket `STATE_S3_ENDPOINT`, `STATE_S3_REGION`, `STATE_BUCKET`, `STATE_ACCESS_KEY`, `STATE_SECRET_KEY` and `STATE_LOCK` name) or `local` ([Store](#store)) |
 | `STATE_DIR` | `STATE_STORE=local`'s directory (default `.state`, the operator directory's when relative); refused with `s3` |
 | `SSH_SOURCES` | the CIDRs the boxes admit SSH from (each written masked, IPv4 `/8` or narrower, IPv6 `/16` or narrower, one at least); every apply gives them |
 | `PUBLIC_ADDRESS` | required by every apply: this machine's address as the boxes see it, which the apply checks `SSH_SOURCES` admits (an apply from elsewhere would shut this machine out of the boxes); `lookup`: asked of `https://1.1.1.1/cdn-cgi/trace` (Cloudflare's resolver, over IPv4, which sees this machine's address) at each apply, a lookup that finds nothing warned of; `none`: not checked. Unset, an apply is refused naming the three; anything else is refused at load |
 | `SSH_KEY_FILE` | the private key the boxes admit, written `~/<path>` (default `~/.ssh/id_ed25519`); its `.pub` beside it. Any other form (relative to the operator's directory, absolute, `~user/…`, leaving the home with `..`) is refused at load, naming its `~/` form when the file already lies under the home directory (`set SSH_KEY_FILE=~/<path>, the same file`), else `move the key and its .pub under the home directory and set SSH_KEY_FILE=~/<path>`; one ending in `.pub` (`set SSH_KEY_FILE=<it without .pub>`); and any, with no home directory known (`HOME` unset): `set HOME` ([Paths in the states](#paths-in-the-states)) |
 | `SSH_USER` | the user on the boxes (default `ops`) |
 | `RELEASE_PUBLIC_KEY_FILES` | required by `pin` and by a fetch of a package the cache lost: the release public keys (PEM files), and, for a product its GitHub workflow signs with no key, that workflow's identity (the JSON file the vendor publishes, [Releases and pins](#releases-and-pins)), comma-separated, each relative to the operator's directory, absolute or `~/…`; `~/…` with no home directory known, `HOME` unset, is refused: `no home directory is known for its ~/`), the only trust |
-| `REGISTRY_PULL_USER`, `REGISTRY_PULL_PASSWORD` | the registry's pull account (given to `stowage` in a Docker configuration of its own, never an argument; unset: the operator's own Docker login) and to the boxes |
+| `REGISTRY_PULL_USER`, `REGISTRY_PULL_PASSWORD` | the registry's pull account (given to `stowage` in a Docker configuration of its own, never an argument; unset: the operator's own Docker login, but by a credential helper that reads the `AWS_*` variables or `~/.aws`, which no unit's OpenTofu sees: give the pull account for such a registry) and to the boxes |
 | `REGISTRY_CA_FILE` | a PEM file the registry's certificate is checked against besides the system's (a mirror's) |
 | `STOWAGE` | the `stowage` binary: a name is looked up on `PATH` (default `stowage`); a path with a `/`, the operator directory's when relative. Before it is first run for a release, a command asks it `stowage capabilities --json` once and refuses one that does not name `release-discovery` (or has no such command): `… names no release-discovery capability (stowage capabilities): stowage-deploy needs Stowage 0.62.0 or later: install it (or set STOWAGE in .env to one)` |
 | `AGE_RECIPIENTS` | the age recipients the operator's files and the backup identity are sealed for (comma-separated, 1 to 15; changed, `recipients` seals them for it, and until then a backup or seal for it is refused: [Changing AGE_RECIPIENTS](#changing-age_recipients)): post-quantum keys (`age1pq1…`, `age-keygen -pq` makes one) or classic ones (`age1…`), never both kinds (refused, naming the classic keys to replace), of the backup identity's kind ([Store](#store)). Classic keys alone are warned of, never refused, by `doctor` and once by each run that seals for them, before it writes anything sealed (`create`, whose own `doctor` leaves it to that warning, `add`, `reconfigure`, `restore`, `remove`, `backup`, `upgrade` backing up first, `rekey`, `backup import`): `AGE_RECIPIENTS holds classic age keys alone (age1…): what is sealed for them … opens to a quantum computer later; post-quantum keys (age-keygen -pq makes one) go to a new store, …` |
@@ -691,7 +745,7 @@ the key 0600 too (stowage-deploy writes neither). An operator's directory kept i
 (`.gitignore`: `.env`, each operator file's name, `.state/`, `.cache/`); the store keeps the sealed
 copy.
 
-The binary reads, besides `.env`: `STOWAGE_DEPLOY_HOME`, the operator's directory (default: the
+The binary reads, besides `.env` (a path given as `~/…` is the home directory's, as there): `STOWAGE_DEPLOY_HOME`, the operator's directory (default: the
 first directory from the working directory up holding `.env` or `.env.example`, else the working
 directory); `STOWAGE_DEPLOY_CACHE`, the cache (default `.cache` in the operator's directory);
 `NO_COLOR`, `ACCESSIBLE` and `TERM` ([Plain and styled output](#plain-and-styled-output)).

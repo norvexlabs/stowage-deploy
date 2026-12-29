@@ -1,6 +1,6 @@
 # A root whose box lacks a field of the contract (ctl_path).
 terraform {
-  backend "local" {}
+  backend "s3" {}
 }
 
 resource "terraform_data" "server" {}

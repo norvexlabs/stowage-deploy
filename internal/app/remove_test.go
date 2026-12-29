@@ -294,9 +294,8 @@ func TestARemoveStoppedHalfWayIsTakenUpWithTheKitNamed(t *testing.T) {
 		t.Fatalf("the retry: %v", err)
 	}
 	// The first run's lift named the taken edge, so every protection was lifted before any destroy.
-	// The failed destroy emptied the site's outputs, so the retried lift no longer finds the edge's
-	// unit and may plan the edge's install destroyed: its protection is lifted already, so that is
-	// no refusal, and the retry goes through (the fake install refuses a destroy while protected).
+	// The failed destroy emptied the site's outputs: the retried lift finds the edge's unit by its
+	// descriptor.
 	// The failed destroy destroyed lift_seen: neither lift makes it again.
 	if _, err := os.Stat(filepath.Join(proof, "lift.kits")); err == nil {
 		t.Fatal("a lift made lift_seen again: it applied more than the protection")

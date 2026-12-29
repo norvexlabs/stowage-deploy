@@ -58,7 +58,7 @@ func TestTheBinaryHasNoTestCloud(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range strings.Fields(string(out)) {
-		if strings.HasSuffix(p, "/internal/provider/localtest") || strings.HasSuffix(p, "/internal/mirror/mirrortest") || p == "testing" {
+		if strings.HasSuffix(p, "/internal/provider/localtest") || strings.HasSuffix(p, "/internal/mirror/mirrortest") || strings.HasSuffix(p, "/internal/store/storetest") || p == "testing" {
 			t.Errorf("the binary imports %s", p)
 		}
 	}
@@ -211,6 +211,47 @@ func TestARemoteStatusIsTheProcesss(t *testing.T) {
 	for err, want := range map[error]int{fmt.Errorf("x: %w", exitStatus(7)): 7, exitStatus(255): 255, errors.New("refused"): 1, ui.ErrInterrupted: 130} {
 		if got := exit(err); got != want {
 			t.Errorf("%v: %d, want %d", err, got, want)
+		}
+	}
+}
+
+// The operator's directory and its cache given as ~/…, quoted in the shell, are the home
+// directory's, as in .env.
+func TestTheDirectoriesTheShellNamesTakeATilde(t *testing.T) {
+	user := t.TempDir()
+	t.Setenv("HOME", user)
+	t.Setenv("STOWAGE_DEPLOY_HOME", "~/ops")
+	t.Setenv("STOWAGE_DEPLOY_CACHE", "~/cache")
+	if h := home(); h != filepath.Join(user, "ops") {
+		t.Error(h)
+	}
+	if c := cache("/x"); c != filepath.Join(user, "cache") {
+		t.Error(c)
+	}
+	// A relative one is the working directory's, given absolute: OpenTofu runs elsewhere.
+	t.Chdir(user)
+	t.Setenv("STOWAGE_DEPLOY_HOME", ".")
+	t.Setenv("STOWAGE_DEPLOY_CACHE", "c")
+	if h, c := home(), cache("/x"); h != user || c != filepath.Join(user, "c") {
+		t.Error(h, c)
+	}
+}
+
+// rekey and recipients need no cloud's key: with none in .env each gets as far as its own refusal.
+func TestRekeyAndRecipientsNeedNoCloudsKey(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("STOWAGE_DEPLOY_HOME", dir)
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("PROVIDER=scaleway\nSTATE_STORE=local\nSTATE_PASSPHRASE=correct-horse-battery-staple-0123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for args, want := range map[string]string{"rekey --all": "STATE_PASSPHRASE_OLD is not set", "recipients": "AGE_RECIPIENTS names no one", "backup --all": "(PROVIDER=scaleway)"} {
+		root := newRoot()
+		root.SetArgs(strings.Fields(args))
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		if err := root.Execute(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", args, err, want)
 		}
 	}
 }

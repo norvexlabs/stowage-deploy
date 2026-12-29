@@ -34,7 +34,7 @@ cosign verify-blob stowage-deploy_${v}_SHA256SUMS --bundle stowage-deploy_${v}_S
 sha256sum --check --ignore-missing stowage-deploy_${v}_SHA256SUMS
 ```
 
-From 0.10.1 on, each archive also has a build provenance attestation, which names the commit and the
+From 0.11.0 on, each archive also has a build provenance attestation, which names the commit and the
 workflow run that built it. Check it with the GitHub CLI (2.68 or later):
 
 ```sh

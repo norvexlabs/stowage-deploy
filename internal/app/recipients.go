@@ -13,7 +13,7 @@ import (
 // the backup identities (a recipient removed, or the keys sealed for not recorded, makes a new
 // one and retires the old: operator.Keys.Reseal), the keys recorded, then the operator's files.
 // Each deployment whose boxes keep their own backups for other keys is named, with the reconfigure
-// that gives them the new ones.
+// that gives them the new ones. It needs the store alone (LoadStore), whatever clouds they are on.
 func (a *App) Recipients(ctx context.Context) error {
 	if a.Env.Get("AGE_RECIPIENTS") == "" {
 		return fmt.Errorf("AGE_RECIPIENTS names no one: give the operators' age public keys in .env")

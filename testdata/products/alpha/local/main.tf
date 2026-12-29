@@ -1,7 +1,7 @@
 # A root standing in for a product's: the contract's backend, variables and `boxes` output, its
 # resources terraform_data (the server, the install, the firewall).
 terraform {
-  backend "local" {}
+  backend "s3" {}
 }
 
 variable "slug" { type = string }

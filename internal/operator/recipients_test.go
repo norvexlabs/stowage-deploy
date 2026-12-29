@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -399,5 +400,65 @@ func TestAResealStoppedAnywhereIsTakenUpByTheNext(t *testing.T) {
 				t.Fatalf("self %v, write %d: %v", self, n, err)
 			}
 		}
+	}
+}
+
+// An age identity given among AGE_RECIPIENTS, a private key, is refused and never shown, by what
+// reads the keys and by what compares them with those recorded.
+func TestAPrivateKeyAmongTheRecipientsIsNeverShown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pubs, files := operators(t, 1)
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := strings.TrimSpace(string(b))
+	k := &Keys{Store: &store.Dir{Root: t.TempDir()}, Layout: store.Layout{Prefix: "p"}, Recipients: pubs[0]}
+	if _, err := k.BackupRecipient(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A part of one, its public prefix not copied: not shown either, its place in the list named.
+	part := own[strings.LastIndex(own, "-")+1:]
+	for _, bad := range []string{part, pubs[0] + " " + part} {
+		k.Recipients = pubs[0] + "," + bad
+		if _, err := k.Operators(); err == nil || !strings.Contains(err.Error(), "its value 2 (not shown)") || strings.Contains(err.Error(), part) {
+			t.Errorf("%v", err)
+		}
+	}
+	for _, id := range []string{own, strings.ToLower(own), "AGE-PLUGIN-YUBIKEY-1QQQQ", "\"" + own + "\"", pubs[0] + " " + own} {
+		k.Recipients = pubs[0] + "," + id
+		_, operators := k.Operators()
+		_, compared := k.CompareSealedFor(ctx)
+		for name, err := range map[string]error{"read": operators, "compared": compared} {
+			if err == nil || !strings.Contains(err.Error(), "AGE_RECIPIENTS holds an age identity, a private key (not shown)") || strings.Contains(strings.ToUpper(err.Error()), "KEY-1") {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	}
+}
+
+// An age identity given as AGE_IDENTITY_FILE, where its file's path belongs, is refused without
+// being shown; a path that only looks like one is a path.
+func TestAnIdentityGivenAsItsFileIsNotShown(t *testing.T) {
+	t.Parallel()
+	_, files := operators(t, 1)
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := strings.TrimSpace(string(b))
+	for _, path := range []string{own, filepath.Join(t.TempDir(), own), "AGE-PLUGIN-YUBIKEY-1QQQQ"} {
+		k := &Keys{IdentityFile: path}
+		_, err := k.Identities()
+		if err == nil || !strings.Contains(err.Error(), "AGE_IDENTITY_FILE holds an age identity") || strings.Contains(err.Error(), "KEY-1") {
+			t.Errorf("%v", err)
+		}
+	}
+	real := filepath.Join(t.TempDir(), "age-plugin-yubikey.txt")
+	writeFile(t, real, own+"\n")
+	k := &Keys{IdentityFile: real}
+	if ids, err := k.Identities(); err != nil || len(ids) != 1 {
+		t.Errorf("%d %v", len(ids), err)
 	}
 }

@@ -28,6 +28,8 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/norvexlabs/stowage-deploy/internal/env"
 )
 
 // Fingerprint is the Norvex Labs release key's: the only key a mirrored provider's release is
@@ -317,6 +319,7 @@ func Verify(key, sums, sig []byte) error {
 	}
 	gpg := func(stdin []byte, args ...string) ([]byte, error) {
 		c := exec.Command("gpg", append([]string{"--batch", "--no-tty", "--homedir", home}, args...)...)
+		c.Env = env.Child()
 		var out, errb bytes.Buffer
 		c.Stdout, c.Stderr = &out, &errb
 		if stdin != nil {
@@ -369,6 +372,7 @@ func Verify(key, sums, sig []byte) error {
 		return err
 	}
 	c := exec.Command("gpgv", "--homedir", home, "--keyring", ringFile, sigFile, sumsFile)
+	c.Env = env.Child()
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("its SHA256SUMS is not signed by the release key: %w: %s", err, strings.TrimSpace(string(out)))
 	}

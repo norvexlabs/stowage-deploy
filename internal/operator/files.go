@@ -207,7 +207,7 @@ func (f *Files) Bootstrap(ctx context.Context) error {
 	key := f.Keys.Layout.OperatorFiles()
 	sealed, err := f.Keys.Store.Get(ctx, key)
 	if errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("%s: not in the store (sealed by create, reconfigure, backup)", key)
+		return fmt.Errorf("%s: not in the store read, %s (sealed there by create, reconfigure, backup): another store, or another STATE_PREFIX, may hold it", key, f.Keys.Store.Describe())
 	}
 	if err != nil {
 		return err

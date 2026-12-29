@@ -6,9 +6,11 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -83,7 +85,12 @@ func (v Values) Or(k, def string) string {
 	return def
 }
 
-// Require names every key among keys that is absent or empty.
+// Missing is the keys a dotenv lacks, sorted.
+type Missing struct{ Keys []string }
+
+func (m *Missing) Error() string { return ".env lacks " + strings.Join(m.Keys, " ") }
+
+// Require names every key among keys that is absent or empty (a *Missing).
 func (v Values) Require(keys ...string) error {
 	var missing []string
 	for _, k := range keys {
@@ -93,9 +100,61 @@ func (v Values) Require(keys ...string) error {
 	}
 	if len(missing) > 0 {
 		sort.Strings(missing)
-		return fmt.Errorf(".env lacks %s", strings.Join(missing, " "))
+		return &Missing{Keys: missing}
 	}
 	return nil
+}
+
+// Flag is key's value, true or false exactly, def when unset.
+func (v Values) Flag(key, def string) (string, error) {
+	switch f := v.Or(key, def); f {
+	case "true", "false":
+		return f, nil
+	default:
+		return "", fmt.Errorf("%s=%s: true or false", key, f)
+	}
+}
+
+// ShownURL is a refused URL as a message may show it: never its user part, query or fragment,
+// which may carry a key. A value with no host (its scheme left out, or no `//` after it) or with an
+// `@` after its host holds a login the parser did not take for one (a password with a `/`, `?` or
+// `#` ends the host in its middle): nothing of it is shown.
+func ShownURL(raw string) string {
+	const not = "(not a URL)"
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Opaque != "" {
+		return not
+	}
+	if rest := u.Path + u.RawQuery + u.Fragment; strings.Contains(rest, "@") || strings.Contains(rest, "%40") {
+		return not
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
+}
+
+// BareURL is whether u has no user, query or fragment: nothing a backend file or a log would carry
+// beside the host.
+func BareURL(u *url.URL) bool {
+	return u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+}
+
+// toolSecrets is the tool's own keys that are secret or name what a secret opens (the store's and the
+// states' passphrase; the registry's password): the shell may hold them, as bootstrap reads them
+// there, and no program the tool runs needs one.
+var toolSecrets = []string{"STATE_*", "REGISTRY_PULL_PASSWORD"}
+
+// Child is the environment a program stowage-deploy runs starts from (KEY=VALUE): its own, less the
+// tool's own secret keys and less drop, each a name, or a prefix and `*` (every variable starting so).
+// Every program is run with it: what one needs of the tool's keys it is given apart.
+func Child(drop ...string) []string {
+	drop = append(slices.Clone(toolSecrets), drop...)
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.ContainsFunc(drop, func(d string) bool {
+			prefix, all := strings.CutSuffix(d, "*")
+			return k == d || all && strings.HasPrefix(k, prefix)
+		})
+	})
 }
 
 // Home is path p, a leading ~/ the home directory's (as Read takes a value), else p as it is: each

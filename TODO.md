@@ -25,12 +25,10 @@ here (CLAUDE.md); a done item is deleted.
 - **One deployment on several clouds**: a cloud per unit, not per deployment, so one deployment
   runs one product on vSphere (ESX) and another on Scaleway, their handoffs wired as today. To
   settle: the stack names a unit's cloud and location (the deployment's as the default); `.env`
-  holds the keys of every cloud a stack names, their clashing names (`STATE_BUCKET`, the S3
-  store's keys) told apart; one store for the whole deployment (its states, records, backups and
-  sealed files), whichever cloud holds it; the record's `cloud` and `location` moved per unit,
+  holds the keys of every cloud a stack names; the record's `cloud` and `location` moved per unit,
   with the record's format raised and an older record read; `PROVIDER`'s check per unit; `remove`,
-  `restore`, `backup`, `rekey` and `adopt` across clouds; a box reaching another cloud's box for a
-  handoff (`SSH_SOURCES`, `PUBLIC_ADDRESS` per cloud).
+  `restore`, `backup`, `upgrade`, `credentials` and `adopt` across clouds; a box reaching another
+  cloud's box for a handoff (`SSH_SOURCES`, `PUBLIC_ADDRESS` per cloud).
 
 ## Later
 

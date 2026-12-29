@@ -1,6 +1,6 @@
 # alpha's root that forgot its box: `boxes` holds another.
 terraform {
-  backend "local" {}
+  backend "s3" {}
 }
 
 resource "terraform_data" "server" {}

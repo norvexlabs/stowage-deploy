@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/identity"
 )
 
@@ -243,6 +244,7 @@ func (c *CLI) capabilities(ctx context.Context) (bool, error) {
 	bin := c.bin()
 	old := fmt.Errorf("%s names no %s capability (stowage capabilities): stowage-deploy needs Stowage %s or later: install it (or set STOWAGE in .env to one)", bin, Capability, MinStowage)
 	cmd := exec.CommandContext(ctx, bin, "capabilities", "--json")
+	cmd.Env = env.Child()
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &limited{w: &out}, &limited{w: &errb}
 	err := cmd.Run()
@@ -323,7 +325,7 @@ func (c *CLI) exec(ctx context.Context, what string, args, keys []string, repo s
 	}
 	args = append(args, "--json")
 	cmd := exec.CommandContext(ctx, c.bin(), args...)
-	cmd.Env = os.Environ()
+	cmd.Env = env.Child()
 	if c.User != "" {
 		dir, err := c.dockerConfig(repo)
 		if err != nil {

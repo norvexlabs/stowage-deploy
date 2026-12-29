@@ -1,5 +1,5 @@
 terraform {
-  backend "local" {}
+  backend "s3" {}
 }
 
 variable "slug" { type = string }

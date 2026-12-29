@@ -2,9 +2,11 @@ package env
 
 import (
 	"bufio"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -157,5 +159,87 @@ func TestTildeWritesAPathUnderTheHomeAsTildeSlash(t *testing.T) {
 	}
 	if got := HomeOf("~/d", ""); got != "~/d" {
 		t.Errorf("HomeOf, no home: %q", got)
+	}
+}
+
+// A flag is true or false exactly; a URL is shown without what may carry a key, and is bare when it
+// holds none of it.
+func TestAFlagAndAURLAreCheckedExactly(t *testing.T) {
+	for val, ok := range map[string]bool{"true": true, "false": true, "TRUE": false, "1": false, "true\nx = 1": false} {
+		if got, err := (Values{"K": val}).Flag("K", "false"); (err == nil) != ok || (ok && got != val) || (!ok && !strings.Contains(err.Error(), "K="+val)) {
+			t.Errorf("%q: %q %v", val, got, err)
+		}
+	}
+	if got, err := (Values{}).Flag("K", "true"); got != "true" || err != nil {
+		t.Errorf("unset: %q %v", got, err)
+	}
+	for raw, want := range map[string]struct {
+		shown string
+		bare  bool
+	}{
+		"https://h:1/p":      {"https://h:1/p", true},
+		"https://u:p@h/x":    {"https://h/x", false},
+		"https://h/x?k=v":    {"https://h/x", false},
+		"https://h/x?":       {"https://h/x", false},
+		"https://h/x#secret": {"https://h/x", false},
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ShownURL(raw) != want.shown || BareURL(u) != want.bare {
+			t.Errorf("%s: %s %v", raw, ShownURL(raw), BareURL(u))
+		}
+	}
+	// No host, or an @ left: a login the parser did not take for one.
+	for _, raw := range []string{"https://k:%zz@h", "AKID:s3cr3t@h:9000", "https:AKID:s3cr3t@h", "AKID/s3cr3t@h", "root:s3cr3t@nas", "root:s3cr3t",
+		"https://AKID/s3cr3t@h", "https://AKID/s3cr3t%40h", "https:///s3cr3t", "s3cr3t", "",
+		"https://admin:1234#x@h", "https://AKID?s3cr3t@h", "https://admin:1234?s3cr3t%40h", "https://admin:1234#x%40h"} {
+		if got := ShownURL(raw); got != "(not a URL)" {
+			t.Errorf("%s: %s", raw, got)
+		}
+	}
+}
+
+// A program is run without the tool's own secret keys, nor what its caller drops: a name that
+// variable alone, a prefix and `*` every variable starting so; the rest as it is.
+func TestAProgramIsRunWithoutTheToolsSecrets(t *testing.T) {
+	for _, k := range []string{"STATE_SECRET_KEY", "STATE_PASSPHRASE", "REGISTRY_PULL_PASSWORD", "REGISTRY_PULL_USER", "AGE_IDENTITY_FILE", "SDX_A", "SD_ONE", "SD_ONE_MORE"} {
+		t.Setenv(k, "shell")
+	}
+	got := "\n" + strings.Join(Child("SDX_*", "SD_ONE"), "\n") + "\n"
+	for k, want := range map[string]bool{"STATE_SECRET_KEY": false, "STATE_PASSPHRASE": false, "REGISTRY_PULL_PASSWORD": false, "SDX_A": false, "SD_ONE": false,
+		"REGISTRY_PULL_USER": true, "AGE_IDENTITY_FILE": true, "SD_ONE_MORE": true, "PATH": true} {
+		if strings.Contains(got, "\n"+k+"=") != want {
+			t.Errorf("%s: %v, want %v", k, !want, want)
+		}
+	}
+}
+
+// Every program the tool runs is given Child's environment: each exec.Command in its code is
+// followed, before its next, by an Env made of it (tofu's by its runner).
+func TestEveryProgramIsRunWithChildsEnvironment(t *testing.T) {
+	n := 0
+	for _, dir := range []string{"../../internal", "../../cmd"} {
+		err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") || strings.Contains(p, "/testutil/") || strings.Contains(p, "/mirrortest/") {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			parts := strings.Split(string(b), "exec.Command")
+			for _, after := range parts[1:] {
+				n++
+				if !regexp.MustCompile(`(?s)^(Context)?\([^\n]*\n\s*\w+\.Env = (env\.Child\(|append\(r\.environ\(\))`).MatchString(after) {
+					t.Errorf("%s: a program run without env.Child: exec.Command%.80s", p, after)
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n < 8 {
+		t.Errorf("%d programs found", n)
 	}
 }

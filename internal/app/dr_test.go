@@ -565,7 +565,7 @@ func TestBootstrapNeedsTheStoreAndTheIdentityAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := t.TempDir()
-	v := map[string]string{"PROVIDER": "local", "LOCAL_STORE_DIR": fl.a.Env.Get("LOCAL_STORE_DIR"), "AGE_IDENTITY_FILE": fl.a.Env.Get("AGE_IDENTITY_FILE")}
+	v := map[string]string{"STATE_STORE": "local", "STATE_DIR": fl.a.Env.Get("STATE_DIR"), "AGE_IDENTITY_FILE": fl.a.Env.Get("AGE_IDENTITY_FILE")}
 	user := t.TempDir() // the second machine's home directory
 	if err := Bootstrap(ctx, fresh, user, v); err != nil {
 		t.Fatal(err)

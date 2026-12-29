@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/norvexlabs/stowage-deploy/internal/backend"
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/provider"
@@ -23,10 +24,11 @@ const (
 	newPass = "the-new-passphrase-4567"
 )
 
-// rekeyWorld is a store directory, a cache and a unit's state key under the test provider.
+// rekeyWorld is the test cloud, a store on this machine, a cache and a unit's state key.
 type rekeyWorld struct {
 	t     *testing.T
 	p     provider.Provider
+	b     *backend.Backend
 	dir   string
 	cache string
 	l     store.Layout
@@ -46,17 +48,17 @@ func newRekeyWorld(t *testing.T) *rekeyWorld {
 	t.Helper()
 	testutil.NeedTofu(t)
 	dir := t.TempDir()
-	p, err := provider.For(env.Values{"PROVIDER": localtest.Name, "LOCAL_STORE_DIR": filepath.Join(dir, "store")})
+	p, err := provider.For(env.Values{"PROVIDER": localtest.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &rekeyWorld{t: t, p: p, dir: dir, cache: filepath.Join(dir, "cache"), l: store.Layout{Prefix: "sd"}, ref: model.Ref{Unit: "hub"}}
+	return &rekeyWorld{t: t, p: p, b: localStore(t, filepath.Join(dir, "store")), dir: dir, cache: filepath.Join(dir, "cache"), l: store.Layout{Prefix: "sd"}, ref: model.Ref{Unit: "hub"}}
 }
 
-// rekey prepares the unit on the seed's root with pass, and rekeys it from old.
+// rekey prepares the unit on a working copy of the seed's root with pass, and rekeys it from old.
 func (w *rekeyWorld) rekey(pass, old string) (Rekeyed, error) {
 	w.t.Helper()
-	w.root()
+	src, work := w.root("src", backend.Kind), w.root("work", backend.Kind)
 	cli := ""
 	if w.noProvider {
 		cli = filepath.Join(w.dir, "cli.tfrc")
@@ -68,7 +70,7 @@ func (w *rekeyWorld) rekey(pass, old string) (Rekeyed, error) {
 			w.t.Fatal(err)
 		}
 	}
-	u, err := Prepare(Config{Slug: "acme", Ref: w.ref, Root: filepath.Join(w.dir, "seed"), Cache: w.cache, Provider: w.p, Layout: w.l, Passphrase: newPass, CLIConfig: cli})
+	u, err := Prepare(Config{Slug: "acme", Ref: w.ref, Root: work, Source: src, Cache: w.cache, Provider: w.p, Backend: w.b, Layout: w.l, Passphrase: newPass, CLIConfig: cli})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -76,10 +78,10 @@ func (w *rekeyWorld) rekey(pass, old string) (Rekeyed, error) {
 	return u.Rekey(pass, old, func() error { w.writes++; return nil })
 }
 
-// root writes the seed's root: one terraform_data resource on the test provider's backend.
-func (w *rekeyWorld) root() string {
+// root writes the seed's root in dir: one terraform_data resource on a backend of kind.
+func (w *rekeyWorld) root(dir, kind string) string {
 	w.t.Helper()
-	root := filepath.Join(w.dir, "seed")
+	root := filepath.Join(w.dir, dir)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		w.t.Fatal(err)
 	}
@@ -90,32 +92,21 @@ func (w *rekeyWorld) root() string {
 	if w.noProvider {
 		enc += "  required_providers {\n    none = { source = \"example/none\" }\n  }\n"
 	}
-	tf := "terraform {\n  backend \"local\" {}\n" + enc + "}\nresource \"terraform_data\" \"x\" {\n  input = \"kept\"\n}\n"
+	tf := "terraform {\n  backend \"" + kind + "\" {}\n" + enc + "}\nresource \"terraform_data\" \"x\" {\n  input = \"kept\"\n}\n"
 	if err := os.WriteFile(filepath.Join(root, "main.tf"), []byte(tf), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
 	return root
 }
 
-// path is the state's file: the test provider's local backend.
-func (w *rekeyWorld) path() string {
-	_, cfg := w.p.Backend(w.l.State("acme", w.ref.String()))
-	var path string
-	for _, l := range strings.Split(cfg, "\n") {
-		if v, ok := strings.CutPrefix(l, "path = "); ok {
-			if err := json.Unmarshal([]byte(v), &path); err != nil {
-				w.t.Fatal(err)
-			}
-		}
-	}
-	return path
-}
+// path is the state's file.
+func (w *rekeyWorld) path() string { return w.b.Path(w.l.State("acme", w.ref.String())) }
 
 // tofu is a runner on a root of one terraform_data resource on the state, with enc, initialised
 // (init reads the state: an error for one enc does not open).
 func (w *rekeyWorld) tofu(enc string) (*tofu.Runner, error) {
 	w.t.Helper()
-	root := w.root()
+	root := w.root("seed", "local")
 	r := &tofu.Runner{Root: root, Env: []string{"TF_DATA_DIR=" + filepath.Join(w.dir, "seed.d"), "TF_IN_AUTOMATION=1", "TF_ENCRYPTION=" + enc}}
 	_, err := r.Output("init", "-input=false", "-reconfigure", "-backend-config=path="+w.path())
 	return r, err

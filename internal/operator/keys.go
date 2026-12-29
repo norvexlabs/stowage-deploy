@@ -1,7 +1,7 @@
 // Package operator is what an operator keeps beside the deployments: the backup identity every
 // box's backups are encrypted to (its private key sealed for AGE_RECIPIENTS, its public key in
 // clear beside), and the operator's files (.env and the files it names) sealed in the store, so that
-// a machine given the cloud's key and an operator's age identity is an operator's again (bootstrap).
+// a machine given the store's keys and an operator's age identity is an operator's again (bootstrap).
 package operator
 
 import (
@@ -112,6 +112,13 @@ func ClassicWarning(recipients string) string {
 	return "AGE_RECIPIENTS holds classic age keys alone (age1…): what is sealed for them, the operator's files, the backup identity and every backup, opens to a quantum computer later; post-quantum keys (age-keygen -pq makes one) go to a new store, as a store's backup identity keeps its kind (another STATE_PREFIX, its deployments made from sets this store imports: backup import, create --from-set)"
 }
 
+// private is whether s holds an age identity (AGE-SECRET-KEY-…, a plugin's AGE-PLUGIN-…, any case),
+// beside other text too (a space for a comma, a quote): never shown.
+func private(s string) bool {
+	s = strings.ToUpper(s)
+	return strings.Contains(s, "AGE-SECRET-KEY-") || strings.Contains(s, "AGE-PLUGIN-")
+}
+
 // ParseRecipient is one age public key: classic X25519 (age1…) or post-quantum (age1pq1…).
 func ParseRecipient(s string) (age.Recipient, error) {
 	if pq(s) {
@@ -123,6 +130,9 @@ func ParseRecipient(s string) (age.Recipient, error) {
 // Identities is the operator's age identities.
 func (k *Keys) Identities() ([]age.Identity, error) {
 	b, err := os.ReadFile(k.IdentityFile)
+	if err != nil && private(k.IdentityFile) { // the error would show the path
+		return nil, fmt.Errorf("AGE_IDENTITY_FILE holds an age identity, a private key (not shown), or names a file that cannot be read: give the path of the file that holds the identity")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the operator's age identity (AGE_IDENTITY_FILE): %w", err)
 	}
@@ -143,10 +153,13 @@ func (k *Keys) recipients() ([]age.Recipient, []string, error) {
 	var rs []age.Recipient
 	names := env.List(k.Recipients)
 	var classic []string
-	for _, n := range names {
+	for i, n := range names {
 		r, err := ParseRecipient(n)
-		if err != nil {
-			return nil, nil, fmt.Errorf("AGE_RECIPIENTS: %q is not an age public key (age1…, or post-quantum age1pq1…): %w", n, err)
+		if err != nil && private(n) {
+			return nil, nil, fmt.Errorf("AGE_RECIPIENTS holds an age identity, a private key (not shown): give its public key (age-keygen -y prints it), and keep the identity in AGE_IDENTITY_FILE's file")
+		}
+		if err != nil { // never shown: it may hold a part of a private key
+			return nil, nil, fmt.Errorf("AGE_RECIPIENTS: its value %d (not shown) is not an age public key (age1…, or post-quantum age1pq1…)", i+1)
 		}
 		rs = append(rs, r)
 		if !pq(n) {

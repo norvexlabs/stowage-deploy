@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/norvexlabs/stowage-deploy/internal/backend"
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
@@ -24,12 +25,24 @@ import (
 
 const passphrase = "correct-horse-battery-staple-0123"
 
-// world is one test's whole tree: the products' checkouts, the cache, the store.
+// world is one test's whole tree: the products' checkouts, the cache, the test cloud, and a store
+// of its own on this machine.
 type world struct {
 	t     *testing.T
 	dir   string
 	p     provider.Provider
+	b     *backend.Backend
 	cache string
+}
+
+// localStore is a store on this machine under dir.
+func localStore(t *testing.T, dir string) *backend.Backend {
+	t.Helper()
+	b, err := backend.Open("", env.Values{"STATE_STORE": "local", "STATE_DIR": dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func newWorld(t *testing.T) *world {
@@ -39,17 +52,23 @@ func newWorld(t *testing.T) *world {
 	if err := os.CopyFS(filepath.Join(dir, "testdata"), os.DirFS("../../testdata")); err != nil {
 		t.Fatal(err)
 	}
-	p, err := provider.For(env.Values{"PROVIDER": localtest.Name, "LOCAL_STORE_DIR": filepath.Join(dir, "store")})
+	p, err := provider.For(env.Values{"PROVIDER": localtest.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &world{t: t, dir: dir, p: p, cache: filepath.Join(dir, "cache")}
+	return &world{t: t, dir: dir, p: p, b: localStore(t, filepath.Join(dir, "store")), cache: filepath.Join(dir, "cache")}
 }
 
+// open opens a unit in a working copy of root, as the tool runs one.
 func (w *world) open(slug string, ref model.Ref, root string) *Unit {
 	w.t.Helper()
-	u, err := Open(Config{Slug: slug, Ref: ref, Root: filepath.Join(w.dir, "testdata", root), Cache: w.cache,
-		Provider: w.p, Layout: store.Layout{Prefix: "sd"}, Passphrase: passphrase, Yes: true})
+	src := filepath.Join(w.dir, "testdata", root)
+	work := filepath.Join(w.t.TempDir(), "root")
+	if err := os.CopyFS(work, os.DirFS(src)); err != nil {
+		w.t.Fatal(err)
+	}
+	u, err := Open(Config{Slug: slug, Ref: ref, Root: work, Source: src, Cache: w.cache,
+		Provider: w.p, Backend: w.b, Layout: store.Layout{Prefix: "sd"}, Passphrase: passphrase, Yes: true})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -126,7 +145,7 @@ func TestTwoWiredUnitsTheConsumerAfterItsProducer(t *testing.T) {
 	if err != nil || out.Values["endpoint_taken"] != "https://hub.acme.example/analyze" {
 		t.Fatalf("%v %v", out, err)
 	}
-	keys, err := w.p.State().List(context.Background(), "sd/acme/")
+	keys, err := w.b.Objects().List(context.Background(), "sd/acme/")
 	if err != nil || strings.Join(keys, ",") != "sd/acme/app.tfstate,sd/acme/hub.tfstate" {
 		t.Fatalf("%v %v", keys, err)
 	}
@@ -144,7 +163,7 @@ func TestTwoWiredUnitsTheConsumerAfterItsProducer(t *testing.T) {
 		}
 	}
 	// Rule 2: the state is encrypted, under the contract's fixed names.
-	raw, err := w.p.State().Get(context.Background(), "sd/acme/hub.tfstate")
+	raw, err := w.b.Objects().Get(context.Background(), "sd/acme/hub.tfstate")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +175,7 @@ func TestTwoWiredUnitsTheConsumerAfterItsProducer(t *testing.T) {
 	if _, err := r1.Change(alphaInputs("acme"), PlanOpts{}, "make it"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.p.State().Get(context.Background(), "sd/acme/hub.r1.tfstate"); err != nil {
+	if _, err := w.b.Objects().Get(context.Background(), "sd/acme/hub.r1.tfstate"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -394,7 +413,7 @@ func TestASecretOrAnEphemeralValueLeaksNowhere(t *testing.T) {
 	if bytes.Contains(st, []byte(code)) {
 		t.Fatal("the ephemeral code is in the state")
 	}
-	if keys, _ := w.p.State().List(context.Background(), ""); len(keys) == 0 {
+	if keys, _ := w.b.Objects().List(context.Background(), ""); len(keys) == 0 {
 		t.Fatal("the store holds nothing: the scan scanned no state")
 	}
 }
@@ -435,19 +454,12 @@ func TestTheEncryptionIsTheContractsBlockItsPassphraseQuoted(t *testing.T) {
 	}
 }
 
-// s3Cloud is the test cloud with an object store's backend: a root declares `backend "s3" {}`.
-type s3Cloud struct{ provider.Provider }
-
-func (s3Cloud) Backend(key string) (string, string) {
-	return "s3", "bucket = \"b\"\nkey = \"" + key + "\"\n"
-}
-
-// With the state kept on this machine (STATE_STORE=local), a root declaring its cloud's backend
+// With the state kept on this machine (STATE_STORE=local), a root declaring the contract's backend
 // runs on OpenTofu's local backend through the deployer's override: its state, encrypted, is the
 // state's key under the directory; the contract is checked on the root as its package holds it,
 // so the working copy is opened again with its override; a root declaring another backend is still
 // refused.
-func TestALocalStateReplacesTheCloudsBackend(t *testing.T) {
+func TestALocalStateReplacesTheRootsBackend(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	src, root := filepath.Join(t.TempDir(), "local"), filepath.Join(t.TempDir(), "local")
@@ -456,17 +468,9 @@ func TestALocalStateReplacesTheCloudsBackend(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	main := filepath.Join(root, "main.tf")
-	b, _ := os.ReadFile(main)
-	s3 := strings.Replace(string(b), `backend "local" {}`, `backend "s3" {}`, 1)
-	if s3 == string(b) {
-		t.Fatal("no backend replaced")
-	}
-	os.WriteFile(main, []byte(s3), 0o644)
-	os.WriteFile(filepath.Join(src, "main.tf"), []byte(s3), 0o644)
 	states := filepath.Join(t.TempDir(), "state")
-	cfg := Config{Slug: "acme", Ref: model.Ref{Unit: "hub"}, Root: root, Source: src, Cache: w.cache, Provider: s3Cloud{w.p},
-		Layout: store.Layout{Prefix: "sd"}, Passphrase: passphrase, Yes: true, LocalState: states}
+	cfg := Config{Slug: "acme", Ref: model.Ref{Unit: "hub"}, Root: root, Source: src, Cache: w.cache, Provider: w.p, Backend: localStore(t, states),
+		Layout: store.Layout{Prefix: "sd"}, Passphrase: passphrase, Yes: true}
 	u, err := Open(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -484,7 +488,12 @@ func TestALocalStateReplacesTheCloudsBackend(t *testing.T) {
 	if _, err := Open(cfg); err != nil {
 		t.Fatalf("opened again on its working copy: %v", err)
 	}
-	os.WriteFile(filepath.Join(src, "main.tf"), b, 0o644)
+	b, _ := os.ReadFile(filepath.Join(src, "main.tf"))
+	other := strings.Replace(string(b), `backend "s3" {}`, `backend "local" {}`, 1)
+	if other == string(b) {
+		t.Fatal("no backend replaced")
+	}
+	os.WriteFile(filepath.Join(src, "main.tf"), []byte(other), 0o644)
 	if _, err := Open(cfg); err == nil || !strings.Contains(err.Error(), `one empty `+"`"+`backend "s3" {}`+"`") {
 		t.Fatalf("a root declaring another backend: %v", err)
 	}

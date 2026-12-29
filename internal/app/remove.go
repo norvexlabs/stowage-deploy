@@ -435,7 +435,7 @@ func (r *run) liftOne(ref model.Ref) (unit.Inputs, bool, error) {
 // nothing, and returns its plan.Undeclared (named and explained by unit.Plan): refused before any
 // unit of the remove is lifted or destroyed. Any other failure of that plan is warned, the unit
 // not checked first, and left to its destroy's own plan, in its turn (which checks it then). A
-// state that holds nothing is skipped.
+// state that holds nothing is skipped, said when the unit was applied.
 func (r *run) checkDestroy(ref model.Ref) error {
 	o, err := r.open(ref)
 	if err != nil {
@@ -443,6 +443,9 @@ func (r *run) checkDestroy(ref model.Ref) error {
 	}
 	addrs, err := o.StateList()
 	if err != nil || len(addrs) == 0 {
+		if err == nil && o.Instance.Applied {
+			warnf("%s: its state holds nothing: nothing of it is destroyed here; what still runs of it is deleted on its cloud by hand", o.Name())
+		}
 		return err
 	}
 	in, err := r.lifted(o)
@@ -530,6 +533,14 @@ func (r *run) removeOne(ref model.Ref, in unit.Inputs) error {
 			return err
 		}
 	}
+	// Recorded before its state goes: a unit applied has one (stateKept), so a remove stopped here is
+	// taken up.
+	if o.Instance.Applied {
+		o.Instance.Applied = false
+		if err := r.put(); err != nil {
+			return err
+		}
+	}
 	key := r.a.Layout.State(r.dep.Slug, ref.String())
 	for _, k := range []string{key, key + ".tflock", key + ".backup"} {
 		if err := r.a.Store.Delete(r.ctx, k); err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -566,13 +577,10 @@ func (r *run) forgetAll(gone []model.Ref) error {
 	return nil
 }
 
-// lifted is a unit's inputs with its protection lifted. A producer gone already (a create
-// stopped half-way) leaves its wired variables out.
+// lifted is a unit's inputs with its protection lifted. A producer not applied (a create stopped
+// half-way) or whose state holds nothing leaves its wired variables out, and nothing else.
 func (r *run) lifted(o *Opened) (unit.Inputs, error) {
 	in, err := r.inputs(o)
-	if err != nil && strings.Contains(err.Error(), "not applied yet") {
-		in, err = r.a.Inputs(o, nil)
-	}
 	if err != nil {
 		return nil, err
 	}

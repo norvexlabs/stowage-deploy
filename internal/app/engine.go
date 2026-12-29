@@ -63,6 +63,9 @@ type run struct {
 	// removing is a remove's run: its units are given the stack_ipv6 recorded (none when nothing
 	// is), whatever the stack says now: stackIPv6Kept is not checked, nothing is recorded.
 	removing bool
+	// typed is a command run as typed (tf): what is wired from a unit whose state holds nothing is
+	// left to its -var.
+	typed bool
 	// unsaved is a stack_ipv6 recorded by inputs and not written yet: an apply writes the record
 	// first.
 	unsaved bool
@@ -189,7 +192,7 @@ func (r *run) inputs(o *Opened) (unit.Inputs, error) {
 		}
 		r.unsaved = r.unsaved || recorded
 	}
-	wired, err := r.a.Wired(r.ctx, o)
+	wired, err := r.a.Wired(r.ctx, o, r.removing, r.typed)
 	if err != nil {
 		return nil, err
 	}
@@ -282,16 +285,18 @@ func (r *run) targetOf(from *Opened, h model.Handoff) (model.Ref, error) {
 		return model.Ref{}, err
 	}
 	var found []model.Ref
+	unread := map[model.Ref]bool{} // applied, its state holding no boxes: its descriptor says them
 	for _, ref := range refs {
 		if ref.Name != "" {
 			continue // a repeated unit's instance takes no kit at create
 		}
 		inst, _ := r.dep.Get(ref)
 		if inst.Applied {
-			if b, _, err := r.boxes(ref); err == nil {
-				if _, ok := b[h.To]; ok {
-					found = append(found, ref)
-				}
+			b, _, err := r.boxes(ref)
+			if err != nil {
+				unread[ref] = true
+			} else if _, ok := b[h.To]; ok {
+				found = append(found, ref)
 			}
 		}
 	}
@@ -303,7 +308,7 @@ func (r *run) targetOf(from *Opened, h model.Handoff) (model.Ref, error) {
 	}
 	for _, ref := range refs {
 		inst, _ := r.dep.Get(ref)
-		if ref.Name != "" || inst.Applied {
+		if ref.Name != "" || inst.Applied && !unread[ref] {
 			continue
 		}
 		o, err := r.open(ref)

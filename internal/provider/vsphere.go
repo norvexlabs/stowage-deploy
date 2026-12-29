@@ -15,8 +15,7 @@ import (
 func init() { Register("vsphere", func() Provider { return &VSphere{} }) }
 
 // VSphere is one vCenter: a unit's VM made through one of its ESXi hosts, on one of its datastores
-// (the location), the deployments' states and objects in an S3-compatible store of the operator's
-// choosing.
+// (the location).
 type VSphere struct {
 	server, user, password string
 	datacenter, cluster    string
@@ -25,7 +24,6 @@ type VSphere struct {
 	gateway                string
 	dns                    []string
 	allowUnverified        string
-	s3State
 }
 
 // hostLabelRe is one label of a DNS name.
@@ -58,10 +56,10 @@ func (s *VSphere) Configure(v env.Values) error {
 	if s.dns, err = dnsList(v, "VSPHERE_DNS"); err != nil {
 		return err
 	}
-	if s.allowUnverified, err = flag(v, "VSPHERE_ALLOW_UNVERIFIED_SSL", "false"); err != nil {
+	if s.allowUnverified, err = v.Flag("VSPHERE_ALLOW_UNVERIFIED_SSL", "false"); err != nil {
 		return err
 	}
-	return s.configureState(v)
+	return nil
 }
 
 // serverAddress is vCenter's address as the vsphere provider takes VSPHERE_SERVER: a DNS name, an
@@ -142,32 +140,21 @@ func orNil(s string) any {
 	return s
 }
 
-// TFEnv: vCenter's address and password, which the vsphere provider reads; the store's key for
-// the S3 backend.
+// TFEnv: vCenter's address and password, which the vsphere provider reads.
 func (s *VSphere) TFEnv() []string {
-	return append([]string{"VSPHERE_SERVER=" + s.server, "VSPHERE_PASSWORD=" + s.password}, s.stateTFEnv()...)
+	return []string{"VSPHERE_SERVER=" + s.server, "VSPHERE_PASSWORD=" + s.password}
 }
 
 // TFSettings: vCenter's user, no secret (redacted, a name such as root would blank every match of
 // it in a log), and whether the vsphere provider accepts the certificates unverified.
-func (s *VSphere) TFSettings() []string {
+func (s *VSphere) TFSettings(string) []string {
 	return []string{"VSPHERE_USER=" + s.user, "VSPHERE_ALLOW_UNVERIFIED_SSL=" + s.allowUnverified}
 }
 
-// vsphereEnv is the vsphere provider's other settings the operator's shell may hold: another
-// address (VSPHERE_VCENTER), a session kept on disk past the .env's login, a keep-alive or a
-// timeout of its own, and the client's debug log, which writes the login.
-var vsphereEnv = []string{
-	"VSPHERE_VCENTER", "VSPHERE_PERSIST_SESSION", "VSPHERE_VIM_SESSION_PATH",
-	"VSPHERE_REST_SESSION_PATH", "VSPHERE_VIM_KEEP_ALIVE", "VSPHERE_API_TIMEOUT",
-	"VSPHERE_CLIENT_DEBUG", "VSPHERE_CLIENT_DEBUG_PATH", "VSPHERE_CLIENT_DEBUG_PATH_RUN",
-}
-
-// DropEnv: the vsphere provider's settings beside the .env's (vsphereEnv) and the shell's AWS
-// settings (awsEnv).
-func (s *VSphere) DropEnv() []string {
-	return append(append([]string{}, vsphereEnv...), awsEnv...)
-}
+// DropEnv: the vsphere provider's settings beside the .env's: another address (VSPHERE_VCENTER), a
+// session kept on disk past the .env's login (VSPHERE_PERSIST_SESSION and its paths), a keep-alive
+// or a timeout of its own, and the client's debug log (VSPHERE_CLIENT_DEBUG), which writes the login.
+func (s *VSphere) DropEnv() []string { return []string{"VSPHERE_*"} }
 
 // Cleanup: nothing is cleaned by the tool. A cut create may leave a VM named as the unit and its
 // seed ISO under the datastore's stowage/ (docs/operations.md, "Clouds"); neither is billed.

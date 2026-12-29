@@ -17,6 +17,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 )
 
@@ -26,7 +27,8 @@ type Runner struct {
 	// Env is KEY=VALUE added to stowage-deploy's own environment: TF_DATA_DIR, TF_ENCRYPTION,
 	// TF_VAR_*, the cloud's keys. It is never written anywhere.
 	Env []string
-	// Drop is the variables of stowage-deploy's own environment OpenTofu must not see.
+	// Drop is the variables of stowage-deploy's own environment OpenTofu must not see, beside those no
+	// program it runs sees: each a name, or a prefix and `*` (env.Child).
 	Drop []string
 	// Secrets is every secret value this runner's environment carries: replaced by "(redacted)"
 	// wherever OpenTofu would write it to a log or an error.
@@ -73,24 +75,11 @@ func (r *Runner) cmd(ctx context.Context, args ...string) *exec.Cmd {
 	return c
 }
 
-// environ is stowage-deploy's own environment less every TF_* variable: OpenTofu takes those from
+// environ is the environment every program is run with (env.Child) less every TF_* variable: OpenTofu takes those from
 // the runner alone (Env: the TF_* the tool sets), since the operator's shell's (TF_VAR_*,
 // TF_WORKSPACE, TF_CLI_ARGS*, TF_CLI_CONFIG_FILE, TF_LOG*…) would change a run behind its plan.
 func (r *Runner) environ() []string {
-	var out []string
-	for _, kv := range os.Environ() {
-		k, _, _ := strings.Cut(kv, "=")
-		drop := strings.HasPrefix(k, "TF_")
-		for _, d := range r.Drop {
-			if k == d {
-				drop = true
-			}
-		}
-		if !drop {
-			out = append(out, kv)
-		}
-	}
-	return out
+	return env.Child(append([]string{"TF_*"}, r.Drop...)...)
 }
 
 // Interactive runs tofu on the terminal (stowage-deploy tf): its input and output the operator's,

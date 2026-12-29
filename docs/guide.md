@@ -19,7 +19,7 @@ stowage-deploy create acme --stack solo        # doctor first, then the stack's 
 stowage-deploy check acme
 ```
 
-`init` writes `.env` with every key the tool, the cloud and the product need, the product's stacks
+`init` writes `.env` with every key the tool, the store, the cloud and the product need, the product's stacks
 under `stacks/`, its release key under `keys/` and its first pin under `pins/`. Make an age key
 for `AGE_RECIPIENTS` before `doctor` (`age-keygen -pq -o ~/.config/sops/age/keys.txt`): the
 operator's files and the backup identity are sealed for it. A second product joins the same
@@ -43,9 +43,9 @@ takes it up. Each set is named by its time, which the backup prints (the log kee
 ## Disaster recovery
 
 What to keep offline, apart from this machine: the age identity (`AGE_IDENTITY_FILE`), and the
-cloud's or the store's keys. With these two, everything else comes back from the store.
+store's keys. With these two, everything else comes back from the store.
 
-- **This machine lost**: on a new one, in an empty directory, give the cloud's keys in the
+- **This machine lost**: on a new one, in an empty directory, give the store's keys in the
   environment and run `stowage-deploy bootstrap` ([Bootstrap](operations.md#bootstrap)): `.env`,
   `stacks/`, `pins/` and every sealed file come back. Then `stowage-deploy doctor`.
 - **A deployment broken**: `stowage-deploy restore <slug>` takes its last set (`--set <time>` an

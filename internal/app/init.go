@@ -49,22 +49,22 @@ var toolEnv = []envDoc{
 	{"SSH_USER", "the user on the boxes", "ops", false},
 	{"AGE_RECIPIENTS", "the age recipients the operator's files and the backup identity are sealed for (age-keygen -pq); unset, nothing is sealed", "", false},
 	{"AGE_IDENTITY_FILE", "the age identity that opens them", "~/.config/sops/age/keys.txt", false},
-	{"STATE_PREFIX", "the store's key prefix", "stowage-deploy", false},
-	{"STATE_STORE", "s3 (the cloud's state bucket) or local", "s3", false},
 	{"REGISTRY_PULL_USER", "the registry's pull account (unset: this machine's docker login), given to the boxes too", "", false},
 	{"REGISTRY_PULL_PASSWORD", "its password", "", false},
 	{"REGISTRY_CA_FILE", "a PEM file the registry's certificate is checked against besides the system's (a mirror's)", "", false},
 	{"STOWAGE", "the stowage binary (a name on PATH, or a path)", "stowage", false},
 }
 
-// stateStoreEnv is the S3-compatible store's keys TrueNAS and vSphere share.
-var stateStoreEnv = []envDoc{
-	{"STATE_S3_ENDPOINT", "the store's URL, https://<host>[:<port>]", "", true},
-	{"STATE_S3_REGION", "the store's region", "us-east-1", false},
-	{"STATE_BUCKET", "the states' bucket", "", true},
-	{"STATE_ACCESS_KEY", "the store's access key", "", true},
+// storeEnv is the state store's keys, the same whatever the cloud (operations.md, Store).
+var storeEnv = []envDoc{
+	{"STATE_STORE", "s3 (an S3-compatible bucket, the keys below) or local (a directory of this machine, STATE_DIR, default .state: no key of a bucket is needed)", "s3", false},
+	{"STATE_S3_ENDPOINT", "the store's URL, https://<host>[:<port>] (Scaleway's Object Storage: https://s3.nl-ams.scw.cloud)", "", true},
+	{"STATE_S3_REGION", "the store's region (Scaleway's: the endpoint's, nl-ams)", "us-east-1", false},
+	{"STATE_BUCKET", "the bucket of the states, records, backups and sealed files", "", true},
+	{"STATE_ACCESS_KEY", "the store's access key (Scaleway's: an API key's; one with the rights on this bucket alone will do)", "", true},
 	{"STATE_SECRET_KEY", "the store's secret key", "", true},
 	{"STATE_LOCK", "true or false: OpenTofu's lock file in the bucket (conditional writes)", "true", false},
+	{"STATE_PREFIX", "the store's key prefix", "stowage-deploy", false},
 }
 
 // cloudEnv is each cloud's keys (operations.md, Clouds).
@@ -73,12 +73,10 @@ var cloudEnv = map[string][]envDoc{
 		{"SCW_ACCESS_KEY", "the API key's access key", "", true},
 		{"SCW_SECRET_KEY", "the API key's secret key", "", true},
 		{"SCW_DEFAULT_PROJECT_ID", "the API key's project", "", true},
-		{"STATE_BUCKET", "the states' bucket", "", true},
 		{"DISK_BUCKET", "the release disks' bucket", "", true},
 		{"SCW_ZONE", "the default location, a zone", "nl-ams-1", false},
-		{"STATE_LOCK", "true or false: OpenTofu's lock file in the bucket (conditional writes)", "true", false},
 	},
-	"truenas": append([]envDoc{
+	"truenas": {
 		{"TRUENAS_ENDPOINT", "the host's API, wss://<host>[:<port>]/api/current", "", true},
 		{"TRUENAS_API_KEY", "the host's API key", "", true},
 		{"TRUENAS_POOL", "the default location, a pool's name", "", true},
@@ -87,8 +85,8 @@ var cloudEnv = map[string][]envDoc{
 		{"TRUENAS_GATEWAY", "the network's IPv4 gateway", "", true},
 		{"TRUENAS_DNS", "its DNS servers, IPv4, comma-separated", "", true},
 		{"TRUENAS_INSECURE", "true or false: accept the host's self-signed certificate", "false", false},
-	}, stateStoreEnv...),
-	"vsphere": append([]envDoc{
+	},
+	"vsphere": {
 		{"VSPHERE_SERVER", "vCenter's host name or address, <host>[:<port>]", "", true},
 		{"VSPHERE_USER", "vCenter's login (deploy@vsphere.local)", "", true},
 		{"VSPHERE_PASSWORD", "its password", "", true},
@@ -101,14 +99,14 @@ var cloudEnv = map[string][]envDoc{
 		{"VSPHERE_GATEWAY", "the network's IPv4 gateway", "", true},
 		{"VSPHERE_DNS", "its DNS servers, IPv4, comma-separated", "", true},
 		{"VSPHERE_ALLOW_UNVERIFIED_SSL", "true or false: accept vCenter's and the ESXi host's certificates unverified", "false", false},
-	}, stateStoreEnv...),
+	},
 }
 
 // Init makes a new operator's directory home for product: the release keys copied into keys/,
 // the product's first release pinned (o.Version, else the channel's latest), then .env written
-// with every key the tool, the cloud and the product's descriptor name (each with its meaning,
-// secrets and values to give left empty), and each stack the descriptor offers under stacks/,
-// .env last: a run that fails is run again as is. A home holding .env is refused before anything
+// with every key the tool, the store, the cloud and the product's descriptor name (each with its
+// meaning, secrets and values to give left empty), and each stack the descriptor offers under
+// stacks/, .env last: a run that fails is run again as is. A home holding .env is refused before anything
 // is written; a stack file already there is kept.
 // The providers the roots need are mirrored by the first run.
 func Init(ctx context.Context, home, cache, user, product string, o InitOpts) error {
@@ -205,7 +203,7 @@ func initWith(ctx context.Context, home, cache, user, product string, o InitOpts
 	if err := writeNew(filepath.Join(home, ".env"), initEnv(cloud, vals, d)); err != nil {
 		return err
 	}
-	ui.Ok(".env: every key %s, %s and %s need; fill the empty ones (docs/operations.md)", "stowage-deploy", cloud, product)
+	ui.Ok(".env: every key %s, its store, %s and %s need; fill the empty ones (docs/operations.md)", "stowage-deploy", cloud, product)
 	ui.Say("next: fill .env, then `stowage-deploy doctor`")
 	return nil
 }
@@ -277,8 +275,8 @@ func writeNew(path string, data []byte) error {
 // given is written into .env.
 var initFromEnv = []string{"STOWAGE", "REGISTRY_CA_FILE", "REGISTRY_PULL_USER", "REGISTRY_PULL_PASSWORD"}
 
-// initEnv is the .env init writes: the tool's keys, the cloud's and the product's, each under a
-// comment of its meaning; a value vals holds written, else a default commented out, else empty.
+// initEnv is the .env init writes: the tool's keys, the store's, the cloud's and the product's, each
+// under a comment of its meaning; a value vals holds written, else a default commented out, else empty.
 func initEnv(cloud string, vals env.Values, d *model.Descriptor) []byte {
 	var b bytes.Buffer
 	section := func(title string, docs []envDoc) {
@@ -303,6 +301,7 @@ func initEnv(cloud string, vals env.Values, d *model.Descriptor) []byte {
 	fmt.Fprintf(&b, "\n# the cloud: scaleway, truenas or vsphere\nPROVIDER=%s\n", cloud)
 	fmt.Fprintf(&b, "# the release public keys, the only trust\nRELEASE_PUBLIC_KEY_FILES=%s\n", vals.Get("RELEASE_PUBLIC_KEY_FILES"))
 	section("stowage-deploy", toolEnv)
+	section("the state store", storeEnv)
 	section(cloud, cloudEnv[cloud])
 	var prod []envDoc
 	for _, k := range slices.Sorted(maps.Keys(d.Env)) {

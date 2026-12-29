@@ -63,6 +63,9 @@ func (k *Keys) CompareSealedFor(ctx context.Context) ([]string, error) {
 	if err != nil || rec == nil {
 		return rec, err
 	}
+	if _, _, err := k.recipients(); err != nil { // what is no public key is refused as such, never listed as added
+		return rec, err
+	}
 	added, removed := diff(rec, env.List(k.Recipients))
 	if len(added) == 0 && len(removed) == 0 {
 		return rec, nil

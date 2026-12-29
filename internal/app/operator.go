@@ -4,17 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/norvexlabs/stowage-deploy/internal/backend"
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/operator"
-	"github.com/norvexlabs/stowage-deploy/internal/provider"
-	"github.com/norvexlabs/stowage-deploy/internal/store"
 	"github.com/norvexlabs/stowage-deploy/internal/ui"
 )
 
@@ -238,23 +238,37 @@ func (a *App) sealOperatorLocked(ctx context.Context) error {
 	return f.Seal(ctx, names, patterns)
 }
 
-// Bootstrap makes home an operator's directory again from the store: given the cloud's keys
-// (PROVIDER and its own, STATE_PREFIX) and the operator's age identity (AGE_IDENTITY_FILE) in v,
-// the environment. It needs no .env, descriptor or pin: the archive's manifest names its files. A
-// ~/ file is written under user, the user's home directory when "".
+// Bootstrap makes home an operator's directory again from the store: given the store's keys
+// (STATE_*) and the operator's age identity (AGE_IDENTITY_FILE) in v, the environment. It needs no
+// .env, cloud, descriptor or pin: the archive's manifest names its files. A ~/ file is written under
+// user, the user's home directory when "", and a path v names is read there (a quoted ~/ reaches the
+// environment as written: it is read as .env's would be).
 func Bootstrap(ctx context.Context, home, user string, v env.Values) error {
 	if user == "" {
 		user = userHome()
 	}
-	p, err := provider.For(v)
-	if err != nil {
-		return fmt.Errorf("%w — give it in the environment, with the cloud's keys", err)
+	v = maps.Clone(v)
+	for _, k := range []string{"STATE_DIR", "AGE_IDENTITY_FILE"} {
+		p := env.HomeOf(v.Get(k), user)
+		if strings.HasPrefix(p, "~/") {
+			return fmt.Errorf("%s=%s: no home directory is known for its ~/ (HOME unset): set HOME", k, p)
+		}
+		if p != "" {
+			v[k] = p
+		}
 	}
-	st, _, err := stateOf(home, v, p)
+	b, err := backend.Open(home, v)
+	if m := (*env.Missing)(nil); errors.As(err, &m) {
+		return fmt.Errorf("the environment lacks %s: bootstrap has no .env yet and reads the state store's keys there (%sor STATE_STORE=local and STATE_DIR); it needs no cloud's", strings.Join(m.Keys, " "), backend.RegionNote(v))
+	}
 	if err != nil {
 		return err
 	}
-	a := &App{Home: home, Env: v, P: p, Store: st, Layout: store.Layout{Prefix: v.Or("STATE_PREFIX", DefaultPrefix)}}
+	layout, err := layoutOf(v)
+	if err != nil {
+		return err
+	}
+	a := &App{Home: home, Env: v, Backend: b, Store: b.Objects(), Layout: layout}
 	f := &operator.Files{Dir: home, UserHome: user, Keys: a.keys()}
 	return f.Bootstrap(ctx)
 }

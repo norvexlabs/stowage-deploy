@@ -12,13 +12,11 @@ import (
 
 func init() { Register("scaleway", func() Provider { return &Scaleway{} }) }
 
-// Scaleway is a zone of one region: the units' disks and states in that region's Object Storage.
+// Scaleway is a zone of one region: the units' disks in that region's Object Storage.
 type Scaleway struct {
 	access, secret, project string
 	zone, region            string
-	stateBucket, diskBucket string
-	lock                    string
-	state                   *store.S3
+	diskBucket              string
 	disks                   *store.S3
 }
 
@@ -30,8 +28,6 @@ func (s *Scaleway) RequiredEnv() []string {
 	return []string{"SCW_ACCESS_KEY", "SCW_SECRET_KEY", "SCW_DEFAULT_PROJECT_ID", "DISK_BUCKET"}
 }
 
-func (s *Scaleway) StateEnv() []string { return []string{"STATE_BUCKET"} }
-
 func (s *Scaleway) Configure(v env.Values) error {
 	s.access, s.secret, s.project = v.Get("SCW_ACCESS_KEY"), v.Get("SCW_SECRET_KEY"), v.Get("SCW_DEFAULT_PROJECT_ID")
 	s.zone = v.Or("SCW_ZONE", "nl-ams-1")
@@ -39,16 +35,8 @@ func (s *Scaleway) Configure(v env.Values) error {
 		return fmt.Errorf("SCW_ZONE=%s is not a Scaleway zone (nl-ams-1)", s.zone)
 	}
 	s.region = s.zone[:strings.LastIndex(s.zone, "-")]
-	s.stateBucket, s.diskBucket = v.Get("STATE_BUCKET"), v.Get("DISK_BUCKET")
+	s.diskBucket = v.Get("DISK_BUCKET")
 	var err error
-	if !LocalState(v) {
-		if s.lock, err = flag(v, "STATE_LOCK", "true"); err != nil {
-			return err
-		}
-		if s.state, err = store.NewS3(s.endpoint(), s.region, s.stateBucket, s.access, s.secret); err != nil {
-			return err
-		}
-	}
 	s.disks, err = store.NewS3(s.endpoint(), s.region, s.diskBucket, s.access, s.secret)
 	return err
 }
@@ -57,10 +45,10 @@ func (s *Scaleway) endpoint() string { return "https://s3." + s.region + ".scw.c
 
 func (s *Scaleway) DefaultLocation() string { return s.zone }
 
-// CheckLocation: a zone of the buckets' region (a disk is imported from the region's storage).
+// CheckLocation: a zone of the disk bucket's region (a disk is imported from the region's storage).
 func (s *Scaleway) CheckLocation(loc string) error {
 	if !zoneRe.MatchString(loc) || loc[:strings.LastIndex(loc, "-")] != s.region {
-		return fmt.Errorf("location %s: a zone of %s, the buckets' region (e.g. %s-2)", loc, s.region, s.region)
+		return fmt.Errorf("location %s: a zone of %s, the disk bucket's region (e.g. %s-2)", loc, s.region, s.region)
 	}
 	return nil
 }
@@ -69,44 +57,21 @@ func (s *Scaleway) TFVars() map[string]any {
 	return map[string]any{"project": s.project, "bucket": s.diskBucket}
 }
 
-// TFEnv: the provider's key, and the same as the S3 backend's.
+// TFEnv: the provider's key, which also signs a disk's upload.
 func (s *Scaleway) TFEnv() []string {
-	return []string{
-		"SCW_ACCESS_KEY=" + s.access, "SCW_SECRET_KEY=" + s.secret,
-		"AWS_ACCESS_KEY_ID=" + s.access, "AWS_SECRET_ACCESS_KEY=" + s.secret,
-	}
+	return []string{"SCW_ACCESS_KEY=" + s.access, "SCW_SECRET_KEY=" + s.secret}
 }
 
-// TFSettings: none.
-func (s *Scaleway) TFSettings() []string { return nil }
+// TFSettings: the provider's configuration file read as empty. The operator's own
+// (~/.config/scw/config.yaml) would give what the environment does not: another API's address, a
+// certificate unchecked. The file must be there: the provider refuses a path that names none.
+func (s *Scaleway) TFSettings(empty string) []string { return []string{"SCW_CONFIG_PATH=" + empty} }
 
-// DropEnv: the zone and the project are the root's variables (the unit's zone, the account's
-// project); the provider given them in its environment too warns of two sources each. The shell's
-// AWS settings (awsEnv) never reach the backend.
-func (s *Scaleway) DropEnv() []string {
-	return append([]string{"SCW_ZONE", "SCW_DEFAULT_ZONE", "SCW_DEFAULT_PROJECT_ID", "SCW_DEFAULT_REGION"}, awsEnv...)
-}
-
-func (s *Scaleway) Backend(stateKey string) (string, string) {
-	return "s3", fmt.Sprintf(`bucket                      = %q
-key                         = %q
-region                      = %q
-endpoints                   = { s3 = %q }
-skip_credentials_validation = true
-skip_region_validation      = true
-skip_requesting_account_id  = true
-skip_s3_checksum            = true
-use_lockfile                = %s
-`, s.stateBucket, stateKey, s.region, s.endpoint(), s.lock)
-}
-
-// State is the state store; nil with the states on this machine (never a nil *S3 in the interface).
-func (s *Scaleway) State() store.Store {
-	if s.state == nil {
-		return nil
-	}
-	return s.state
-}
+// DropEnv: the provider reads its API's address (SCW_API_URL), its object storage's, a profile and
+// whether certificates are checked there; the zone and the project are the root's variables (the
+// unit's zone, the account's project), and the provider given them twice warns. SCALEWAY_* is the
+// older name of the same settings, which it still reads (a region, an organization).
+func (s *Scaleway) DropEnv() []string { return []string{"SCW_*", "SCALEWAY_*"} }
 
 // DiskKey is whether key is one of a unit's disks as the VM module names them
 // (stowage/<name>-<12 hex>-<8 hex>.qcow2, <name> the unit's resource name: contract rule 10): never

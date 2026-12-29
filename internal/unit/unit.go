@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/norvexlabs/stowage-deploy/internal/backend"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
 	"github.com/norvexlabs/stowage-deploy/internal/plan"
 	"github.com/norvexlabs/stowage-deploy/internal/provider"
@@ -38,22 +40,26 @@ type Config struct {
 	// Source is the root module as its package holds it, which the contract is checked on ("":
 	// Root).
 	Source string
-	// LocalState is the directory the state is kept in (STATE_STORE=local), else "": the root's
-	// own backend block, the cloud's, is replaced by OpenTofu's local backend (backend_override.tf),
-	// its file the state's key under the directory.
-	LocalState string
 	// LockReadOnly is init's -lockfile=readonly: a published package's lock file is taken as it
 	// is, never completed (a local package directory's may be).
 	LockReadOnly bool
 	// Cache is the operator's .cache: the unit's working directory and its logs are under it.
-	Cache    string
+	Cache string
+	// Provider is the cloud the unit runs in: its keys reach the root's providers. nil opens the unit
+	// on its state alone, with no cloud's key: its state is read and rekeyed, and nothing is planned,
+	// applied or run as typed.
 	Provider provider.Provider
-	Layout   store.Layout
+	// Backend is the store its state is kept in, whatever its cloud: its key reaches OpenTofu's
+	// backend. A store on this machine (Local) replaces the root's own backend block by OpenTofu's
+	// local backend (backend_override.tf), its file the state's key under the store's directory.
+	Backend *backend.Backend
+	Layout  store.Layout
 	// Passphrase is STATE_PASSPHRASE: the state's and the plans' encryption (contract rule 2).
 	Passphrase string
 	// Yes applies a plan without asking.
 	Yes bool
-	// CLIConfig is OpenTofu's CLI configuration (TF_CLI_CONFIG_FILE: the provider mirror), if any.
+	// CLIConfig is OpenTofu's CLI configuration (TF_CLI_CONFIG_FILE: the provider mirror); "": every
+	// provider from its registry. The operator's own (~/.tofurc) is never read.
 	CLIConfig string
 }
 
@@ -64,13 +70,15 @@ type Unit struct {
 	Root   string
 	Module *rootmod.Root
 
-	cache   string
-	yes     bool
-	dir     string // <cache>/tofu/<slug>
-	base    []string
-	secrets []string
-	drop    []string
-	runners []*tofu.Runner
+	cache string
+	yes   bool
+	// stateOnly: opened with no cloud (Config.Provider nil).
+	stateOnly bool
+	dir       string // <cache>/tofu/<slug>
+	base      []string
+	secrets   []string
+	drop      []string
+	runners   []*tofu.Runner
 	// initArgs is the unit's init: its backend configuration, its lock file's mode.
 	initArgs []string
 }
@@ -145,66 +153,88 @@ func Prepare(c Config) (*Unit, error) {
 		return nil, fmt.Errorf("STATE_PASSPHRASE: %d characters at least", MinPassphrase)
 	}
 	stateKey := c.Layout.State(c.Slug, c.Ref.String())
-	kind, cfg := c.Provider.Backend(stateKey)
 	src := c.Source
 	if src == "" {
 		src = c.Root
 	}
-	mod, err := rootmod.Read(src, kind)
+	mod, err := rootmod.Read(src, backend.Kind)
 	if err != nil {
 		return nil, err
 	}
-	if c.LocalState != "" {
-		if cfg, err = localBackend(c.Root, c.LocalState, stateKey); err != nil {
+	if c.Backend.Local() {
+		if err := localBackend(c.Root, c.Backend.Path(stateKey)); err != nil {
 			return nil, err
 		}
 	}
-	u := &Unit{Slug: c.Slug, Ref: c.Ref, Root: c.Root, Module: mod, cache: c.Cache, yes: c.Yes,
-		dir: filepath.Join(c.Cache, "tofu", c.Slug), drop: c.Provider.DropEnv()}
+	u := &Unit{Slug: c.Slug, Ref: c.Ref, Root: c.Root, Module: mod, cache: c.Cache, yes: c.Yes, stateOnly: c.Provider == nil,
+		dir: filepath.Join(c.Cache, "tofu", c.Slug), drop: slices.Concat(provider.DropEnv(), c.Backend.DropEnv())}
 	if err := os.MkdirAll(u.dir, 0o700); err != nil {
 		return nil, err
 	}
-	backend := u.file("tfbackend")
-	if err := model.WriteFile(backend, []byte(cfg), 0o600); err != nil {
+	cfgFile := u.file("tfbackend")
+	if err := model.WriteFile(cfgFile, []byte(c.Backend.Config(stateKey)), 0o600); err != nil {
 		return nil, err
+	}
+	secret, settings := c.Backend.TFEnv(), c.Backend.TFSettings()
+	if !u.stateOnly {
+		// Written again at each opening: a provider that wrote its settings there never gives them to
+		// the next run.
+		empty := u.file("empty")
+		if err := model.WriteFile(empty, nil, 0o600); err != nil {
+			return nil, err
+		}
+		secret, settings = append(secret, c.Provider.TFEnv()...), append(settings, c.Provider.TFSettings(empty)...)
 	}
 	u.base = append([]string{
 		"TF_DATA_DIR=" + u.file("d"),
 		"TF_IN_AUTOMATION=1",
 		"TF_ENCRYPTION=" + Encryption(c.Passphrase),
-	}, c.Provider.TFEnv()...)
-	u.base = append(u.base, c.Provider.TFSettings()...)
-	if c.CLIConfig != "" {
-		u.base = append(u.base, "TF_CLI_CONFIG_FILE="+c.CLIConfig)
+	}, secret...)
+	u.base = append(u.base, settings...)
+	cli := c.CLIConfig
+	if cli == "" {
+		cli = u.file("tfrc")
+		if err := model.WriteFile(cli, []byte(directOnly), 0o600); err != nil {
+			return nil, err
+		}
 	}
+	u.base = append(u.base, "TF_CLI_CONFIG_FILE="+cli)
 	u.secrets = []string{c.Passphrase}
-	for _, kv := range c.Provider.TFEnv() {
+	for _, kv := range secret {
 		if _, v, ok := strings.Cut(kv, "="); ok {
 			u.secrets = append(u.secrets, v)
 		}
 	}
-	u.initArgs = []string{"init", "-input=false", "-reconfigure", "-backend-config=" + backend}
+	u.initArgs = []string{"init", "-input=false", "-reconfigure", "-backend-config=" + cfgFile}
 	if c.LockReadOnly {
 		u.initArgs = append(u.initArgs, "-lockfile=readonly")
 	}
 	return u, nil
 }
 
+// directOnly is the CLI configuration of a unit given none: every provider from its registry, not from
+// a mirror or an override of the operator's (~/.tofurc, ~/.terraform.d).
+const directOnly = "provider_installation {\n  direct {}\n}\n"
+
+// hasCloud refuses what needs the unit's cloud on a unit opened on its state alone.
+func (u *Unit) hasCloud() error {
+	if u.stateOnly {
+		return fmt.Errorf("%s: opened on its state alone, with no cloud's key: nothing can be planned, applied or run on it", u.Name())
+	}
+	return nil
+}
+
 // OverrideFile is the deployer's override of a root's backend for local state.
 const OverrideFile = "backend_override.tf"
 
-// localBackend writes root's backend override, OpenTofu's local backend, and returns its
-// configuration: the state's file, key under dir.
-func localBackend(root, dir, stateKey string) (string, error) {
-	path := filepath.Join(dir, filepath.FromSlash(stateKey))
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", err
+// localBackend writes root's backend override, OpenTofu's local backend, and makes the directory of
+// the state's file.
+func localBackend(root, state string) error {
+	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
+		return err
 	}
 	o := "# Written by stowage-deploy: the state is kept on this machine (STATE_STORE=local).\nterraform {\n  backend \"local\" {}\n}\n"
-	if err := model.WriteFile(filepath.Join(root, OverrideFile), []byte(o), 0o600); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("path = %s\n", hclwrite.TokensForValue(cty.StringVal(path)).Bytes()), nil
+	return model.WriteFile(filepath.Join(root, OverrideFile), []byte(o), 0o600)
 }
 
 // Name is the unit as messages name it: <slug>/<unit>[.<name>].
@@ -264,6 +294,9 @@ type given struct {
 // a compatible type) and lays them out: plain values in the var-file, secret and ephemeral ones in
 // TF_VAR_*. Never a -var.
 func (u *Unit) give(in Inputs) (*given, error) {
+	if err := u.hasCloud(); err != nil {
+		return nil, err
+	}
 	g := &given{}
 	plain := map[string]any{}
 	var errs []string
@@ -610,6 +643,9 @@ func (u *Unit) StateList() ([]string, error) { return u.runner(nil, nil).StateLi
 // Tofu runs tofu interactively on the unit's state (stowage-deploy tf): a command that reads
 // variables given inputs' (read only then), anything else as typed.
 func (u *Unit) Tofu(inputs func() (Inputs, error), args ...string) error {
+	if err := u.hasCloud(); err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("usage: stowage-deploy tf <slug> <unit> [<name>] <tofu command> [args…]")
 	}

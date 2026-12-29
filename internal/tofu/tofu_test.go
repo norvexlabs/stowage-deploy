@@ -86,6 +86,22 @@ func TestTheShellsOwnTofuVariablesNeverReachARun(t *testing.T) {
 	}
 }
 
+// A dropped name is that variable alone; one ending with `*`, every variable starting so. What the
+// runner gives itself is never dropped.
+func TestADroppedNameMayBeAPrefix(t *testing.T) {
+	t.Setenv("SD_ONE", "shell")
+	t.Setenv("SD_ONE_MORE", "shell")
+	t.Setenv("SDX_A", "shell")
+	t.Setenv("SDX_B", "shell")
+	r := &Runner{Root: ".", Drop: []string{"SD_ONE", "SDX_*"}, Env: []string{"SDX_A=given"}}
+	got := "\n" + strings.Join(r.cmd(context.Background(), "version").Env, "\n") + "\n"
+	for kv, want := range map[string]bool{"SD_ONE=shell": false, "SD_ONE_MORE=shell": true, "SDX_A=shell": false, "SDX_B=shell": false, "SDX_A=given": true} {
+		if strings.Contains(got, "\n"+kv+"\n") != want {
+			t.Errorf("%s: %v, want %v", kv, !want, want)
+		}
+	}
+}
+
 // The job is in a process group of its own and is interrupted once, gracefully: a child that
 // traps SIGINT finishes its shutdown and its exit is waited for.
 func TestAJobIsInterruptedOnceAndWaitedForInItsOwnProcessGroup(t *testing.T) {

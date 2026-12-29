@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/norvexlabs/stowage-deploy/internal/env"
 )
 
 // Target is a box as SSH reaches it: its address, user, the operator's key, and its host key (one
@@ -163,6 +165,7 @@ func (s SSH) Stream(ctx context.Context, t Target, cmd string, stdin io.Reader, 
 	var errb bytes.Buffer
 	w := &localWriter{w: stdout, stop: stop}
 	c := exec.CommandContext(runCtx, argv[0], argv[1:]...)
+	c.Env = env.Child()
 	c.Stdout, c.Stderr = w, &errb
 	var r *localReader
 	if stdin != nil {
@@ -255,6 +258,7 @@ func (s SSH) Session(ctx context.Context, t Target, tty bool, cmd []string, stdi
 	}
 	defer done()
 	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	c.Env = env.Child()
 	c.Stdin, c.Stdout, c.Stderr = stdin, stdout, stderr
 	if err := c.Start(); err != nil {
 		return 0, err
@@ -357,6 +361,7 @@ func (s SSH) probe(ctx context.Context, t Target, argv []string) ([]string, erro
 	read := func(argv []string) (string, error) {
 		var errb bytes.Buffer
 		c := exec.CommandContext(ctx, argv[0], append([]string{"-G"}, argv[1:]...)...)
+		c.Env = env.Child()
 		c.Stderr = &limitedBuffer{b: &errb}
 		err := c.Run()
 		return strings.TrimSpace(errb.String()), err
@@ -447,6 +452,7 @@ func (Ctl) Take(ctx context.Context, ctlPath string, t Target, kit []byte, code 
 	}()
 	var errb bytes.Buffer
 	c := exec.CommandContext(ctx, ctlPath, TakeArgs(t)...)
+	c.Env = env.Child()
 	c.Stdin = bytes.NewReader(kit)
 	c.Stdout, c.Stderr = &errb, &errb
 	c.ExtraFiles = []*os.File{r}

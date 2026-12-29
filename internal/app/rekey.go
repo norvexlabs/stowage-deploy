@@ -28,9 +28,12 @@ func (a *App) notRekeying() error {
 // Rekey writes every state of the deployments again with STATE_PASSPHRASE, those written with
 // STATE_PASSPHRASE_OLD read with it: each deployment under its lock, each unit and instance it
 // records (carried ones and ones a restore holds included: they open with the same passphrase).
-// A run stopped anywhere is taken up by the next. With all, the deployments are listed again once
+// It needs the store alone (LoadStore): the deployments may be on any cloud. A run stopped anywhere is
+// taken up by the next. With all, the deployments are listed again once
 // those listed are done, until none is new (another operator's create meanwhile); then the rotation
-// ends: STATE_PASSPHRASE_OLD out of .env, then the operator's files sealed.
+// ends: STATE_PASSPHRASE_OLD out of .env, then the operator's files sealed. A store listing none at
+// all ends nothing: another bucket or prefix than the states' looks the same, and the old passphrase
+// may be the only one that opens them.
 func (a *App) Rekey(ctx context.Context, slugs []string, all bool) error {
 	old := a.Env.Get("STATE_PASSPHRASE_OLD")
 	if old == "" {
@@ -66,7 +69,7 @@ func (a *App) Rekey(ctx context.Context, slugs []string, all bool) error {
 					return fmt.Errorf("%s/%s: carried, opened at its product's pin: %w", slug, ref, err)
 				}
 			}
-			o, err := a.openFor(ctx, dep, stack, ref, false, true)
+			o, err := a.openFor(ctx, dep, stack, ref, opening{stateOnly: true, rekey: true})
 			if err != nil {
 				return err
 			}
@@ -116,6 +119,9 @@ func (a *App) Rekey(ctx context.Context, slugs []string, all bool) error {
 			if !done[s] {
 				todo = append(todo, s)
 			}
+		}
+		if len(every) == 0 && len(done) == 0 {
+			return fmt.Errorf("no deployment in the store read, %s under STATE_PREFIX %s: STATE_PASSPHRASE_OLD kept in .env, as the states of another store or prefix may still need it; if this is the store, it holds no state: take the line out of .env by hand, then stowage-deploy recipients seals the operator's files without it (with AGE_RECIPIENTS set)", a.Store.Describe(), a.Layout.Prefix)
 		}
 		if len(todo) == 0 {
 			break

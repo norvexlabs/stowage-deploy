@@ -10,7 +10,6 @@ import (
 
 	"github.com/norvexlabs/stowage-deploy/internal/env"
 	"github.com/norvexlabs/stowage-deploy/internal/model"
-	"github.com/norvexlabs/stowage-deploy/internal/provider/localtest"
 	"github.com/norvexlabs/stowage-deploy/internal/store"
 )
 
@@ -100,6 +99,15 @@ func TestARotatedStatePassphraseIsTakenByRekey(t *testing.T) {
 			d.Slug = "late"
 			b, _ := d.Marshal()
 			if _, err := fl.a.Store.Get(ctx, fl.a.Layout.Deployment("late")); errors.Is(err, store.ErrNotFound) {
+				for _, ref := range d.Refs() { // its states, as a create writes them: with the old passphrase
+					st, err := fl.a.Store.Get(ctx, fl.a.Layout.State("acme", ref.String()))
+					if err == nil {
+						err = fl.a.Store.Put(ctx, fl.a.Layout.State("late", ref.String()), st)
+					}
+					if err != nil {
+						t.Error(err)
+					}
+				}
 				if err := fl.a.Store.Put(ctx, fl.a.Layout.Deployment("late"), b); err != nil {
 					t.Error(err)
 				}
@@ -124,7 +132,7 @@ func TestARotatedStatePassphraseIsTakenByRekey(t *testing.T) {
 	}
 	// The sealed .env, as a bootstrap gives it back, holds the new passphrase, and not the old.
 	again := t.TempDir()
-	if err := Bootstrap(ctx, again, t.TempDir(), env.Values{"PROVIDER": localtest.Name, "LOCAL_STORE_DIR": fl.a.Env.Get("LOCAL_STORE_DIR"),
+	if err := Bootstrap(ctx, again, t.TempDir(), env.Values{"STATE_STORE": "local", "STATE_DIR": fl.a.Env.Get("STATE_DIR"),
 		"AGE_IDENTITY_FILE": fl.a.Env.Get("AGE_IDENTITY_FILE")}); err != nil {
 		t.Fatal(err)
 	}
@@ -176,8 +184,9 @@ func listDir(t *testing.T, dir string) []string {
 	return out
 }
 
-// With no deployment in the store, rekey --all ends the rotation: STATE_PASSPHRASE_OLD out of .env.
-func TestARekeyWithNoDeploymentEndsTheRotation(t *testing.T) {
+// A store listing no deployment (a STATE_PREFIX mistyped looks the same) ends no rotation: refused,
+// naming what was read, STATE_PASSPHRASE_OLD kept.
+func TestARekeyWithNoDeploymentKeepsTheOldPassphrase(t *testing.T) {
 	t.Parallel()
 	home, rel := operatorDir(t)
 	envFile := filepath.Join(home, ".env")
@@ -187,11 +196,12 @@ func TestARekeyWithNoDeploymentEndsTheRotation(t *testing.T) {
 	}
 	writeFile(t, envFile, strings.Replace(string(b), "STATE_PASSPHRASE=correct-horse-battery-staple-0123", "STATE_PASSPHRASE=a-new-state-passphrase-4567\nSTATE_PASSPHRASE_OLD=correct-horse-battery-staple-0123", 1))
 	a := load(t, home, rel)
-	if err := a.Rekey(context.Background(), nil, true); err != nil {
-		t.Fatal(err)
+	err = a.Rekey(context.Background(), nil, true)
+	if err == nil || !strings.Contains(err.Error(), a.Store.Describe()+" under STATE_PREFIX "+a.Layout.Prefix) {
+		t.Fatalf("%v", err)
 	}
-	if b, _ := os.ReadFile(envFile); strings.Contains(string(b), "STATE_PASSPHRASE_OLD") || a.Env.Get("STATE_PASSPHRASE_OLD") != "" {
-		t.Fatalf("the rotation not ended:\n%s", b)
+	if b, _ := os.ReadFile(envFile); !strings.Contains(string(b), "STATE_PASSPHRASE_OLD=correct-horse-battery-staple-0123\n") {
+		t.Fatalf("the old passphrase not kept:\n%s", b)
 	}
 }
 
@@ -219,5 +229,56 @@ func TestARekeyThatCannotEditTheEnvSealsNothing(t *testing.T) {
 	}
 	if now, _ := fl.a.Store.Get(ctx, fl.a.Layout.OperatorFiles()); string(now) != string(sealed) {
 		t.Fatal("sealed with STATE_PASSPHRASE_OLD in .env")
+	}
+}
+
+// rekey needs the store's keys alone: deployments on two clouds, neither the one PROVIDER names and
+// no cloud's key in .env, are rekeyed by one run, which ends the rotation. What plans is refused by
+// such an .env, as before.
+func TestRekeyRunsOverDeploymentsOfSeveralClouds(t *testing.T) {
+	t.Parallel()
+	fl := newFlows(t)
+	ctx := context.Background()
+	desc := filepath.Join(fl.rel.products, "gamma", model.DescriptorFile)
+	writeFile(t, desc, strings.Replace(mustRead(t, desc), "roots:\n", "roots:\n  vsphere: local\n", 1))
+	for _, slug := range []string{"acme", "other"} {
+		if err := fl.createStaged(slug, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	on := func(cloud string) {
+		d := fl.dep("other")
+		d.Cloud = cloud
+		if err := fl.a.PutDeployment(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	was := fl.dep("other").Cloud
+	on("vsphere")
+	envFile, old := filepath.Join(fl.home, ".env"), fl.a.Env.Get("STATE_PASSPHRASE")
+	const next = "a-new-state-passphrase-4567"
+	kept := mustRead(t, envFile)
+	rotating := strings.Replace(kept, "STATE_PASSPHRASE="+old, "STATE_PASSPHRASE="+next+"\nSTATE_PASSPHRASE_OLD="+old, 1)
+	writeFile(t, envFile, strings.Replace(rotating, "PROVIDER="+was, "PROVIDER=scaleway", 1))
+	if _, err := Load(fl.home, fl.a.Cache); err == nil || !strings.Contains(err.Error(), "(PROVIDER=scaleway)") {
+		t.Fatalf("the cloud's keys given: %v", err)
+	}
+	a, err := LoadStore(fl.home, fl.a.Cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Releases, a.UserHome = fl.rel, fl.user
+	if err := a.Rekey(ctx, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if s := mustRead(t, envFile); strings.Contains(s, "STATE_PASSPHRASE_OLD") {
+		t.Errorf("the rotation not ended:\n%s", s)
+	}
+	on(was)
+	fl.a.Env["STATE_PASSPHRASE"] = next
+	for _, slug := range []string{"acme", "other"} {
+		if out := fl.outputs(slug, model.Ref{Unit: "base"}); out["boxes"] == nil {
+			t.Errorf("%s: %v", slug, out)
+		}
 	}
 }

@@ -12,16 +12,13 @@ import (
 
 func init() { Register("truenas", func() Provider { return &TrueNAS{} }) }
 
-// TrueNAS is one TrueNAS SCALE host: a unit's VM made in one of its pools, the deployments' states
-// and objects in an S3-compatible store of the operator's choosing (a service on the host or a
-// cloud's object storage).
+// TrueNAS is one TrueNAS SCALE host: a unit's VM made in one of its pools.
 type TrueNAS struct {
 	endpoint, apiKey     string
 	pool, parent, attach string
 	gateway              string
 	dns                  []string
 	insecure             bool
-	s3State
 }
 
 // poolRe is a ZFS pool name; datasetRe a dataset path under it.
@@ -41,8 +38,8 @@ func (t *TrueNAS) RequiredEnv() []string {
 
 func (t *TrueNAS) Configure(v env.Values) error {
 	t.endpoint, t.apiKey = v.Get("TRUENAS_ENDPOINT"), v.Get("TRUENAS_API_KEY")
-	if u, err := url.Parse(t.endpoint); err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.Path != "/api/current" || !bare(u) {
-		return fmt.Errorf("TRUENAS_ENDPOINT=%s: the host's API over TLS, wss://<host>[:<port>]/api/current (the API key never crosses the network in clear)", shown(t.endpoint))
+	if u, err := url.Parse(t.endpoint); err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.Path != "/api/current" || !env.BareURL(u) {
+		return fmt.Errorf("TRUENAS_ENDPOINT=%s: the host's API over TLS, wss://<host>[:<port>]/api/current (the API key never crosses the network in clear)", env.ShownURL(t.endpoint))
 	}
 	t.pool, t.parent, t.attach = v.Get("TRUENAS_POOL"), v.Get("TRUENAS_PARENT_DATASET"), v.Get("TRUENAS_ATTACH")
 	if err := checkPool(t.pool); err != nil {
@@ -58,12 +55,12 @@ func (t *TrueNAS) Configure(v env.Values) error {
 	if t.dns, err = dnsList(v, "TRUENAS_DNS"); err != nil {
 		return err
 	}
-	ins, err := flag(v, "TRUENAS_INSECURE", "false")
+	ins, err := v.Flag("TRUENAS_INSECURE", "false")
 	if err != nil {
 		return err
 	}
 	t.insecure = ins == "true"
-	return t.configureState(v)
+	return nil
 }
 
 // dotted is a dataset path with a component that starts with a dot (".", ".."): never a dataset.
@@ -103,27 +100,23 @@ func (t *TrueNAS) TFVars() map[string]any {
 // TFEnv: the host's endpoint and key, which the truenas provider, the VM module's steps and its stop
 // before a destroy (stowage_truenas_vm_stop) read; TRUENAS_INSECURE_SKIP_VERIFY=1 with
 // TRUENAS_INSECURE=true, as that stop reads the certificate's check from the environment alone (the
-// insecure variable does not reach it); the store's key for the S3 backend.
+// insecure variable does not reach it).
 func (t *TrueNAS) TFEnv() []string {
 	env := []string{"TRUENAS_ENDPOINT=" + t.endpoint, "TRUENAS_API_KEY=" + t.apiKey}
 	if t.insecure {
 		env = append(env, "TRUENAS_INSECURE_SKIP_VERIFY=1")
 	}
-	return append(env, t.stateTFEnv()...)
+	return env
 }
 
 // TFSettings: none (insecure is an account variable).
-func (t *TrueNAS) TFSettings() []string { return nil }
+func (t *TrueNAS) TFSettings(string) []string { return nil }
 
 // DropEnv: another login to the host the operator's shell may hold, another address of it
 // (TRUENAS_URL), another check of its certificate (TRUENAS_INSECURE_SKIP_VERIFY, TRUENAS_CA_CERT: the
-// host's certificate is checked against this machine's trusted CAs unless TRUENAS_INSECURE=true), and
-// its AWS settings (awsEnv): the .env's keys are the ones the providers and the backend use.
-func (t *TrueNAS) DropEnv() []string {
-	return append([]string{
-		"TRUENAS_USERNAME", "TRUENAS_PASSWORD", "TRUENAS_URL", "TRUENAS_INSECURE_SKIP_VERIFY", "TRUENAS_CA_CERT",
-	}, awsEnv...)
-}
+// host's certificate is checked against this machine's trusted CAs unless TRUENAS_INSECURE=true): the
+// .env's are the ones the provider uses.
+func (t *TrueNAS) DropEnv() []string { return []string{"TRUENAS_*"} }
 
 // Cleanup: a stopped run leaves nothing no state records on the host (the VM module's disk import
 // goes into its staging dataset, which the state holds) and nothing billed.
