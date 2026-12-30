@@ -26,7 +26,7 @@ for f in testdata/machine/*.json; do
 done
 # Stowage's machine objects stowage-deploy does not decode: a new one is copied and named in
 # internal/app/machine_test.go, or listed here.
-unread="backup-list backup-settings backup-status health result schema status-docker status-k8s status-refused vm-event vm-host-key vm-lan vm-network vm-ps vm-seed vm-seed-disk-only vm-ssh-allow vm-uplinks vm-vsphere-power"
+unread="backup-list backup-remove backup-settings backup-status health result schema status-docker status-k8s status-refused vm-event vm-host-key vm-lan vm-network vm-ps vm-seed vm-seed-disk-only vm-ssh-allow vm-uplinks vm-vsphere-power"
 for f in "$stowage"/internal/install/testdata/machine/*.json; do
 	n=$(basename "$f" .json)
 	case " $unread " in *" $n "*) continue ;; esac
