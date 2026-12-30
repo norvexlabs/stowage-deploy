@@ -108,7 +108,7 @@ func childGets(t *testing.T, r *tofu.Runner) []string {
 	}
 	var out []string
 	for _, kv := range strings.Split(string(b), "\n") {
-		for _, p := range []string{"SCW_", "AWS_", "VSPHERE_", "TRUENAS_", "STATE_", "REGISTRY_", "PRODUCT_"} {
+		for _, p := range []string{"SCW_", "AWS_", "VSPHERE_", "TRUENAS_", "STATE_", "REGISTRY_", "PRODUCT_", KeyFileVar} {
 			if strings.HasPrefix(kv, p) {
 				out = append(out, kv)
 			}
@@ -116,6 +116,21 @@ func childGets(t *testing.T, r *tofu.Runner) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// Every run is given .env's SSH key as the provider reads it, as written; the shell's is never
+// passed on, a unit given none included.
+func TestEveryRunIsGivenTheKeyOfEnvAlone(t *testing.T) {
+	w := newWorld(t)
+	t.Setenv(KeyFileVar, "/shell/key")
+	aws := []string{"AWS_CONFIG_FILE=/dev/null", "AWS_SHARED_CREDENTIALS_FILE=/dev/null"}
+	for key, want := range map[string][]string{"": aws, "~/.ssh/ops": append(slices.Clone(aws), "STOWAGE_PRIVATE_KEY_FILE=~/.ssh/ops")} {
+		w.key = key
+		u := w.open("acme", model.Ref{Unit: "hub"}, alphaRoot)
+		if got := childGets(t, u.runner(nil, nil)); !slices.Equal(got, want) {
+			t.Errorf("key %q: %q, want %q", key, got, want)
+		}
+	}
 }
 
 // With the store on this machine too, the home directory's AWS files and CLI configuration are not

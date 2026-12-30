@@ -236,6 +236,7 @@ func TestAPowerPlanMayMoveThePlanningMachinesPaths(t *testing.T) {
 	for name, change := range map[string]string{
 		"key and power": installChange(inst, "update", old, moved, `{}`),
 		"key alone":     installChange(inst, "update", strings.Replace(old, `"on"`, `"off"`, 1), moved, `{}`),
+		"key to null":   installChange(inst, "update", old, `{"host": "192.0.2.10", "user": "ops", "power": "off", "private_key_file": null}`, `{}`),
 		"disk_dir":      data(disk, dirOld, dirNew, `{"output": true}`),
 	} {
 		if _, err := Check(mustParse(t, plan(vars, change)), Power, Expect{}); err != nil {
@@ -246,6 +247,7 @@ func TestAPowerPlanMayMoveThePlanningMachinesPaths(t *testing.T) {
 		"another key":           {vars, installChange(inst, "update", old, strings.Replace(moved, "~/.ssh/k", "~/.ssh/other", 1), `{}`)},
 		"key and user":          {vars, installChange(inst, "update", old, strings.Replace(moved, `"ops"`, `"root"`, 1), `{}`)},
 		"key, a new unknown":    {vars, installChange(inst, "update", old, moved, `{"status": true}`)},
+		"key to null and user":  {vars, installChange(inst, "update", old, `{"host": "192.0.2.10", "user": "root", "power": "off", "private_key_file": null}`, `{}`)},
 		"key taken away":        {vars, installChange(inst, "update", old, `{"host": "192.0.2.10", "user": "ops", "power": "off"}`, `{}`)},
 		"key to null, no var":   {noKey, installChange(inst, "update", old, `{"host": "192.0.2.10", "user": "ops", "power": "off", "private_key_file": null}`, `{}`)},
 		"key to null, null var": {`"variables": {"power": {"value": "off"}, "ssh_key_file": {"value": null}}, `, installChange(inst, "update", old, `{"host": "192.0.2.10", "user": "ops", "power": "off", "private_key_file": null}`, `{}`)},

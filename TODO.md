@@ -13,10 +13,10 @@ here (CLAUDE.md); a done item is deleted.
   Scaleway, one store) made, checked, backed up, upgraded, stopped, restored and removed, each live step
   asked first. Until then the README, the guide and operations.md say it is not proven. Needs a vCenter,
   a Scaleway account, and two products (or one) with a root on each.
-- **Provider:** the install's connection (its key file) read from the configuration or the
-  environment, not the state, as the major providers do: a refresh then needs no path of the
-  machine that last applied, and a key could stay in the operator's directory (`SSH_KEY_FILE` is
-  `~/…` alone until then).
+- **A key kept in the operator's directory** (`SSH_KEY_FILE` is `~/…` alone): terraform-provider-stowage
+  0.24.0 reads the key from the environment, and every run gives it there; what is left is
+  terraform-stowage-vm leaving `private_key_file` out (it reads the key's `.pub` at each plan too: a
+  public key given as such), then no supported root writing the path to its state.
 
 - **The demo GIF** (`docs/img/demo.gif`) shows `release`, now `pin`: `docs/demo/record.sh` records
   it again on a throwaway TrueNAS VM (a live run, asked first).

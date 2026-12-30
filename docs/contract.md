@@ -66,7 +66,7 @@ then):
 | `unit_name` | string | the instance's name, for a repeated unit only |
 | `power` | `"on"` \| `"off"` | every box of the unit |
 | `ssh_sources` | list(string) | CIDRs SSH answers from: `SSH_SOURCES_<CLOUD>` of the unit's cloud, else `SSH_SOURCES`; never null, never empty |
-| `ssh_key_file`, `user` | string | the operator's SSH key (`~/…`, as `.env` writes it), which the root gives the install's `private_key_file` as given, never expanded (ssh expands it on each machine: rule 5 compares the two), and the VM's SSH user |
+| `ssh_key_file`, `user` | string | the operator's SSH key (`~/…`, as `.env` writes it), which the root gives the install's `private_key_file` as given, never expanded (ssh expands it on each machine: rule 5 compares the two), or leaves out there with terraform-provider-stowage 0.24.0 or later: every OpenTofu run of the unit gets it as `STOWAGE_PRIVATE_KEY_FILE`, which that provider reads, and the state then holds no path; and the VM's SSH user |
 | `deletion_protection` | bool | true, except while a restore or a remove lifts it |
 | `installers` | map(string) | box name → installer image by digest |
 | `release_version` | string | the release the boxes run |
@@ -134,7 +134,7 @@ One `power` variable powers every box of the unit. A power change is planned wit
 addresses, with three exceptions, each reaching no box: a box's `stowage_vm_install` updated in
 place whose `power` and `private_key_file` alone change, to the plan's `power` and
 `ssh_key_file`, nothing in it unknown until the apply (the key file moves when a state keeps
-another machine's path); a `stowage_vm_seed` updated in place whose `ctl_path` alone changes,
+another machine's path, or to null when the root's new release leaves it to the environment); a `stowage_vm_seed` updated in place whose `ctl_path` alone changes,
 nothing in it unknown, a box's or not: the provider plans the installer of the machine planning at
 every plan, `-refresh=false` included (another operator's machine, a cache emptied); and a
 `terraform_data` a box's `remake` names, updated in place whose `input` alone changes, to the
@@ -270,7 +270,7 @@ On the JSON of every plan (`tofu show -json <planfile>`), before applying:
   `stowage_vm_install` the plan deletes is exempt from the remake check;
 - rule 5: a power plan only updates `server` addresses in place (no replace), and each box's
   `stowage_vm_install` in place in its `power` and `private_key_file` alone, to the plan's
-  `power` and `ssh_key_file`, nothing in it unknown; a `stowage_vm_seed` updated in place in its
+  `power` and `ssh_key_file` (or the key to null, the root having the variable), nothing in it unknown; a `stowage_vm_seed` updated in place in its
   `ctl_path` alone, nothing in it unknown, and a `terraform_data` a box's `remake` names in its
   `input` alone, to the plan's `disk_dir` (its `output` unknown), are taken too (paths of the planning machine);
 - rule 7: a restore plan destroys or forgets nothing outside `remake`;

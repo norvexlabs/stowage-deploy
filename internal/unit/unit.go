@@ -60,12 +60,19 @@ type Config struct {
 	Layout  store.Layout
 	// Passphrase is STATE_PASSPHRASE: the state's and the plans' encryption (contract rule 2).
 	Passphrase string
+	// KeyFile is SSH_KEY_FILE as .env writes it (~/…), given to every run as KeyFileVar.
+	KeyFile string
 	// Yes applies a plan without asking.
 	Yes bool
 	// CLIConfig is OpenTofu's CLI configuration (TF_CLI_CONFIG_FILE: the provider mirror); "": every
 	// provider from its registry. The operator's own (~/.tofurc) is never read.
 	CLIConfig string
 }
+
+// KeyFileVar is the variable terraform-provider-stowage 0.24.0 and later read the SSH key's path from,
+// for an install whose private_key_file is null: its state then holds no path. An older provider
+// ignores it. The operator's shell never gives it.
+const KeyFileVar = "STOWAGE_PRIVATE_KEY_FILE"
 
 // Unit is one unit's root, initialised on its state.
 type Unit struct {
@@ -172,7 +179,7 @@ func Prepare(c Config) (*Unit, error) {
 		}
 	}
 	u := &Unit{Slug: c.Slug, Ref: c.Ref, Root: c.Root, Module: mod, cache: c.Cache, yes: c.Yes, stateOnly: c.Provider == nil,
-		dir: filepath.Join(c.Cache, "tofu", c.Slug), drop: slices.Concat(provider.DropEnv(), c.Backend.DropEnv())}
+		dir: filepath.Join(c.Cache, "tofu", c.Slug), drop: slices.Concat(provider.DropEnv(), c.Backend.DropEnv(), []string{KeyFileVar})}
 	if err := os.MkdirAll(u.dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -196,6 +203,9 @@ func Prepare(c Config) (*Unit, error) {
 		"TF_ENCRYPTION=" + Encryption(c.Passphrase),
 	}, secret...)
 	u.base = append(u.base, settings...)
+	if c.KeyFile != "" {
+		u.base = append(u.base, KeyFileVar+"="+c.KeyFile)
+	}
 	cli := c.CLIConfig
 	if cli == "" {
 		cli = u.file("tfrc")

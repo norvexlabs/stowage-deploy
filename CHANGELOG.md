@@ -3,6 +3,15 @@
 Releases of stowage-deploy. The top entry is the version the build carries; it is dated when it is
 released (a pushed `v*` tag publishes it).
 
+## [0.13.0]
+
+### Added
+
+- Every OpenTofu run of a unit is given `SSH_KEY_FILE` as `STOWAGE_PRIVATE_KEY_FILE`, which
+  terraform-provider-stowage 0.24.0 and later read: a root may leave its installs' `private_key_file`
+  out, and its state then keeps no path of the operator's machine. `stop` and `start` accept the plan
+  that takes the path out. One set in the shell is never passed on.
+
 ## [0.12.0] - 2026-12-30
 
 ### Changed

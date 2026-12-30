@@ -34,6 +34,7 @@ type world struct {
 	p     provider.Provider
 	b     *backend.Backend
 	cache string
+	key   string // Config.KeyFile
 }
 
 // localStore is a store on this machine under dir.
@@ -69,7 +70,7 @@ func (w *world) open(slug string, ref model.Ref, root string) *Unit {
 		w.t.Fatal(err)
 	}
 	u, err := Open(Config{Slug: slug, Ref: ref, Root: work, Source: src, Cache: w.cache,
-		Provider: w.p, Backend: w.b, Layout: store.Layout{Prefix: "sd"}, Passphrase: passphrase, Yes: true})
+		Provider: w.p, Backend: w.b, Layout: store.Layout{Prefix: "sd"}, Passphrase: passphrase, KeyFile: w.key, Yes: true})
 	if err != nil {
 		w.t.Fatal(err)
 	}

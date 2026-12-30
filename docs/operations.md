@@ -822,6 +822,11 @@ unit is opened.
 
 ### Paths in the states
 
+Every OpenTofu run of a unit is given `SSH_KEY_FILE` as `STOWAGE_PRIVATE_KEY_FILE` too (the shell's
+own is never passed on). A root whose install leaves `private_key_file` out, which needs
+terraform-provider-stowage 0.24.0 or later, keeps no key path in its state; the first `reconfigure`,
+`stop` or `start` with it takes the old one out, in place. What follows is for the others.
+
 A unit's state keeps two paths of the operator's machine, and every operator's runs read them
 from it: the SSH key the boxes' installs log in with (the root variable `ssh_key_file`, which a
 refresh uses as the state holds it) and the directory a release's disk is written into

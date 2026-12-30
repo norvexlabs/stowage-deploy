@@ -585,7 +585,7 @@ func (a *App) openFor(ctx context.Context, dep *model.Deployment, stack *model.S
 	}
 	u, err := opener(unit.Config{Slug: dep.Slug, Ref: ref, Root: filepath.Join(work, filepath.FromSlash(rel)),
 		Source: filepath.Join(dir, filepath.FromSlash(rel)), Cache: a.Cache,
-		Provider: p, Redact: a.cloudSecrets, Backend: a.Backend, Layout: a.Layout, Passphrase: a.Env.Get("STATE_PASSPHRASE"), Yes: a.Yes, CLIConfig: cli, LockReadOnly: inst.Dev == nil})
+		Provider: p, Redact: a.cloudSecrets, Backend: a.Backend, Layout: a.Layout, Passphrase: a.Env.Get("STATE_PASSPHRASE"), KeyFile: a.SSHKeyFile, Yes: a.Yes, CLIConfig: cli, LockReadOnly: inst.Dev == nil})
 	if err != nil {
 		return nil, err
 	}

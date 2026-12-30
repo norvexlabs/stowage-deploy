@@ -97,7 +97,8 @@ func (rc ResourceChange) changes() bool {
 
 // pathsOnly is whether rc is in a power plan's reach without touching a box (rule 5): its install
 // updated in place in its `power` (to the plan's) and its `private_key_file` (to the plan's
-// `ssh_key_file`, each machine's ~/ form), a seed's ctl_path (the planning machine's installer: the
+// `ssh_key_file`, each machine's ~/ form, or to null: a root that leaves it to the environment, which
+// every OpenTofu of a unit is given the same key by, unit.KeyFileVar), a seed's ctl_path (the planning machine's installer: the
 // provider plans it at every plan), or a box's terraform_data (one its remake names, the VM
 // module's disk directory) whose input moves to the plan's `disk_dir` (on the planning machine; its
 // output, unknown until applied, follows). A change to a variable the plan does not have is none
@@ -118,7 +119,17 @@ func (p *Plan) pathsOnly(rc ResourceChange, remake map[string]bool) bool {
 		if okk {
 			paths["private_key_file"] = key
 		}
-		return len(paths) > 0 && rc.updatesOnly(paths, nil)
+		if len(paths) == 0 {
+			return false
+		}
+		if rc.updatesOnly(paths, nil) {
+			return true
+		}
+		if okk {
+			paths["private_key_file"] = json.RawMessage("null")
+			return rc.updatesOnly(paths, nil)
+		}
+		return false
 	case "stowage_vm_seed":
 		return rc.updatesOnly(map[string]json.RawMessage{"ctl_path": nil}, nil)
 	case "terraform_data":
