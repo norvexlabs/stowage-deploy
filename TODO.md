@@ -14,8 +14,8 @@ here (CLAUDE.md); a done item is deleted.
   asked first. Until then the README, the guide and operations.md say it is not proven. Needs a vCenter,
   a Scaleway account, and two products (or one) with a root on each.
 - **A key kept in the operator's directory** (`SSH_KEY_FILE` is `~/…` alone): terraform-provider-stowage
-  0.24.0 reads the key from the environment, and every run gives it there; what is left is
-  terraform-stowage-vm leaving `private_key_file` out (it reads the key's `.pub` at each plan too: a
+  0.24.0 reads the key from the environment, every run gives it there, and terraform-stowage-vm 0.11.0
+  leaves `private_key_file` out; what is left is that module reading the key's `.pub` at each plan (a
   public key given as such), then no supported root writing the path to its state.
 
 - **The demo GIF** (`docs/img/demo.gif`) shows `release`, now `pin`: `docs/demo/record.sh` records
