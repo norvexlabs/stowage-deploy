@@ -13,9 +13,6 @@ here (CLAUDE.md); a done item is deleted.
   Scaleway, one store) made, checked, backed up, upgraded, stopped, restored and removed, each live step
   asked first. Until then the README, the guide and operations.md say it is not proven. Needs a vCenter,
   a Scaleway account, and two products (or one) with a root on each.
-- **Provider:** `ctl_path` guaranteed to be this machine's after a refresh (or given by a data
-  source), as the live run shows.
-
 - **Provider:** the install's connection (its key file) read from the configuration or the
   environment, not the state, as the major providers do: a refresh then needs no path of the
   machine that last applied, and a key could stay in the operator's directory (`SSH_KEY_FILE` is
